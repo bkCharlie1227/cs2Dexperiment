@@ -1,0 +1,1365 @@
+/* ==========================================================================
+   DOM HUD UPDATES, BUY MENU, SCOREBOARD, PAUSE MENU & 15-LEVEL PROGRESSION
+   ========================================================================== */
+import {
+    world,
+    matchState,
+    c4State,
+    ARSENAL_WEAPONS_ORDER,
+    WEAPON_SKINS,
+    artAssets,
+    getActiveFocus,
+    registerProfileTagResolver,
+    registerProfileDamageRecorder,
+    registerBannerHandler,
+    registerEquippedSkinResolver
+} from '../state.js';
+import { WEAPONS } from '../combat-match/Weapon-behavior.js';
+import { buyItem } from '../combat-match/Match-cycle.js';
+
+/* ==========================================================================
+   15-LEVEL OVERALL & WEAPON MASTERY PROGRESSION SYSTEM
+   ========================================================================== */
+export const OVERALL_LEVEL_THRESHOLDS = [
+    0, 2500, 6000, 11000, 17500,          // Lv 1 - 5: ⭐ (1 to 5)
+    25500, 35000, 46000, 59000, 74000,    // Lv 6 - 10: 🪩 (1 to 5)
+    91000, 111000, 134000, 160000, 190000 // Lv 11 - 15: 👑 (1 to 5)
+];
+
+export const MASTERY_CONFIG = {
+    rifle: { key: "rifle", title: "Rifle Expert 🎯", desc: "AK-47 & M4A1 Damage & Kills" },
+    awp:   { key: "awp",   title: "Awper Expert 🎯", desc: "AWP Sniper Damage & Kills" },
+    smg:   { key: "smg",   title: "SMG Expert 🎯",   desc: "KRISS Vector & MP5 Damage & Kills" },
+    kda:   { key: "kda",   title: "KDA Looper 🎯",   desc: "Total Kills Secured" },
+    hs:    { key: "hs",    title: "One Tapper 🎯",   desc: "Headshot Hits & Eliminations" }
+};
+
+export const WEAPON_TYPE_CONFIG = [
+    { key: "rifle",   label: "Rifles",          sub: "AK-47 • M4A1",                     masteryKey: "rifle" },
+    { key: "awp",     label: "Sniper Rifle",    sub: "AWP",                              masteryKey: "awp"   },
+    { key: "smg",     label: "SMGs",            sub: "KRISS Vector • MP5",               masteryKey: "smg"   },
+    { key: "pistol",  label: "Pistols",         sub: "USP-S • Glock • Dualies • Deagle", masteryKey: null    },
+    { key: "utility", label: "Utility & Melee", sub: "HE Grenade • Molotov • Knife",     masteryKey: null    }
+];
+
+export const playerProfile = {
+    name: "Alex",
+    totalKills: 0,
+    totalDamage: 0,
+    equippedTitle: "",
+    equippedSkins: {},
+    masteryXP: { rifle: 0, awp: 0, smg: 0, kda: 0, hs: 0 },
+    weaponStats: {
+        rifle:   { kills: 0, damage: 0 },
+        awp:     { kills: 0, damage: 0 },
+        smg:     { kills: 0, damage: 0 },
+        pistol:  { kills: 0, damage: 0 },
+        utility: { kills: 0, damage: 0 }
+    },
+    records: {
+        bestWinStreak: 0,
+        currentWinStreak: 0,
+        shortestWinRoundElapsed: null,
+        shortestWinRoundRemaining: null,
+        maxRoundKills: 0,
+        maxMatchKills: 0,
+        maxMatchHeadshots: 0,
+        instaDeletedCount: 0
+    }
+};
+
+export const matchTelemetry = {
+    damageDealt: 0,
+    expGained: 0,
+    roundKills: 0,
+    matchKills: 0,
+    matchHeadshots: 0
+};
+
+export function classifyWeaponCategory(weaponName = "", weaponKey = "") {
+    const tag = `${weaponKey || ""} ${weaponName || ""}`.toUpperCase();
+    if (tag.includes("AK47") || tag.includes("AK-47") || tag.includes("M4A1")) return "rifle";
+    if (tag.includes("AWP")) return "awp";
+    if (tag.includes("VECTOR") || tag.includes("MP5")) return "smg";
+    if (tag.includes("USP") || tag.includes("GLOCK") || tag.includes("DUAL") || tag.includes("BERETTA") || tag.includes("DEAGLE") || tag.includes("DESERT")) {
+        return "pistol";
+    }
+    return "utility";
+}
+
+export function loadPlayerProfile() {
+    try {
+        const raw = localStorage.getItem("cs2d_dust2_profile_v1");
+        if (raw) {
+            const parsed = JSON.parse(raw);
+            playerProfile.name = (typeof parsed.name === "string" && parsed.name.trim()) ? parsed.name.trim() : "Alex";
+            playerProfile.totalDamage = Number.isFinite(parsed.totalDamage) ? Math.max(0, parsed.totalDamage) : 0;
+            playerProfile.equippedTitle = typeof parsed.equippedTitle === "string" ? parsed.equippedTitle : "";
+            playerProfile.equippedSkins = {};
+            if (parsed.equippedSkins && typeof parsed.equippedSkins === "object") {
+                for (const [wepKey, skinId] of Object.entries(parsed.equippedSkins)) {
+                    if (skinId && (WEAPON_SKINS[wepKey] || []).some(s => s.id === skinId)) {
+                        playerProfile.equippedSkins[wepKey] = skinId;
+                    }
+                }
+            }
+            if (parsed.masteryXP) {
+                playerProfile.masteryXP.rifle = parsed.masteryXP.rifle || 0;
+                playerProfile.masteryXP.awp   = parsed.masteryXP.awp   || 0;
+                playerProfile.masteryXP.smg   = parsed.masteryXP.smg   || 0;
+                playerProfile.masteryXP.kda   = parsed.masteryXP.kda   || 0;
+                playerProfile.masteryXP.hs    = parsed.masteryXP.hs    || 0;
+            }
+            playerProfile.totalKills = Number.isFinite(parsed.totalKills)
+                ? Math.max(0, parsed.totalKills)
+                : Math.floor((playerProfile.masteryXP.kda || 0) / 100);
+
+            if (parsed.weaponStats && typeof parsed.weaponStats === "object") {
+                for (const cat of ["rifle", "awp", "smg", "pistol", "utility"]) {
+                    const entry = parsed.weaponStats[cat];
+                    if (entry && typeof entry === "object") {
+                        playerProfile.weaponStats[cat].kills = Number.isFinite(entry.kills) ? Math.max(0, entry.kills) : 0;
+                        playerProfile.weaponStats[cat].damage = Number.isFinite(entry.damage) ? Math.max(0, entry.damage) : 0;
+                    }
+                }
+            }
+            if (parsed.records && typeof parsed.records === "object") {
+                const r = parsed.records;
+                playerProfile.records.bestWinStreak = Number.isFinite(r.bestWinStreak) ? Math.max(0, r.bestWinStreak) : 0;
+                playerProfile.records.currentWinStreak = Number.isFinite(r.currentWinStreak) ? Math.max(0, r.currentWinStreak) : 0;
+                playerProfile.records.shortestWinRoundElapsed = (Number.isFinite(r.shortestWinRoundElapsed) && r.shortestWinRoundElapsed > 0)
+                    ? r.shortestWinRoundElapsed
+                    : null;
+                playerProfile.records.shortestWinRoundRemaining = Number.isFinite(r.shortestWinRoundRemaining)
+                    ? Math.max(0, r.shortestWinRoundRemaining)
+                    : null;
+                playerProfile.records.maxRoundKills = Number.isFinite(r.maxRoundKills) ? Math.max(0, r.maxRoundKills) : 0;
+                playerProfile.records.maxMatchKills = Number.isFinite(r.maxMatchKills) ? Math.max(0, r.maxMatchKills) : 0;
+                playerProfile.records.maxMatchHeadshots = Number.isFinite(r.maxMatchHeadshots) ? Math.max(0, r.maxMatchHeadshots) : 0;
+                playerProfile.records.instaDeletedCount = Number.isFinite(r.instaDeletedCount) ? Math.max(0, r.instaDeletedCount) : 0;
+            }
+        }
+    } catch (e) {
+        console.warn("Unable to load profile from localStorage:", e);
+    }
+}
+
+export function formatRecordDuration(totalSeconds) {
+    if (!Number.isFinite(totalSeconds) || totalSeconds < 0) return "--";
+    const whole = Math.round(totalSeconds);
+    const mins = Math.floor(whole / 60);
+    const secs = whole % 60;
+    return `${mins}m${secs.toString().padStart(2, '0')}s`;
+}
+
+export function recordRoundEndAchievement(winningTeam, roundElapsedSec, roundRemainingSec = null) {
+    matchTelemetry.roundKills = 0;
+    if (winningTeam !== world.playerTeam) return;
+    if (!Number.isFinite(roundElapsedSec) || roundElapsedSec <= 0) return;
+
+    const prevBest = playerProfile.records.shortestWinRoundElapsed;
+    if (prevBest === null || roundElapsedSec < prevBest) {
+        const clampedElapsed = Number(roundElapsedSec.toFixed(1));
+        const rem = Number.isFinite(roundRemainingSec)
+            ? Math.max(0, Number(roundRemainingSec.toFixed(1)))
+            : Math.max(0, Number((115 - clampedElapsed).toFixed(1)));
+        playerProfile.records.shortestWinRoundElapsed = clampedElapsed;
+        playerProfile.records.shortestWinRoundRemaining = rem;
+        savePlayerProfile();
+    }
+}
+
+export function recordMatchEndAchievement(playerWon) {
+    if (playerWon) {
+        playerProfile.records.currentWinStreak += 1;
+        if (playerProfile.records.currentWinStreak > playerProfile.records.bestWinStreak) {
+            playerProfile.records.bestWinStreak = playerProfile.records.currentWinStreak;
+        }
+    } else {
+        playerProfile.records.currentWinStreak = 0;
+    }
+    savePlayerProfile();
+}
+
+export function recordInstaDeleteEvent() {
+    playerProfile.records.instaDeletedCount += 1;
+    savePlayerProfile();
+}
+export function getEquippedWeaponSkin(weaponKey) {
+    return playerProfile.equippedSkins[weaponKey] || null;
+}
+
+export function equipWeaponSkin(weaponKey, skinId) {
+    if (!WEAPON_SKINS[weaponKey]) return;
+    if (!skinId) {
+        delete playerProfile.equippedSkins[weaponKey];
+    } else if (WEAPON_SKINS[weaponKey].some(s => s.id === skinId)) {
+        playerProfile.equippedSkins[weaponKey] = skinId;
+    }
+    savePlayerProfile();
+    if (world.player && world.player.syncPlayerEquippedSkins) {
+        world.player.syncPlayerEquippedSkins();
+    }
+    window.dispatchEvent(new CustomEvent('cs:skinEquipped', { detail: { weaponKey, skinId: skinId || null } }));
+}
+
+registerEquippedSkinResolver((weaponKey) => getEquippedWeaponSkin(weaponKey));
+
+export function savePlayerProfile() {
+    try {
+        localStorage.setItem("cs2d_dust2_profile_v1", JSON.stringify(playerProfile));
+    } catch (e) {
+        console.warn("Unable to save profile to localStorage:", e);
+    }
+}
+
+export function getOverallLevelInfo(totalDmg) {
+    let level = 1;
+    for (let i = OVERALL_LEVEL_THRESHOLDS.length - 1; i >= 0; i--) {
+        if (totalDmg >= OVERALL_LEVEL_THRESHOLDS[i]) {
+            level = i + 1;
+            break;
+        }
+    }
+    const count = ((level - 1) % 5) + 1;
+    let symbol = "⭐";
+    if (level >= 6 && level <= 10) symbol = "🪩";
+    else if (level >= 11) symbol = "👑";
+
+    const badgeStr = symbol.repeat(count);
+    const currentFloor = OVERALL_LEVEL_THRESHOLDS[level - 1];
+    const nextCeil = level < 15 ? OVERALL_LEVEL_THRESHOLDS[level] : OVERALL_LEVEL_THRESHOLDS[14];
+    const percent = level >= 15 ? 100 : Math.min(100, Math.max(0, ((totalDmg - currentFloor) / (nextCeil - currentFloor)) * 100));
+
+    return { level, badgeStr, currentFloor, nextCeil, percent };
+}
+
+export function getMasteryLevelInfo(xp) {
+    let level = 0;
+    let remainingXp = Math.max(0, Math.floor(xp));
+    let reqForNext = 250;
+
+    while (level < 15 && remainingXp >= reqForNext) {
+        remainingXp -= reqForNext;
+        level++;
+        reqForNext = 250 + level * 150;
+    }
+
+    if (level >= 15) {
+        return { level: 15, currentXp: reqForNext, reqForNext, percent: 100 };
+    }
+    return {
+        level,
+        currentXp: remainingXp,
+        reqForNext,
+        percent: Math.min(100, Math.max(0, (remainingXp / reqForNext) * 100))
+    };
+}
+
+export function getFormattedPlayerTag() {
+    const { badgeStr } = getOverallLevelInfo(playerProfile.totalDamage);
+    const titleSuffix = playerProfile.equippedTitle ? ` [${playerProfile.equippedTitle}]` : "";
+    return `${playerProfile.name} ${badgeStr}${titleSuffix}`;
+}
+
+registerProfileTagResolver(getFormattedPlayerTag);
+
+registerProfileDamageRecorder((dmgRounded, isHeadshot, weaponName) => {
+    matchTelemetry.damageDealt += dmgRounded;
+    playerProfile.totalDamage += dmgRounded;
+
+    const category = classifyWeaponCategory(weaponName);
+    if (playerProfile.weaponStats[category]) {
+        playerProfile.weaponStats[category].damage += dmgRounded;
+    }
+
+    if (category === "rifle") {
+        const xp = Math.max(1, Math.round(dmgRounded * 0.5));
+        playerProfile.masteryXP.rifle += xp;
+        matchTelemetry.expGained += xp;
+    } else if (category === "awp") {
+        const xp = Math.max(1, Math.round(dmgRounded * 0.5));
+        playerProfile.masteryXP.awp += xp;
+        matchTelemetry.expGained += xp;
+    } else if (category === "smg") {
+        const xp = Math.max(1, Math.round(dmgRounded * 0.5));
+        playerProfile.masteryXP.smg += xp;
+        matchTelemetry.expGained += xp;
+    }
+
+    if (isHeadshot) {
+        playerProfile.masteryXP.hs += 50;
+        matchTelemetry.expGained += 50;
+    }
+});
+
+export function syncStartScreenProfileUI() {
+    const nameInput = document.getElementById("player-name-input");
+    const titleSelect = document.getElementById("start-title-select");
+    const previewEl = document.getElementById("start-profile-preview");
+    if (!nameInput || !titleSelect || !previewEl) return;
+
+    nameInput.value = playerProfile.name;
+
+    const validTitles = [""];
+    titleSelect.innerHTML = `<option value="">None</option>`;
+    for (const key in MASTERY_CONFIG) {
+        const info = getMasteryLevelInfo(playerProfile.masteryXP[key]);
+        const cfg = MASTERY_CONFIG[key];
+        if (info.level >= 1) {
+            validTitles.push(cfg.title);
+            const opt = document.createElement("option");
+            opt.value = cfg.title;
+            opt.textContent = `${cfg.title} (Lv.${info.level})`;
+            titleSelect.appendChild(opt);
+        }
+    }
+
+    if (!validTitles.includes(playerProfile.equippedTitle)) {
+        playerProfile.equippedTitle = "";
+    }
+    titleSelect.value = playerProfile.equippedTitle;
+    previewEl.innerText = getFormattedPlayerTag();
+}
+
+export function renderPostMatchTitleSelector() {
+    const optionsContainer = document.getElementById('post-title-options');
+    const previewEl = document.getElementById('post-title-preview');
+    if (!optionsContainer || !previewEl) return;
+
+    previewEl.innerText = getFormattedPlayerTag();
+    optionsContainer.innerHTML = "";
+
+    const candidates = [{ title: "", label: "None", unlocked: true }];
+    for (const key in MASTERY_CONFIG) {
+        const cfg = MASTERY_CONFIG[key];
+        const mInfo = getMasteryLevelInfo(playerProfile.masteryXP[key]);
+        candidates.push({
+            title: cfg.title,
+            label: `${cfg.title} (Lv.${mInfo.level})`,
+            unlocked: mInfo.level >= 1
+        });
+    }
+
+    candidates.forEach(item => {
+        const isSelected = playerProfile.equippedTitle === item.title;
+        const btn = document.createElement('button');
+        btn.disabled = !item.unlocked;
+        btn.className = `px-3 py-1.5 rounded-lg text-xs font-bold border transition-all ${
+            !item.unlocked
+                ? "bg-black/40 border-gray-800 text-gray-600 cursor-not-allowed"
+                : isSelected
+                    ? "bg-amber-500 text-black border-amber-300 shadow-md cursor-pointer"
+                    : "bg-black/80 text-amber-300 border-amber-500/40 hover:border-amber-400 cursor-pointer"
+        }`;
+        btn.innerText = item.unlocked ? item.label : `🔒 ${item.label}`;
+
+        if (item.unlocked) {
+            btn.addEventListener('click', () => {
+                playerProfile.equippedTitle = item.title;
+                savePlayerProfile();
+                if (world.player) world.player.name = getFormattedPlayerTag();
+                syncStartScreenProfileUI();
+                renderPostMatchTitleSelector();
+            });
+        }
+        optionsContainer.appendChild(btn);
+    });
+}
+
+export function renderMatchVictoryUI() {
+    const ctWon = matchState.ctScore >= 16;
+    const playerWon = (ctWon && world.playerTeam === "CT") || (!ctWon && world.playerTeam === "T");
+    recordMatchEndAchievement(playerWon);
+    savePlayerProfile();
+    syncStartScreenProfileUI();
+
+    document.getElementById('hud-overlay')?.classList.add('hidden');
+    document.getElementById('gameover-screen')?.classList.remove('hidden');
+
+    const winnerTag = document.getElementById('winner-tag');
+    const winnerTitle = document.getElementById('winner-title');
+    if (winnerTag) winnerTag.innerText = ctWon ? "COUNTER-TERRORISTS WIN THE MATCH!" : "TERRORISTS WIN THE MATCH!";
+    if (winnerTitle) {
+        winnerTitle.innerText = playerWon ? "VICTORY!" : "DEFEAT!";
+        winnerTitle.className = playerWon
+            ? "text-3xl md:text-4xl font-black text-green-400 tracking-wider mb-4"
+            : "text-3xl md:text-4xl font-black text-red-500 tracking-wider mb-4";
+    }
+
+    document.getElementById('stat-score').innerText = `${matchState.ctScore} - ${matchState.tScore}`;
+    document.getElementById('stat-kd').innerText = `${world.player ? world.player.kills : 0} / ${world.player ? world.player.deaths : 0}`;
+    document.getElementById('stat-damage').innerText = matchTelemetry.damageDealt.toLocaleString();
+    document.getElementById('stat-exp').innerText = `+${matchTelemetry.expGained.toLocaleString()} XP`;
+
+    const lvlInfo = getOverallLevelInfo(playerProfile.totalDamage);
+    document.getElementById('post-overall-level').innerText = `Level ${lvlInfo.level} ${lvlInfo.badgeStr}`;
+    document.getElementById('post-overall-dmg-text').innerText = lvlInfo.level >= 15
+        ? `${playerProfile.totalDamage.toLocaleString()} DMG (MAX)`
+        : `${playerProfile.totalDamage.toLocaleString()} / ${lvlInfo.nextCeil.toLocaleString()} DMG`;
+    document.getElementById('post-overall-bar').style.width = `${lvlInfo.percent}%`;
+
+    const masteryContainer = document.getElementById('post-mastery-list');
+    if (masteryContainer) {
+        masteryContainer.innerHTML = "";
+        for (const key in MASTERY_CONFIG) {
+            const cfg = MASTERY_CONFIG[key];
+            const mInfo = getMasteryLevelInfo(playerProfile.masteryXP[key]);
+            const isUnlocked = mInfo.level >= 1;
+
+            const card = document.createElement('div');
+            card.className = "bg-black/70 p-2.5 rounded-lg border border-amber-500/20";
+            card.innerHTML = `
+                <div class="flex justify-between items-center text-xs mb-1">
+                    <span class="font-bold ${isUnlocked ? 'text-amber-300' : 'text-gray-400'}">${cfg.title}</span>
+                    <span class="font-black text-cyan-300">Lv.${mInfo.level} / 15</span>
+                </div>
+                <div class="w-full bg-black h-2 rounded-full overflow-hidden border border-gray-700 mb-1">
+                    <div class="bg-cyan-400 h-full transition-all duration-500" style="width: ${mInfo.percent}%"></div>
+                </div>
+                <div class="flex justify-between text-[9px] text-gray-400">
+                    <span>${cfg.desc}</span>
+                    <span>${mInfo.level >= 15 ? 'MAX' : `${mInfo.currentXp}/${mInfo.reqForNext} XP`}</span>
+                </div>
+            `;
+            masteryContainer.appendChild(card);
+        }
+    }
+
+    renderPostMatchTitleSelector();
+}
+
+/* ==========================================================================
+   BUY MENU, PAUSE MENU & ANNOUNCER BANNER
+   ========================================================================== */
+export function populateBuyMenu() {
+    const player = world.player;
+    if (!player) return;
+
+    const moneyEl = document.getElementById('buy-menu-money');
+    if (moneyEl) moneyEl.innerText = `$${player.money}`;
+    const container = document.getElementById('buy-options-list');
+    if (!container) return;
+    container.innerHTML = '';
+
+    const buyItems = [
+        { key: "DUALIES", name: "Dual .40 Berettas", price: 400, type: "weapon" },
+        { key: "DEAGLE", name: "Desert Eagle", price: 650, type: "weapon" },
+        { key: "MP5", name: "MP5 Navy", price: 1500, type: "weapon" },
+        { key: "VECTOR", name: "KRISS Vector", price: 2100, type: "weapon" },
+        { key: player.team === "T" ? "AK47" : "M4A1", name: player.team === "T" ? "AK-47" : "M4A1", price: player.team === "T" ? 2700 : 3100, type: "weapon" },
+        { key: "AWP", name: "AWP Sniper", price: 4750, type: "weapon" },
+        { key: "HEGRENADE", name: "HE Grenade", price: 300, type: "grenade" },
+        { key: "SMOKE", name: "Smoke Grenade", price: 300, type: "grenade" },
+        { key: "FLASH", name: "Flashbang", price: 200, type: "grenade" },
+        { key: "MOLOTOV", name: "Molotov", price: 400, type: "grenade" },
+        { key: "KEVLAR", name: "Kevlar Vest", price: 650, type: "armor_vest" },
+        { key: "ARMOR", name: "Kevlar + Helmet", price: 1000, type: "armor" },
+        ...(player.team === "CT" ? [{ key: "KIT", name: "Defuse Kit", price: 400, type: "kit" }] : [])
+    ];
+
+    buyItems.forEach(item => {
+        let alreadyOwned = false;
+        if (item.type === "weapon") {
+            if (player.primaryKey === item.key || player.secondaryKey === item.key) alreadyOwned = true;
+        } else if (item.type === "grenade") {
+            if (item.key === "HEGRENADE" && player.hasHE) alreadyOwned = true;
+            if (item.key === "SMOKE" && player.hasSmoke) alreadyOwned = true;
+            if (item.key === "FLASH" && player.hasFlash) alreadyOwned = true;
+            if (item.key === "MOLOTOV" && player.hasMolotov) alreadyOwned = true;
+        } else if (item.type === "armor_vest" && player.armor >= 100) {
+            alreadyOwned = true;
+        } else if (item.type === "armor" && player.armor >= 100 && player.hasHelmet) {
+            alreadyOwned = true;
+        } else if (item.type === "kit" && player.hasDefuseKit) {
+            alreadyOwned = true;
+        }
+
+        const canAfford = player.money >= item.price && !alreadyOwned;
+        const btn = document.createElement('button');
+        btn.className = `p-3 rounded-xl border flex justify-between items-center transition-all cursor-pointer ${canAfford ? 'cs-box-bg border-amber-500/40 hover:border-amber-400 hover:bg-amber-500/10' : 'bg-black/40 border-gray-800 text-gray-600 opacity-50 cursor-not-allowed'}`;
+        btn.innerHTML = `
+            <div class="text-left">
+                <div class="font-bold text-amber-300">${item.name} ${alreadyOwned ? '<span class="text-[10px] text-amber-500/80">(OWNED)</span>' : ''}</div>
+                <div class="text-[10px] text-gray-400">${item.type.toUpperCase()}</div>
+            </div>
+            <div class="font-black text-green-400">${alreadyOwned ? 'MAX' : '$' + item.price}</div>
+        `;
+
+        if (canAfford) {
+            btn.addEventListener('click', () => buyItem(item));
+        }
+        container.appendChild(btn);
+    });
+}
+
+function restoreMenuCursor() {
+    if (typeof document === 'undefined') return;
+    document.body.style.cursor = '';
+    const canvas = document.getElementById('game-canvas');
+    if (canvas) canvas.style.cursor = 'crosshair';
+}
+
+export function toggleBuyMenu() {
+    const buyMenu = document.getElementById('buy-menu');
+    if (!buyMenu) return;
+    if (buyMenu.classList.contains('hidden')) {
+        if (matchState.roundPhase !== "BUY_TIME") return;
+        populateBuyMenu();
+        buyMenu.classList.remove('hidden');
+        restoreMenuCursor();
+    } else {
+        buyMenu.classList.add('hidden');
+    }
+}
+
+export function togglePauseMenu(forceOpen = null) {
+    const pauseMenu = document.getElementById('pause-menu');
+    if (!pauseMenu) return;
+
+    const isCurrentlyHidden = pauseMenu.classList.contains('hidden');
+    const shouldOpen = forceOpen !== null ? forceOpen : isCurrentlyHidden;
+
+    if (shouldOpen) {
+        if (world.gameState === "PLAYING") {
+            world.gameState = "PAUSED";
+        }
+        pauseMenu.classList.remove('hidden');
+        restoreMenuCursor();
+    } else {
+        pauseMenu.classList.add('hidden');
+        if (world.gameState === "PAUSED") {
+            world.gameState = "PLAYING";
+            window.dispatchEvent(new CustomEvent('cs:resumeLoop'));
+        }
+    }
+}
+
+export function returnToMainMenu() {
+    world.gameState = "START";
+    restoreMenuCursor();
+
+    try {
+        if ('speechSynthesis' in window) {
+            window.speechSynthesis.cancel();
+        }
+    } catch (e) {}
+
+    document.getElementById('hud-overlay')?.classList.add('hidden');
+    document.getElementById('pause-menu')?.classList.add('hidden');
+    document.getElementById('buy-menu')?.classList.add('hidden');
+    document.getElementById('scoreboard')?.classList.add('hidden');
+    document.getElementById('gameover-screen')?.classList.add('hidden');
+    document.getElementById('spectator-bar')?.classList.add('hidden');
+    document.getElementById('action-progress-container')?.classList.add('hidden');
+
+    const damageOverlay = document.getElementById('damage-vignette');
+    if (damageOverlay) damageOverlay.style.opacity = '0';
+
+    if (world.player) {
+        world.player.isScoped = false;
+        world.player.isDead = true;
+    }
+    c4State.plantProgress = 0;
+    c4State.defuseProgress = 0;
+    c4State.isBeingDefused = false;
+
+    document.getElementById('start-screen')?.classList.remove('hidden');
+    syncStartScreenProfileUI();
+}
+
+let bannerHideTimeout = null;
+
+export function showAnnouncerBanner(title, subtext, targetTeam = "ALL", winningTeam = null) {
+    if (targetTeam !== "ALL" && targetTeam !== world.playerTeam) return;
+
+    const banner = document.getElementById('announcer-banner');
+    const bannerText = document.getElementById('banner-text');
+    const bannerSubtext = document.getElementById('banner-subtext');
+    if (!banner || !bannerText || !bannerSubtext) return;
+
+    bannerText.innerText = title;
+    bannerSubtext.innerText = subtext;
+
+    if (winningTeam === 'CT') {
+        bannerText.className = "text-2xl md:text-3xl font-extrabold tracking-widest cs-hud-blue drop-shadow-lg";
+    } else if (winningTeam === 'T') {
+        bannerText.className = "text-2xl md:text-3xl font-extrabold tracking-widest cs-hud-red drop-shadow-lg";
+    } else {
+        bannerText.className = "text-2xl md:text-3xl font-extrabold tracking-widest cs-hud-green drop-shadow-lg";
+    }
+
+    banner.classList.remove('opacity-0', 'scale-90');
+    banner.classList.add('opacity-100', 'scale-100');
+
+    if (bannerHideTimeout) clearTimeout(bannerHideTimeout);
+    bannerHideTimeout = setTimeout(() => {
+        banner.classList.remove('opacity-100', 'scale-100');
+        banner.classList.add('opacity-0', 'scale-90');
+    }, 3500);
+}
+
+registerBannerHandler(showAnnouncerBanner);
+
+/* ==========================================================================
+   SCOREBOARD & ACTIVE HUD SYNC
+   ========================================================================== */
+export function updateScoreboard() {
+    const sbModal = document.getElementById('scoreboard');
+    if (!sbModal || sbModal.classList.contains('hidden')) return;
+
+    const tbody = document.getElementById('scoreboard-body');
+    if (!tbody) return;
+    tbody.innerHTML = '';
+
+    const player = world.player;
+    const allPlayers = world.allCharacters.slice().sort((a, b) => b.kills - a.kills);
+
+    allPlayers.forEach(p => {
+        const tr = document.createElement('tr');
+        const teamColor = p.team === 'CT' ? 'text-blue-400' : 'text-red-400';
+        const isFriendly = (p.team === world.playerTeam || (player && player.isDead));
+
+        const roleTag = isFriendly
+            ? (p.isBot
+                ? `<span class="px-1.5 py-0.5 text-[9px] rounded bg-gray-800 text-amber-300 font-bold">${p.archetype}</span>`
+                : `<span class="px-1.5 py-0.5 text-[9px] rounded bg-amber-500/20 text-amber-400 font-bold">PLAYER</span>`)
+            : `<span class="px-1.5 py-0.5 text-[9px] rounded bg-gray-900 text-gray-500 font-bold">ENEMY</span>`;
+
+        const weaponDisplay = isFriendly ? p.getWeapon().name : '<span class="text-gray-600 font-mono">---</span>';
+        const moneyDisplay = isFriendly ? `$${p.money}` : '<span class="text-gray-600 font-mono">---</span>';
+
+        tr.innerHTML = `
+            <td class="py-2 font-bold ${teamColor}">${p.name} ${p === player ? '(YOU)' : ''}</td>
+            <td class="py-2">${roleTag}</td>
+            <td class="py-2">${p.isDead ? '<span class="text-red-500 font-bold">DEAD</span>' : '<span class="text-green-400 font-bold">ALIVE</span>'}</td>
+            <td class="py-2 text-gray-300">${weaponDisplay}</td>
+            <td class="py-2 text-center font-bold text-amber-300">${p.kills}</td>
+            <td class="py-2 text-center text-gray-400">${p.deaths}</td>
+            <td class="py-2 text-right text-green-400 font-mono">${moneyDisplay}</td>
+        `;
+        tbody.appendChild(tr);
+    });
+}
+
+export function updateHUD() {
+    const player = world.player;
+    if (!player) return;
+
+    const ctAlive = world.livingCT.length;
+    const tAlive = world.livingT.length;
+
+    document.getElementById('hud-ct-score').innerText = matchState.ctScore;
+    document.getElementById('hud-t-score').innerText = matchState.tScore;
+
+    const ctAliveEl = document.getElementById('hud-ct-alive');
+    const tAliveEl = document.getElementById('hud-t-alive');
+    if (ctAliveEl) ctAliveEl.innerText = `${ctAlive} ALIVE`;
+    if (tAliveEl) tAliveEl.innerText = `${tAlive} ALIVE`;
+
+    document.getElementById('hud-round-phase').innerText = `ROUND ${matchState.roundNumber} / ${matchState.maxRounds}`;
+
+    if (matchState.roundPhase === "BUY_TIME") {
+        document.getElementById('hud-timer').innerText = `FREEZE: ${Math.ceil(matchState.freezeTimer)}s`;
+        document.getElementById('buy-notice')?.classList.remove('hidden');
+    } else {
+        const mins = Math.floor(matchState.roundTimer / 60);
+        const secs = Math.floor(matchState.roundTimer % 60);
+        document.getElementById('hud-timer').innerText = `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
+        document.getElementById('buy-notice')?.classList.add('hidden');
+    }
+
+    const activeSpectateTarget = getActiveFocus() || player;
+
+    document.getElementById('hud-health').innerText = Math.ceil(activeSpectateTarget.health);
+    document.getElementById('hud-armor').innerText = Math.ceil(activeSpectateTarget.armor);
+    document.getElementById('hud-money').innerText = `$${activeSpectateTarget.money}`;
+
+    const spectateBar = document.getElementById('spectator-bar');
+    if (player.isDead) {
+        spectateBar?.classList.remove('hidden');
+        const nameEl = document.getElementById('spectator-target-name');
+        if (nameEl) nameEl.innerText = activeSpectateTarget.name;
+    } else {
+        spectateBar?.classList.add('hidden');
+    }
+
+    const wep = activeSpectateTarget.getWeapon();
+    const currentClip = activeSpectateTarget.getCurrentClip();
+    const key = activeSpectateTarget.getEquippedKey();
+    const currentReserve = activeSpectateTarget.reserves ? (activeSpectateTarget.reserves[key] !== undefined ? activeSpectateTarget.reserves[key] : 0) : 0;
+
+    const isGunCategory = wep.category !== "knife" && wep.category !== "c4" && wep.category !== "grenade";
+    const equippedSkinId = isGunCategory
+        ? (activeSpectateTarget.activeWeaponSkins?.[key] || (activeSpectateTarget === player ? getEquippedWeaponSkin(key) : null))
+        : null;
+    const skinMeta = equippedSkinId ? artAssets.getSkinMeta(key, equippedSkinId) : null;
+
+    let wepDisplayName = skinMeta ? `${key.toLowerCase()}_${skinMeta.name}` : wep.name;
+    if (wep.category === "grenade") {
+        wepDisplayName += " [L-CLICK] THROW | [R-CLICK] EXTENDED";
+    } else if (wep.name.includes("AWP")) {
+        const sLvl = activeSpectateTarget.scopeLevel || 0;
+        if (sLvl === 1) wepDisplayName += " [SCOPED LV.1 - 20° FOV | R-CLICK ZOOM]";
+        else if (sLvl === 2) wepDisplayName += " [SCOPED LV.2 - 15° FOV | R-CLICK ZOOM]";
+        else if (sLvl === 3) wepDisplayName += " [SCOPED LV.3 - 11° FOV | R-CLICK UNSCOPE]";
+        else wepDisplayName += " [R-CLICK SCOPE]";
+    }
+    document.getElementById('hud-weapon-name').innerText = wepDisplayName;
+
+    // Update bottom-right skin HUD card on the left of EQUIPPED WEAPON
+    const skinBoxEl = document.getElementById('hud-weapon-skin-box');
+    const skinImgEl = document.getElementById('hud-weapon-skin-img');
+    if (skinBoxEl && skinImgEl) {
+        if (skinMeta) {
+            const preloadedSrc = artAssets.hudImages?.[skinMeta.id]?.src;
+            const targetSrc = preloadedSrc || encodeURI(`./${skinMeta.hudArt}`);
+            if (skinImgEl.getAttribute('data-skin-id') !== skinMeta.id) {
+                skinImgEl.setAttribute('data-skin-id', skinMeta.id);
+                skinImgEl.src = targetSrc;
+            }
+            skinBoxEl.classList.remove('hidden');
+            skinBoxEl.classList.add('flex');
+        } else {
+            skinBoxEl.classList.add('hidden');
+            skinBoxEl.classList.remove('flex');
+            skinImgEl.removeAttribute('data-skin-id');
+        }
+    }
+
+    if (wep.category === "knife" || wep.category === "c4" || wep.category === "grenade") {
+        document.getElementById('hud-ammo').innerText = "∞";
+        document.getElementById('hud-reserve').innerText = "";
+        document.getElementById('hud-reserve-slash')?.classList.add('hidden');
+    } else {
+        document.getElementById('hud-reserve-slash')?.classList.remove('hidden');
+        document.getElementById('hud-ammo').innerText = activeSpectateTarget.isReloading ? "RELOAD" : currentClip;
+        document.getElementById('hud-reserve').innerText = currentReserve;
+    }
+
+    document.getElementById('badge-kit')?.classList.toggle('hidden', !activeSpectateTarget.hasDefuseKit);
+    document.getElementById('badge-he')?.classList.toggle('hidden', !activeSpectateTarget.hasHE);
+    document.getElementById('badge-smoke')?.classList.toggle('hidden', !activeSpectateTarget.hasSmoke);
+    document.getElementById('badge-flash')?.classList.toggle('hidden', !activeSpectateTarget.hasFlash);
+    document.getElementById('badge-molotov')?.classList.toggle('hidden', !activeSpectateTarget.hasMolotov);
+    document.getElementById('badge-c4')?.classList.toggle('hidden', !activeSpectateTarget.hasC4);
+
+    const activeSlot = activeSpectateTarget.activeSlot;
+
+    const updateSlotUI = (slotNum, weaponKey, nameElId, containerId) => {
+        const el = document.getElementById(containerId);
+        const nameEl = document.getElementById(nameElId);
+        if (!el || !nameEl) return;
+
+        if (weaponKey) {
+            el.classList.remove('hidden');
+            const wepInfo = WEAPONS[weaponKey];
+            const slotSkinId = (slotNum === 1 || slotNum === 2)
+                ? (activeSpectateTarget.activeWeaponSkins?.[weaponKey] || (activeSpectateTarget === player ? getEquippedWeaponSkin(weaponKey) : null))
+                : null;
+            const slotSkinMeta = slotSkinId ? artAssets.getSkinMeta(weaponKey, slotSkinId) : null;
+            nameEl.innerText = slotSkinMeta
+                ? `${weaponKey.toLowerCase()}_${slotSkinMeta.name}`
+                : (wepInfo ? wepInfo.name : weaponKey);
+
+            if (activeSlot === slotNum) {
+                el.className = "cs-box-bg px-2.5 py-1 rounded-lg border-2 border-amber-400 bg-amber-500/25 text-[10px] font-extrabold text-amber-300 shadow-md scale-105 transition-all cursor-pointer";
+            } else {
+                el.className = "cs-box-bg px-2.5 py-1 rounded-lg border border-amber-500/30 text-[10px] font-bold text-gray-400 opacity-70 hover:opacity-100 transition-all cursor-pointer";
+            }
+        } else {
+            el.classList.add('hidden');
+        }
+    };
+
+    updateSlotUI(1, activeSpectateTarget.primaryKey, 'slot-1-name', 'slot-1');
+    updateSlotUI(2, activeSpectateTarget.secondaryKey, 'slot-2-name', 'slot-2');
+    updateSlotUI(3, "KNIFE", 'slot-3-name', 'slot-3');
+    updateSlotUI(4, activeSpectateTarget.hasHE ? "HEGRENADE" : null, 'slot-4-he-name', 'slot-4-he');
+    updateSlotUI(5, activeSpectateTarget.hasSmoke ? "SMOKE" : null, 'slot-5-smoke-name', 'slot-5-smoke');
+    updateSlotUI(6, activeSpectateTarget.hasC4 ? "C4 BOMB" : null, 'slot-6-name', 'slot-6-c4');
+    updateSlotUI(7, activeSpectateTarget.hasFlash ? "FLASH" : null, 'slot-7-name', 'slot-7-flash');
+    updateSlotUI(8, activeSpectateTarget.hasMolotov ? "MOLOTOV" : null, 'slot-8-name', 'slot-8-molotov');
+
+    if (c4State.isPlanted) {
+        document.getElementById('hud-c4-status')?.classList.remove('hidden');
+        const c4Text = document.getElementById('hud-c4-text');
+        if (c4Text) c4Text.innerText = `C4 PLANTED (${Math.ceil(c4State.timer)}s)`;
+    } else {
+        document.getElementById('hud-c4-status')?.classList.add('hidden');
+    }
+
+    const progressContainer = document.getElementById('action-progress-container');
+    const progressBar = document.getElementById('action-progress-bar');
+    const progressLabel = document.getElementById('action-progress-label');
+    const viewerTeam = player ? player.team : world.playerTeam;
+    const isSpectator = Boolean(player && player.isDead);
+    const canSeePlantProgress = (viewerTeam === "T" || isSpectator) && c4State.plantProgress > 0 && !c4State.isPlanted;
+    const canSeeDefuseProgress = (viewerTeam === "CT" || isSpectator) && c4State.defuseProgress > 0 && c4State.isPlanted;
+
+    if (canSeePlantProgress) {
+        progressContainer?.classList.remove('hidden');
+        if (progressLabel) progressLabel.innerText = "PLANTING C4 BOMB...";
+        if (progressBar) progressBar.style.width = `${Math.min(100, c4State.plantProgress * 100)}%`;
+    } else if (canSeeDefuseProgress) {
+        progressContainer?.classList.remove('hidden');
+        if (progressLabel) progressLabel.innerText = "DEFUSING C4 BOMB...";
+        if (progressBar) progressBar.style.width = `${Math.min(100, c4State.defuseProgress * 100)}%`;
+    } else {
+        progressContainer?.classList.add('hidden');
+    }
+    updateScoreboard();
+}
+
+export function initHUDListeners() {
+    loadPlayerProfile();
+    artAssets.preloadAllSkins('./');
+    syncStartScreenProfileUI();
+
+    const nameInput = document.getElementById("player-name-input");
+    const titleSelect = document.getElementById("start-title-select");
+    if (nameInput) {
+        nameInput.addEventListener("input", () => {
+            playerProfile.name = nameInput.value.trim() || "Alex";
+            savePlayerProfile();
+            const previewEl = document.getElementById("start-profile-preview");
+            if (previewEl) previewEl.innerText = getFormattedPlayerTag();
+        });
+    }
+    if (titleSelect) {
+        titleSelect.addEventListener("change", () => {
+            playerProfile.equippedTitle = titleSelect.value;
+            savePlayerProfile();
+            const previewEl = document.getElementById("start-profile-preview");
+            if (previewEl) previewEl.innerText = getFormattedPlayerTag();
+        });
+    }
+
+    // Weapon inventory slot click listeners (replaces inline HTML onclick handlers)
+    const slotBindings = [
+        ['slot-1', 1],
+        ['slot-2', 2],
+        ['slot-3', 3],
+        ['slot-4-he', 4],
+        ['slot-5-smoke', 5],
+        ['slot-6-c4', 6],
+        ['slot-7-flash', 7],
+        ['slot-8-molotov', 8]
+    ];
+    slotBindings.forEach(([id, slotNum]) => {
+        const el = document.getElementById(id);
+        if (el) {
+            el.addEventListener('click', () => {
+                if (world.player && !world.player.isDead) {
+                    world.player.selectSlot(slotNum);
+                }
+            });
+        }
+    });
+
+    window.addEventListener('cs:matchStart', () => {
+        if (nameInput && nameInput.value.trim() !== "") {
+            playerProfile.name = nameInput.value.trim();
+        }
+        savePlayerProfile();
+        matchTelemetry.damageDealt = 0;
+        matchTelemetry.expGained = 0;
+        matchTelemetry.roundKills = 0;
+        matchTelemetry.matchKills = 0;
+        matchTelemetry.matchHeadshots = 0;
+    });
+
+    window.addEventListener('cs:roundStart', () => {
+        matchTelemetry.roundKills = 0;
+    });
+
+    // Achievement Hall modal bindings
+    document.getElementById("btn-open-achievements")?.addEventListener("click", () => openAchievementHallModal());
+    document.getElementById("btn-gameover-achievements")?.addEventListener("click", () => openAchievementHallModal());
+    document.getElementById("btn-close-achievements")?.addEventListener("click", () => closeAchievementHallModal());
+
+    // Arsenal modal bindings
+    document.getElementById("btn-open-arsenal")?.addEventListener("click", () => openArsenalModal());
+    document.getElementById("btn-close-arsenal")?.addEventListener("click", () => closeArsenalModal());
+    document.getElementById("btn-arsenal-mode-hud")?.addEventListener("click", () => {
+        arsenalUIState.previewMode = "HUD";
+        renderArsenalPreview();
+    });
+    document.getElementById("btn-arsenal-mode-kb")?.addEventListener("click", () => {
+        arsenalUIState.previewMode = "BANNER";
+        renderArsenalPreview();
+    });
+    document.getElementById("btn-arsenal-equip")?.addEventListener("click", () => {
+        equipWeaponSkin(arsenalUIState.selectedWeaponKey, arsenalUIState.selectedSkinId);
+        renderArsenalMatrix();
+        renderArsenalPreview();
+    });
+
+    window.addEventListener('cs:playerKill', (e) => {
+        const { isHeadshot, weaponName, weaponKey } = e.detail || {};
+        playerProfile.totalKills += 1;
+        playerProfile.masteryXP.kda += 100;
+        matchTelemetry.expGained += 100;
+
+        matchTelemetry.roundKills += 1;
+        matchTelemetry.matchKills += 1;
+
+        const category = classifyWeaponCategory(weaponName, weaponKey);
+        if (playerProfile.weaponStats[category]) {
+            playerProfile.weaponStats[category].kills += 1;
+        }
+
+        if (matchTelemetry.roundKills > playerProfile.records.maxRoundKills) {
+            playerProfile.records.maxRoundKills = matchTelemetry.roundKills;
+        }
+        if (matchTelemetry.matchKills > playerProfile.records.maxMatchKills) {
+            playerProfile.records.maxMatchKills = matchTelemetry.matchKills;
+        }
+
+        if (category === "rifle") {
+            playerProfile.masteryXP.rifle += 75;
+            matchTelemetry.expGained += 75;
+        } else if (category === "awp") {
+            playerProfile.masteryXP.awp += 120;
+            matchTelemetry.expGained += 120;
+        } else if (category === "smg") {
+            playerProfile.masteryXP.smg += 85;
+            matchTelemetry.expGained += 85;
+        }
+
+        if (isHeadshot) {
+            playerProfile.masteryXP.hs += 150;
+            matchTelemetry.expGained += 150;
+            matchTelemetry.matchHeadshots += 1;
+            if (matchTelemetry.matchHeadshots > playerProfile.records.maxMatchHeadshots) {
+                playerProfile.records.maxMatchHeadshots = matchTelemetry.matchHeadshots;
+            }
+        }
+
+        savePlayerProfile();
+    });
+
+    window.addEventListener('cs:buyUpdated', () => {
+        populateBuyMenu();
+        updateHUD();
+    });
+
+    window.addEventListener('cs:matchVictory', () => {
+        renderMatchVictoryUI();
+    });
+}
+
+/* ==========================================================================
+   GAME HALL ARSENAL INTERFACE (3-PART SKIN MATRIX & ART PREVIEWER)
+   ========================================================================== */
+const arsenalUIState = {
+    selectedWeaponKey: "AK47",
+    selectedSkinId: "草源狂牛-開膛手",
+    previewMode: "HUD" // "HUD" | "BANNER"
+};
+
+export function openArsenalModal() {
+    const modal = document.getElementById("arsenal-modal");
+    if (!modal) return;
+
+    artAssets.preloadAllSkins("./").then(() => {
+        if (!modal.classList.contains("hidden")) {
+            renderArsenalPreview();
+        }
+    });
+
+    // Default selection to currently equipped skin on selected weapon, or first available skin
+    const curEquipped = getEquippedWeaponSkin(arsenalUIState.selectedWeaponKey);
+    const skins = WEAPON_SKINS[arsenalUIState.selectedWeaponKey] || [];
+    if (curEquipped) {
+        arsenalUIState.selectedSkinId = curEquipped;
+    } else if (!skins.some(s => s.id === arsenalUIState.selectedSkinId)) {
+        arsenalUIState.selectedSkinId = skins[0] ? skins[0].id : null;
+    }
+
+    modal.classList.remove("hidden");
+    renderArsenalMatrix();
+    renderArsenalPreview();
+}
+
+export function closeArsenalModal() {
+    document.getElementById("arsenal-modal")?.classList.add("hidden");
+}
+
+export function renderArsenalMatrix() {
+    const thead = document.getElementById("arsenal-matrix-head");
+    const tbody = document.getElementById("arsenal-matrix-body");
+    if (!thead || !tbody) return;
+
+    // Row 1 (X-Axis): Weapon Types matching aresnal list.ods
+    thead.innerHTML = "";
+    const headRow = document.createElement("tr");
+    ARSENAL_WEAPONS_ORDER.forEach(wep => {
+        const th = document.createElement("th");
+        const isActiveCol = wep.key === arsenalUIState.selectedWeaponKey;
+        th.className = `px-2 py-2 text-xs font-black tracking-wider uppercase border border-amber-500/30 ${
+            isActiveCol ? "bg-amber-500/25 text-amber-300" : "bg-black/80 text-gray-300"
+        }`;
+        th.innerText = wep.label;
+        headRow.appendChild(th);
+    });
+    thead.appendChild(headRow);
+
+    // Rows (Y-Axis): Skin names per weapon ("None" if weapon has no skins, plus "Default" row for skinned weapons)
+    tbody.innerHTML = "";
+    const maxSkins = Math.max(...ARSENAL_WEAPONS_ORDER.map(w => (WEAPON_SKINS[w.key] || []).length));
+    const totalRows = maxSkins + 1; // Row 0 = None / Default, Rows 1..maxSkins = Covert Skins
+
+    for (let r = 0; r < totalRows; r++) {
+        const tr = document.createElement("tr");
+
+        ARSENAL_WEAPONS_ORDER.forEach(wep => {
+            const td = document.createElement("td");
+            td.className = "p-1 border border-amber-500/20 align-middle";
+
+            const skins = WEAPON_SKINS[wep.key] || [];
+            const equippedId = getEquippedWeaponSkin(wep.key);
+
+            // Weapons with no skins (USP, Glock) show "None" on row 0 and blank cells below
+            if (skins.length === 0) {
+                if (r === 0) {
+                    const isSelectedNone = arsenalUIState.selectedWeaponKey === wep.key && arsenalUIState.selectedSkinId === null;
+                    const btn = document.createElement("button");
+                    btn.className = `w-full py-2 px-1.5 rounded-lg text-xs font-bold border transition-all cursor-pointer ${
+                        isSelectedNone
+                            ? "bg-gray-700/60 border-cyan-400 text-gray-200"
+                            : "bg-black/40 border-gray-800 text-gray-500 hover:border-gray-600"
+                    }`;
+                    btn.innerText = "None";
+                    btn.addEventListener("click", () => {
+                        arsenalUIState.selectedWeaponKey = wep.key;
+                        arsenalUIState.selectedSkinId = null;
+                        renderArsenalMatrix();
+                        renderArsenalPreview();
+                    });
+                    td.appendChild(btn);
+                }
+                tr.appendChild(td);
+                return;
+            }
+
+            // Row 0 for skinned weapons: "Default (None)" option to unequip skins
+            if (r === 0) {
+                const isEquippedDefault = !equippedId;
+                const isSelected = arsenalUIState.selectedWeaponKey === wep.key && arsenalUIState.selectedSkinId === null;
+                const btn = document.createElement("button");
+                btn.className = `w-full py-1.5 px-1.5 rounded-lg text-[11px] font-bold border transition-all cursor-pointer ${
+                    isSelected
+                        ? "bg-slate-700/80 border-cyan-400 text-white shadow"
+                        : "bg-black/50 border-gray-800 text-gray-400 hover:border-gray-600"
+                }`;
+                btn.innerHTML = `Default ${isEquippedDefault ? '<span class="text-emerald-400">✓</span>' : ''}`;
+                btn.addEventListener("click", () => {
+                    arsenalUIState.selectedWeaponKey = wep.key;
+                    arsenalUIState.selectedSkinId = null;
+                    renderArsenalMatrix();
+                    renderArsenalPreview();
+                });
+                btn.addEventListener("dblclick", () => {
+                    equipWeaponSkin(wep.key, null);
+                    renderArsenalMatrix();
+                    renderArsenalPreview();
+                });
+                td.appendChild(btn);
+                tr.appendChild(td);
+                return;
+            }
+
+            // Rows 1..N: Covert Skins
+            const skin = skins[r - 1];
+            if (skin) {
+                const isEquipped = equippedId === skin.id;
+                const isSelected = arsenalUIState.selectedWeaponKey === wep.key && arsenalUIState.selectedSkinId === skin.id;
+                const btn = document.createElement("button");
+                btn.className = `w-full py-2 px-1.5 rounded-lg text-xs font-extrabold border transition-all cursor-pointer flex flex-col items-center gap-0.5 ${
+                    isSelected
+                        ? "bg-red-950/80 border-cyan-400 text-amber-200 shadow-md scale-[1.02]"
+                        : isEquipped
+                            ? "bg-amber-500/20 border-emerald-400/80 text-amber-300"
+                            : "bg-black/70 border-red-500/35 text-amber-100 hover:border-amber-400 hover:bg-red-950/40"
+                }`;
+                btn.innerHTML = `
+                    <span class="truncate w-full">${skin.name}</span>
+                    ${isEquipped ? '<span class="text-[9px] font-black text-emerald-400 tracking-wider">EQUIPPED</span>' : ''}
+                `;
+                btn.addEventListener("click", () => {
+                    arsenalUIState.selectedWeaponKey = wep.key;
+                    arsenalUIState.selectedSkinId = skin.id;
+                    renderArsenalMatrix();
+                    renderArsenalPreview();
+                });
+                btn.addEventListener("dblclick", () => {
+                    equipWeaponSkin(wep.key, skin.id);
+                    renderArsenalMatrix();
+                    renderArsenalPreview();
+                });
+                td.appendChild(btn);
+            }
+
+            tr.appendChild(td);
+        });
+
+        tbody.appendChild(tr);
+    }
+}
+
+export function renderArsenalPreview() {
+    const wepBadge = document.getElementById("arsenal-selected-weapon");
+    const skinNameEl = document.getElementById("arsenal-selected-skin-name");
+    const rarityBadge = document.getElementById("arsenal-rarity-badge");
+    const hudBtn = document.getElementById("btn-arsenal-mode-hud");
+    const kbBtn = document.getElementById("btn-arsenal-mode-kb");
+    const equipBtn = document.getElementById("btn-arsenal-equip");
+    const previewImg = document.getElementById("arsenal-preview-img");
+    const emptyBox = document.getElementById("arsenal-preview-empty");
+    if (!wepBadge || !skinNameEl || !previewImg || !emptyBox) return;
+
+    const wepMeta = ARSENAL_WEAPONS_ORDER.find(w => w.key === arsenalUIState.selectedWeaponKey);
+    const skins = WEAPON_SKINS[arsenalUIState.selectedWeaponKey] || [];
+    const skin = skins.find(s => s.id === arsenalUIState.selectedSkinId) || null;
+    const equippedId = getEquippedWeaponSkin(arsenalUIState.selectedWeaponKey);
+
+    wepBadge.innerText = wepMeta ? wepMeta.label : arsenalUIState.selectedWeaponKey;
+    skinNameEl.innerText = skin ? skin.name : "None (Default)";
+    if (rarityBadge) {
+        rarityBadge.classList.toggle("hidden", !skin);
+    }
+
+    // Update HUD vs Kill Banner toggle button styling
+    const isHudMode = arsenalUIState.previewMode === "HUD";
+    if (hudBtn && kbBtn) {
+        hudBtn.className = isHudMode
+            ? "px-3 py-1 rounded-md text-xs font-extrabold tracking-wider bg-amber-500 text-black cursor-pointer transition-all"
+            : "px-3 py-1 rounded-md text-xs font-extrabold tracking-wider text-gray-300 hover:text-white cursor-pointer transition-all";
+        kbBtn.className = !isHudMode
+            ? "px-3 py-1 rounded-md text-xs font-extrabold tracking-wider bg-amber-500 text-black cursor-pointer transition-all"
+            : "px-3 py-1 rounded-md text-xs font-extrabold tracking-wider text-gray-300 hover:text-white cursor-pointer transition-all";
+    }
+
+    // Update Equip button state
+    if (equipBtn) {
+        if (skins.length === 0) {
+            equipBtn.disabled = true;
+            equipBtn.innerText = "NO SKINS";
+            equipBtn.className = "px-5 py-1.5 rounded-lg bg-gray-800 text-gray-500 text-xs font-black tracking-widest uppercase cursor-not-allowed";
+        } else {
+            const alreadyEquipped = (equippedId || null) === (skin ? skin.id : null);
+            equipBtn.disabled = alreadyEquipped;
+            equipBtn.innerText = alreadyEquipped ? "EQUIPPED ✓" : (skin ? "EQUIP SKIN" : "EQUIP DEFAULT");
+            equipBtn.className = alreadyEquipped
+                ? "px-5 py-1.5 rounded-lg bg-emerald-500/25 border border-emerald-400 text-emerald-300 text-xs font-black tracking-widest uppercase cursor-default"
+                : "px-5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-black text-xs font-black tracking-widest uppercase cursor-pointer transition-all shadow-md";
+        }
+    }
+
+    // Render fine-tuned artwork in lower half
+    if (!skin) {
+        previewImg.onerror = null;
+        previewImg.classList.add("hidden");
+        emptyBox.innerHTML = `
+            <span class="text-sm font-black tracking-widest text-gray-300 uppercase">STANDARD FACTORY FINISH</span>
+            <span class="text-xs text-gray-500 mt-1">No custom HUD art or kill banner equipped</span>
+        `;
+        emptyBox.classList.remove("hidden");
+        return;
+    }
+
+    emptyBox.classList.add("hidden");
+    previewImg.classList.remove("hidden");
+
+    const targetPath = isHudMode ? `./${skin.hudArt}` : `./${skin.killBanner}`;
+    previewImg.onerror = () => {
+        previewImg.classList.add("hidden");
+        emptyBox.innerHTML = `
+            <span class="text-sm font-black tracking-widest text-red-400 uppercase">IMAGE FILE NOT FOUND</span>
+            <span class="text-xs text-gray-300 font-mono mt-1">${targetPath}</span>
+        `;
+        emptyBox.classList.remove("hidden");
+    };
+
+    if (isHudMode) {
+        // Fine-tuned 16:9 HUD Inspect Art size (460x258)
+        previewImg.src = encodeURI(targetPath);
+        previewImg.style.width = "460px";
+        previewImg.style.height = "258px";
+        previewImg.className = "rounded-xl border-2 border-amber-500/50 shadow-2xl object-contain bg-slate-950";
+    } else {
+        // Fine-tuned Cropped Kill Banner size (340x112, transparent matte)
+        const croppedUrl = artAssets.killBannerDataUrls[skin.id];
+        if (!croppedUrl) {
+            artAssets.preloadAllSkins("./").then(() => {
+                if (arsenalUIState.selectedSkinId === skin.id && arsenalUIState.previewMode === "BANNER") {
+                    const readyUrl = artAssets.killBannerDataUrls[skin.id];
+                    if (readyUrl) previewImg.src = readyUrl;
+                }
+            });
+        }
+        previewImg.src = croppedUrl || encodeURI(targetPath);
+        previewImg.style.width = "460px";
+        previewImg.style.height = "258px";
+        previewImg.className = "rounded-xl border-2 border-amber-500/50 shadow-2xl object-contain bg-slate-950 p-4 drop-shadow-[0_6px_18px_rgba(0,0,0,0.9)]";
+    }
+}
+
+/* ==========================================================================
+   ACHIEVEMENT HALL INTERFACE (CAREER RECORDS, WEAPON STATS & MASTERIES)
+   ========================================================================== */
+export function openAchievementHallModal() {
+    const modal = document.getElementById("achievement-hall-modal");
+    if (!modal) return;
+    renderAchievementHall();
+    modal.classList.remove("hidden");
+}
+
+export function closeAchievementHallModal() {
+    document.getElementById("achievement-hall-modal")?.classList.add("hidden");
+}
+
+export function renderAchievementHall() {
+    const r = playerProfile.records;
+    const tagEl = document.getElementById("ach-player-tag");
+    if (tagEl) tagEl.innerText = getFormattedPlayerTag();
+
+    // 1. Highest Game Winning Streak
+    const streakEl = document.getElementById("ach-win-streak");
+    const curStreakEl = document.getElementById("ach-current-streak");
+    if (streakEl) streakEl.innerText = `${r.bestWinStreak} ${r.bestWinStreak === 1 ? "MATCH" : "MATCHES"}`;
+    if (curStreakEl) curStreakEl.innerText = `Current Streak: ${r.currentWinStreak}`;
+
+    // 2. Shortest Winning Round Timer (e.g. 0m50s / 1m05s)
+    const shortWinEl = document.getElementById("ach-shortest-win");
+    if (shortWinEl) {
+        if (r.shortestWinRoundElapsed !== null) {
+            const elapsedStr = formatRecordDuration(r.shortestWinRoundElapsed);
+            const remSec = r.shortestWinRoundRemaining !== null
+                ? r.shortestWinRoundRemaining
+                : Math.max(0, 115 - r.shortestWinRoundElapsed);
+            shortWinEl.innerText = `${elapsedStr} / ${formatRecordDuration(remSec)}`;
+        } else {
+            shortWinEl.innerText = "-- / --";
+        }
+    }
+
+    // 3. Highest Kills in Single Round
+    const roundKillsEl = document.getElementById("ach-max-round-kills");
+    const roundKillsSubEl = document.getElementById("ach-round-kills-sub");
+    if (roundKillsEl) roundKillsEl.innerText = `${r.maxRoundKills} ${r.maxRoundKills === 1 ? "KILL" : "KILLS"}`;
+    if (roundKillsSubEl) {
+        roundKillsSubEl.innerText = r.maxRoundKills >= 5 ? "5-KILL ACE ACHIEVED!" : "Peak Round Elimination";
+    }
+
+    // 4. Highest Kills in a Game
+    const matchKillsEl = document.getElementById("ach-max-match-kills");
+    if (matchKillsEl) matchKillsEl.innerText = `${r.maxMatchKills} ${r.maxMatchKills === 1 ? "KILL" : "KILLS"}`;
+
+    // 5. Highest Headshots in a Game
+    const matchHsEl = document.getElementById("ach-max-match-hs");
+    if (matchHsEl) matchHsEl.innerText = `${r.maxMatchHeadshots} ${r.maxMatchHeadshots === 1 ? "HEADSHOT" : "HEADSHOTS"}`;
+
+    // 6. Insta-Deleted (< 1.0s from 100 HP after spotting bot)
+    const instaDelEl = document.getElementById("ach-insta-deleted");
+    if (instaDelEl) instaDelEl.innerText = `${r.instaDeletedCount} ${r.instaDeletedCount === 1 ? "TIME" : "TIMES"}`;
+
+    // Bottom Half: Overall Combat Rank + Total Kills + Total Damage Dealt
+    const lvlInfo = getOverallLevelInfo(playerProfile.totalDamage);
+    const lvlEl = document.getElementById("ach-overall-level");
+    const dmgProgEl = document.getElementById("ach-overall-dmg-progress");
+    const barEl = document.getElementById("ach-overall-bar");
+    const totalKillsEl = document.getElementById("ach-total-kills");
+    const totalDmgEl = document.getElementById("ach-total-damage");
+
+    if (lvlEl) lvlEl.innerText = `Level ${lvlInfo.level} ${lvlInfo.badgeStr}`;
+    if (dmgProgEl) {
+        dmgProgEl.innerText = lvlInfo.level >= 15
+            ? `${playerProfile.totalDamage.toLocaleString()} DMG (MAX)`
+            : `${playerProfile.totalDamage.toLocaleString()} / ${lvlInfo.nextCeil.toLocaleString()} DMG`;
+    }
+    if (barEl) barEl.style.width = `${lvlInfo.percent}%`;
+    if (totalKillsEl) totalKillsEl.innerText = playerProfile.totalKills.toLocaleString();
+    if (totalDmgEl) totalDmgEl.innerText = playerProfile.totalDamage.toLocaleString();
+
+    // Bottom Half: Kills & Damage Dealt by Weapon Type
+    const breakdownContainer = document.getElementById("ach-weapon-breakdown");
+    if (breakdownContainer) {
+        breakdownContainer.innerHTML = "";
+        WEAPON_TYPE_CONFIG.forEach(wt => {
+            const st = playerProfile.weaponStats[wt.key] || { kills: 0, damage: 0 };
+            const card = document.createElement("div");
+            card.className = "bg-black/70 p-3 rounded-xl border border-amber-500/25 flex flex-col justify-between";
+            card.innerHTML = `
+                <div>
+                    <div class="text-xs font-black text-amber-300">${wt.label}</div>
+                    <div class="text-[9px] text-gray-400 truncate mb-2">${wt.sub}</div>
+                </div>
+                <div class="space-y-1 border-t border-amber-500/15 pt-1.5 text-xs">
+                    <div class="flex justify-between">
+                        <span class="text-gray-400">Kills</span>
+                        <span class="font-black text-emerald-300">${st.kills.toLocaleString()}</span>
+                    </div>
+                    <div class="flex justify-between">
+                        <span class="text-gray-400">Damage</span>
+                        <span class="font-black text-orange-300">${st.damage.toLocaleString()}</span>
+                    </div>
+                </div>
+            `;
+            breakdownContainer.appendChild(card);
+        });
+    }
+
+    // Bottom Half: 5 Mastery Achievements + One-Click Title Equip
+    const masteryContainer = document.getElementById("ach-mastery-list");
+    if (masteryContainer) {
+        masteryContainer.innerHTML = "";
+        for (const key in MASTERY_CONFIG) {
+            const cfg = MASTERY_CONFIG[key];
+            const mInfo = getMasteryLevelInfo(playerProfile.masteryXP[key]);
+            const isUnlocked = mInfo.level >= 1;
+            const isEquipped = playerProfile.equippedTitle === cfg.title;
+
+            const card = document.createElement("div");
+            card.className = "bg-black/70 p-3 rounded-xl border border-amber-500/25 flex flex-col justify-between gap-2";
+            card.innerHTML = `
+                <div>
+                    <div class="flex justify-between items-center text-xs mb-1">
+                        <span class="font-bold ${isUnlocked ? "text-amber-300" : "text-gray-400"}">${cfg.title}</span>
+                        <span class="font-black text-cyan-300">Lv.${mInfo.level}/15</span>
+                    </div>
+                    <div class="w-full bg-black h-2 rounded-full overflow-hidden border border-gray-700 mb-1">
+                        <div class="bg-cyan-400 h-full transition-all duration-500" style="width: ${mInfo.percent}%"></div>
+                    </div>
+                    <div class="flex justify-between text-[9px] text-gray-400">
+                        <span class="truncate pr-1">${cfg.desc}</span>
+                        <span class="shrink-0">${mInfo.level >= 15 ? "MAX" : `${mInfo.currentXp}/${mInfo.reqForNext}`}</span>
+                    </div>
+                </div>
+            `;
+
+            const titleBtn = document.createElement("button");
+            titleBtn.disabled = !isUnlocked;
+            titleBtn.className = !isUnlocked
+                ? "w-full py-1 rounded-lg bg-black/50 border border-gray-800 text-[10px] font-bold text-gray-600 cursor-not-allowed"
+                : isEquipped
+                    ? "w-full py-1 rounded-lg bg-amber-500 text-black text-[10px] font-black tracking-wider cursor-pointer"
+                    : "w-full py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/30 border border-amber-500/40 text-[10px] font-bold text-amber-300 cursor-pointer transition-all";
+            titleBtn.innerText = !isUnlocked ? "LOCKED (LV.1)" : (isEquipped ? "EQUIPPED ✓" : "EQUIP TITLE");
+
+            if (isUnlocked) {
+                titleBtn.addEventListener("click", () => {
+                    playerProfile.equippedTitle = isEquipped ? "" : cfg.title;
+                    savePlayerProfile();
+                    if (world.player) world.player.name = getFormattedPlayerTag();
+                    syncStartScreenProfileUI();
+                    renderAchievementHall();
+                });
+            }
+
+            card.appendChild(titleBtn);
+            masteryContainer.appendChild(card);
+        }
+    }
+}
