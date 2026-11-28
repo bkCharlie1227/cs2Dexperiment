@@ -1,8 +1,4 @@
-} else if (ctTactic === "FAKE_DEFUSE") {
-                bot.isPatrolling = false;
-                const canReachBombFake = distToPlantedC4 <= C4_DEFUSE_RANGE &&
-                    getMapLineOfSight(bot.x, bot.y, c4State.plantX, c4State.plantY);
-                if (!canReachBombFake) {/* ==========================================================================
+/* ==========================================================================
    BOT MAIN AI DECISION STATE MACHINE & CONTINUOUS BODY EXECUTION
    ========================================================================== */
 import {
