@@ -246,7 +246,7 @@ function cancelPlayerBombAction(player) {
 }
 
 function cycleSpectatorTarget() {
-    if (world.player && world.player.isDead && (world.gameTime - (world.playerDeathTime || -99)) < 3.0) {
+    if (world.player && world.player.isDead && (world.gameTime - (world.playerDeathTime || -99)) < 3.6) {
         return;
     }
     const aliveTeammates = world.allCharacters.filter(e => e && !e.isDead && e.team === world.playerTeam);
