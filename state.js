@@ -144,6 +144,70 @@ export function getActiveStreakThemeKey() {
     return streakThemeResolverFn ? streakThemeResolverFn() : null;
 }
 
+export function triggerStreakKillShowcase(attacker, victim, isHeadshot = false) {
+    if (!attacker || !victim || attacker.team === victim.team) return;
+
+    const isBotKillingPlayer = victim === world.player && attacker !== world.player;
+    const isPlayerKillingBot = attacker === world.player && victim !== world.player;
+    if (!isBotKillingPlayer && !isPlayerKillingBot) return;
+
+    // Bot killing player ALWAYS showcases the selected match difficulty (no pre-game selection or unlock needed)
+    // Player killing enemy uses the player's equipped streak theme
+    let themeKey = null;
+    if (isBotKillingPlayer) {
+        const diffKey = String(world.difficulty || "EXPERT").toUpperCase();
+        themeKey = STREAK_THEMES[diffKey] ? diffKey : "EXPERT";
+    } else {
+        themeKey = getActiveStreakThemeKey();
+    }
+    if (!themeKey || !STREAK_THEMES[themeKey]) return;
+
+    if (artAssets && artAssets.preloadStreakBadges) {
+        artAssets.preloadStreakBadges('./');
+    }
+
+    const nowSec = performance.now() / 1000;
+    const moteCount = themeKey === "EXPERT" ? 9 : (themeKey === "EASY" ? 8 : 7);
+    const motes = [];
+    for (let i = 0; i < moteCount; i++) {
+        const baseAng = (i / moteCount) * Math.PI * 2 + (rnd() - 0.5) * 0.45;
+        motes.push({
+            angle: baseAng,
+            startDist: 10 + rnd() * 20,
+            driftX: (rnd() - 0.5) * 32,
+            curveSign: (i % 2 === 0 ? 1 : -1) * (10 + rnd() * 14),
+            speed: 0.78 + rnd() * 0.45,
+            size: rnd() < 0.45 ? 3 : 2,
+            phase: rnd() * Math.PI * 2,
+            alt: i % 2 === 1
+        });
+    }
+
+    world.killFinishers.push({
+        x: victim.x,
+        y: victim.y,
+        angle: victim.angle || 0,
+        themeKey,
+        isHeadshot: Boolean(isHeadshot),
+        startTime: nowSec,
+        motes
+    });
+    if (world.killFinishers.length > 10) {
+        world.killFinishers.shift();
+    }
+
+    world.activeStreakBanner = {
+        themeKey,
+        isHeadshot: Boolean(isHeadshot),
+        killer: attacker,
+        killerX: attacker.x,
+        killerY: attacker.y,
+        victimName: victim.name || "TARGET",
+        showAboveKiller: isBotKillingPlayer,
+        startTime: nowSec
+    };
+}
+
 // --- SEEDED PRNG & DETERMINISTIC ANGLE MATH ---
 let prngState = 1337;
 
