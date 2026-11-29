@@ -1891,7 +1891,7 @@ export function renderGame(ctx, radarCtx, screenWidth, screenHeight) {
     renderPlantedC4SmokeBeepLight(ctx, activeFocus, viewerTeam, player, screenWidth, screenHeight);
     renderDirectionalDamageIndicators(ctx, screenWidth / 2, screenHeight / 2);
     renderActiveKillBanner(ctx, screenWidth, screenHeight);
-    renderActiveStreakBanner();
+    renderActiveStreakBanner(ctx, screenWidth, screenHeight);
 
     if (radarCtx) {
         renderRadar(radarCtx, canViewerSeePointAcrossSmoke);
@@ -2388,21 +2388,20 @@ function renderKillFinishers(ctx, screenWidth, screenHeight) {
     ctx.restore();
 }
 
-function renderActiveStreakBanner() {
+function renderActiveStreakBanner(ctx, screenWidth, screenHeight) {
     const el = document.getElementById('streak-kill-banner');
-    if (!el) return;
-
     const banner = world.activeStreakBanner;
+
     if (!banner || matchState.roundPhase === "BUY_TIME") {
         world.activeStreakBanner = null;
-        el.classList.add('hidden');
+        if (el) el.classList.add('hidden');
         return;
     }
 
     const theme = STREAK_THEMES[banner.themeKey];
     if (!theme) {
         world.activeStreakBanner = null;
-        el.classList.add('hidden');
+        if (el) el.classList.add('hidden');
         return;
     }
 
@@ -2411,66 +2410,184 @@ function renderActiveStreakBanner() {
 
     const TWINGE_1_END = 0.16;
     const TWINGE_2_END = 0.32;
-    const HOLD_END = 3.32;       // Exact sync with renderActiveKillBanner
-    const TOTAL_DURATION = 3.55; // Exact sync with renderActiveKillBanner
+    const HOLD_END = 3.32;       // Exact sync with renderKillFinishers & preview editor
+    const TOTAL_DURATION = 3.55; // Exact sync with renderKillFinishers & preview editor
 
     if (elapsed < 0 || elapsed >= TOTAL_DURATION) {
         world.activeStreakBanner = null;
-        el.classList.add('hidden');
+        if (el) el.classList.add('hidden');
         return;
     }
 
-    let scale = 1.0;
-    let offsetX = 0;
-    let offsetY = 0;
+    const showAboveKiller = Boolean(
+        banner.showAboveKiller ?? (banner.killer && banner.killer !== world.player)
+    );
+
+    // ------------------------------------------------------------------
+    // CASE 1: PLAYER KILLED AN ENEMY -> Original Under-Radar DOM Banner
+    // ------------------------------------------------------------------
+    if (!showAboveKiller) {
+        if (!el) return;
+
+        let scale = 1.0;
+        let offsetX = 0;
+        let offsetY = 0;
+        let alpha = 1.0;
+
+        if (elapsed < TWINGE_1_END) {
+            const t1 = elapsed / TWINGE_1_END;
+            scale = 0.86 + 0.18 * Math.sin(t1 * Math.PI * 0.5);
+            offsetX = (1 - t1) * -10;
+        } else if (elapsed < TWINGE_2_END) {
+            const t2 = (elapsed - TWINGE_1_END) / (TWINGE_2_END - TWINGE_1_END);
+            scale = 1.04 - 0.04 * t2;
+        } else if (elapsed > HOLD_END) {
+            const tOut = (elapsed - HOLD_END) / (TOTAL_DURATION - HOLD_END);
+            alpha = Math.max(0, 1.0 - tOut);
+            offsetY = -6 * tOut;
+        }
+
+        const badgeEl = document.getElementById('streak-kill-banner-badge');
+        const titleEl = document.getElementById('streak-kill-banner-title');
+        const subEl = document.getElementById('streak-kill-banner-sub');
+        const barEl = document.getElementById('streak-kill-banner-bar');
+
+        if (el.getAttribute('data-theme-key') !== theme.key) {
+            el.setAttribute('data-theme-key', theme.key);
+            el.style.background = theme.bannerBg;
+            el.style.borderColor = theme.bannerBorder;
+            el.style.boxShadow = `0 6px 18px rgba(0, 0, 0, 0.7), 0 0 12px rgba(${theme.accentRGB}, 0.30)`;
+            if (badgeEl) {
+                const loaded = artAssets.getStreakBadge(theme.key);
+                badgeEl.src = loaded ? loaded.src : `./${theme.badgeFile}`;
+            }
+            if (titleEl) {
+                titleEl.textContent = theme.title;
+                titleEl.style.color = theme.accent;
+            }
+            if (barEl) {
+                barEl.style.background = theme.accent;
+            }
+        }
+
+        if (subEl) {
+            subEl.textContent = banner.isHeadshot ? `HEADSHOT • ${theme.key}` : `ELIMINATED • ${theme.key}`;
+            subEl.style.color = banner.isHeadshot ? "#fde047" : "#e2e8f0";
+        }
+        if (barEl) {
+            const remPct = Math.max(0, Math.min(100, (1 - elapsed / TOTAL_DURATION) * 100));
+            barEl.style.width = `${remPct.toFixed(1)}%`;
+        }
+
+        el.classList.remove('hidden');
+        el.style.opacity = alpha.toFixed(3);
+        el.style.transform = `translate(${offsetX.toFixed(1)}px, ${offsetY.toFixed(1)}px) scale(${scale.toFixed(3)})`;
+        return;
+    }
+
+    // ------------------------------------------------------------------
+    // CASE 2: BOT KILLED THE PLAYER -> Overhead Banner On Top Of Killer
+    // ------------------------------------------------------------------
+    if (el && !el.classList.contains('hidden')) {
+        el.classList.add('hidden');
+    }
+    if (!ctx) return;
+
+    let animScale = 1.0;
+    let twingeX = 0;
+    let twingeY = 0;
+    let tiltRad = 0;
     let alpha = 1.0;
 
     if (elapsed < TWINGE_1_END) {
         const t1 = elapsed / TWINGE_1_END;
-        scale = 0.86 + 0.18 * Math.sin(t1 * Math.PI * 0.5);
-        offsetX = (1 - t1) * -10;
+        const pulse1 = Math.sin(t1 * Math.PI);
+        animScale = 0.65 + 0.43 * Math.sin(t1 * Math.PI * 0.65);
+        twingeX = pulse1 * 8.0;
+        twingeY = -pulse1 * 2.5;
+        tiltRad = -pulse1 * 0.055;
     } else if (elapsed < TWINGE_2_END) {
         const t2 = (elapsed - TWINGE_1_END) / (TWINGE_2_END - TWINGE_1_END);
-        scale = 1.04 - 0.04 * t2;
+        const pulse2 = Math.sin(t2 * Math.PI);
+        animScale = 1.04 - 0.04 * t2;
+        twingeX = -pulse2 * 5.5;
+        twingeY = pulse2 * 1.5;
+        tiltRad = pulse2 * 0.04;
     } else if (elapsed > HOLD_END) {
         const tOut = (elapsed - HOLD_END) / (TOTAL_DURATION - HOLD_END);
         alpha = Math.max(0, 1.0 - tOut);
-        offsetY = -6 * tOut;
+        twingeY = -10.0 * tOut;
     }
 
-    const badgeEl = document.getElementById('streak-kill-banner-badge');
-    const titleEl = document.getElementById('streak-kill-banner-title');
-    const subEl = document.getElementById('streak-kill-banner-sub');
-    const barEl = document.getElementById('streak-kill-banner-bar');
+    const badgeImg = artAssets.getStreakBadge(theme.key);
+    const hasBadge = Boolean(badgeImg && badgeImg.complete && badgeImg.naturalWidth > 0);
+    const rawVictim = String(banner.victimName || "YOU");
+    const shortVictim = rawVictim.length > 18 ? `${rawVictim.slice(0, 17)}…` : rawVictim;
+    const titleText = `KILL BANNER • ${theme.title}`;
+    const subText = `${shortVictim} ${banner.isHeadshot ? "[HEADSHOT]" : "[ELIMINATED]"} • ${theme.key}`;
 
-    if (el.getAttribute('data-theme-key') !== theme.key) {
-        el.setAttribute('data-theme-key', theme.key);
-        el.style.background = theme.bannerBg;
-        el.style.borderColor = theme.bannerBorder;
-        el.style.boxShadow = `0 6px 18px rgba(0, 0, 0, 0.7), 0 0 12px rgba(${theme.accentRGB}, 0.30)`;
-        if (badgeEl) {
-            const loaded = artAssets.getStreakBadge(theme.key);
-            badgeEl.src = loaded ? loaded.src : `./${theme.badgeFile}`;
-        }
-        if (titleEl) {
-            titleEl.textContent = theme.title;
-            titleEl.style.color = theme.accent;
-        }
-        if (barEl) {
-            barEl.style.background = theme.accent;
-        }
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+
+    ctx.font = "900 11px 'Inter', sans-serif";
+    const titleW = ctx.measureText(titleText).width;
+    ctx.font = "bold 9px 'Share Tech Mono', monospace";
+    const subW = ctx.measureText(subText).width;
+
+    const leftPad = hasBadge ? 46 : 14;
+    const pillW = Math.max(204, Math.min(286, Math.ceil(leftPad + Math.max(titleW, subW) + 14)));
+    const pillH = 44;
+
+    const killerRef = banner.killer;
+    const worldKX = (killerRef && Number.isFinite(killerRef.x)) ? killerRef.x : banner.killerX;
+    const worldKY = (killerRef && Number.isFinite(killerRef.y)) ? killerRef.y : banner.killerY;
+    if (!Number.isFinite(worldKX) || !Number.isFinite(worldKY)) {
+        ctx.restore();
+        return;
     }
 
-    if (subEl) {
-        subEl.textContent = banner.isHeadshot ? `HEADSHOT • ${theme.key}` : `ELIMINATED • ${theme.key}`;
-        subEl.style.color = banner.isHeadshot ? "#fde047" : "#e2e8f0";
-    }
-    if (barEl) {
-        const remPct = Math.max(0, Math.min(100, (1 - elapsed / TOTAL_DURATION) * 100));
-        barEl.style.width = `${remPct.toFixed(1)}%`;
+    const zoom = (Number.isFinite(world.cameraZoom) && world.cameraZoom > 0.01) ? world.cameraZoom : 1.0;
+    const screenKillerX = (worldKX - world.cameraX - screenWidth / 2) * zoom + screenWidth / 2;
+    const screenKillerY = (worldKY - world.cameraY - screenHeight / 2) * zoom + screenHeight / 2;
+
+    const anchorX = Math.max(pillW * 0.5 + 14, Math.min(screenWidth - pillW * 0.5 - 14, screenKillerX));
+    const anchorY = Math.max(96, Math.min(screenHeight - pillH * 0.5 - 14, screenKillerY - (54 * zoom + 22)));
+
+    ctx.globalAlpha = alpha;
+    ctx.translate(anchorX + twingeX, anchorY + twingeY);
+    ctx.rotate(tiltRad);
+    ctx.scale(animScale, animScale);
+
+    ctx.fillStyle = theme.bannerBg;
+    ctx.strokeStyle = theme.bannerBorder;
+    ctx.lineWidth = 1.8;
+    ctx.shadowColor = theme.accent;
+    ctx.shadowBlur = 12;
+    ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(-pillW * 0.5, -pillH * 0.5, pillW, pillH, 10);
+    else ctx.rect(-pillW * 0.5, -pillH * 0.5, pillW, pillH);
+    ctx.fill();
+    ctx.stroke();
+    ctx.shadowBlur = 0;
+
+    if (hasBadge) {
+        ctx.imageSmoothingEnabled = false;
+        ctx.drawImage(badgeImg, -pillW * 0.5 + 10, -14, 28, 28);
     }
 
-    el.classList.remove('hidden');
-    el.style.opacity = alpha.toFixed(3);
-    el.style.transform = `translate(${offsetX.toFixed(1)}px, ${offsetY.toFixed(1)}px) scale(${scale.toFixed(3)})`;
+    const textStartX = -pillW * 0.5 + leftPad;
+    ctx.textAlign = "left";
+    ctx.font = "900 11px 'Inter', sans-serif";
+    ctx.fillStyle = theme.accent;
+    ctx.fillText(titleText, textStartX, -3);
+
+    ctx.font = "bold 9px 'Share Tech Mono', monospace";
+    ctx.fillStyle = banner.isHeadshot ? "#fde047" : "#e2e8f0";
+    ctx.fillText(subText, textStartX, 11);
+
+    const remRatio = Math.max(0, Math.min(1, 1 - elapsed / TOTAL_DURATION));
+    ctx.fillStyle = theme.accent;
+    ctx.fillRect(-pillW * 0.5 + 6, pillH * 0.5 - 3, (pillW - 12) * remRatio, 2);
+
+    ctx.restore();
 }
