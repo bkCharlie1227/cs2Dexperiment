@@ -22,7 +22,8 @@ import {
     getFormattedPlayerTag,
     getEquippedSkinId,
     recordPlayerDamage,
-    showAnnouncerBanner
+    showAnnouncerBanner,
+    triggerStreakKillShowcase
 } from '../state.js';
 import { recordHeatmapEvent } from '../js-map-physics/map-finding.js';
 import { WEAPONS } from './weapon-behavior.js';
@@ -748,6 +749,7 @@ export class Character {
                 showAnnouncerBanner("BOMB DROPPED", "THE C4 BOMB HAS BEEN DROPPED!");
             }
 
+            triggerStreakKillShowcase(attacker, this, isHeadshot);
             invokeKillHandler(attacker, this, isHeadshot, weaponName);
             return true;
         }
