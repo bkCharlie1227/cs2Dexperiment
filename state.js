@@ -329,7 +329,7 @@ export const mouse = {
 export function getActiveFocus() {
     if (world.player && !world.player.isDead) return world.player;
     // Hold camera on the player's body for 3.0 seconds after death before switching to teammates
-    if (world.player && world.player.isDead && (world.gameTime - (world.playerDeathTime || -99)) < 3.0) {
+    if (world.player && world.player.isDead && (world.gameTime - (world.playerDeathTime || -99)) < 3.6) {
         return world.player;
     }
     const alive = world.playerTeam === "CT" ? world.livingCT : world.livingT;
