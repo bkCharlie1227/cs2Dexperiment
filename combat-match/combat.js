@@ -20,59 +20,6 @@ import {
     getDifficultyConfig
 } from '../state.js';
 
-function spawnStreakKillFinisher(attacker, victim, isHeadshot = false) {
-    if (!attacker || !victim || attacker.team === victim.team) return;
-
-    // Player kill -> uses player's equipped streak theme; Bot killing player -> showcases active difficulty's theme
-    let themeKey = null;
-    if (attacker === world.player) {
-        themeKey = getActiveStreakThemeKey();
-    } else if (victim === world.player) {
-        themeKey = getDifficultyConfig().key;
-    }
-    if (!themeKey || !STREAK_THEMES[themeKey]) return;
-
-    const nowSec = performance.now() / 1000;
-    const moteCount = themeKey === "EXPERT" ? 9 : (themeKey === "EASY" ? 8 : 7);
-    const motes = [];
-    for (let i = 0; i < moteCount; i++) {
-        const baseAng = (i / moteCount) * Math.PI * 2 + (rnd() - 0.5) * 0.45;
-        motes.push({
-            angle: baseAng,
-            startDist: 10 + rnd() * 20,
-            driftX: (rnd() - 0.5) * 32,
-            curveSign: (i % 2 === 0 ? 1 : -1) * (10 + rnd() * 14),
-            speed: 0.78 + rnd() * 0.45,
-            size: rnd() < 0.45 ? 3 : 2,
-            phase: rnd() * Math.PI * 2,
-            alt: i % 2 === 1
-        });
-    }
-
-    world.killFinishers.push({
-        x: victim.x,
-        y: victim.y,
-        angle: victim.angle || 0,
-        themeKey,
-        isHeadshot: Boolean(isHeadshot),
-        startTime: nowSec,
-        motes
-    });
-    if (world.killFinishers.length > 10) {
-        world.killFinishers.shift();
-    }
-
-    world.activeStreakBanner = {
-        themeKey,
-        isHeadshot: Boolean(isHeadshot),
-        killer: attacker,
-        killerX: attacker.x,
-        killerY: attacker.y,
-        victimName: victim.name || "TARGET",
-        showAboveKiller: victim === world.player,
-        startTime: nowSec
-    };
-}
 import { MAP } from '../js-map-physics/dedust2map.js';
 import {
     checkWallCollision,
