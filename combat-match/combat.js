@@ -16,12 +16,21 @@ import {
     invokeBallisticImpact,
     getWeaponMuzzleWorldPos,
     STREAK_THEMES,
-    getActiveStreakThemeKey
+    getActiveStreakThemeKey,
+    getDifficultyConfig
 } from '../state.js';
 
-function spawnStreakKillFinisher(victim, isHeadshot = false) {
-    const themeKey = getActiveStreakThemeKey();
-    if (!themeKey || !STREAK_THEMES[themeKey] || !victim) return;
+function spawnStreakKillFinisher(attacker, victim, isHeadshot = false) {
+    if (!attacker || !victim || attacker.team === victim.team) return;
+
+    // Player kill -> uses player's equipped streak theme; Bot killing player -> showcases active difficulty's theme
+    let themeKey = null;
+    if (attacker === world.player) {
+        themeKey = getActiveStreakThemeKey();
+    } else if (victim === world.player) {
+        themeKey = getDifficultyConfig().key;
+    }
+    if (!themeKey || !STREAK_THEMES[themeKey]) return;
 
     const nowSec = performance.now() / 1000;
     const moteCount = themeKey === "EXPERT" ? 9 : (themeKey === "EASY" ? 8 : 7);
@@ -56,6 +65,11 @@ function spawnStreakKillFinisher(victim, isHeadshot = false) {
     world.activeStreakBanner = {
         themeKey,
         isHeadshot: Boolean(isHeadshot),
+        killer: attacker,
+        killerX: attacker.x,
+        killerY: attacker.y,
+        victimName: victim.name || "TARGET",
+        showAboveKiller: victim === world.player,
         startTime: nowSec
     };
 }
@@ -423,8 +437,8 @@ export function performAttack(attacker, targetX, targetY, isRightClick = false) 
             const target = targets[i];
             if (Math.hypot(target.x - attacker.x, target.y - attacker.y) < 45) {
                 const killed = target.takeDamage(wep.damage, attacker, false, "KNIFE");
-                if (killed && attacker === world.player && attacker.team !== target.team) {
-                    spawnStreakKillFinisher(target, false);
+                if (killed && attacker.team !== target.team && (attacker === world.player || target === world.player)) {
+                    spawnStreakKillFinisher(attacker, target, false);
                 }
                 break;
             }
@@ -579,8 +593,8 @@ function detonateHEGrenade(g, dt) {
         if (d < blastRadius && getMapLineOfSight(g.x, g.y, ent.x, ent.y)) {
             const dmg = (1 - d / blastRadius) * g.damage;
             const killed = ent.takeDamage(dmg, g.owner, false, "HE GRENADE");
-            if (killed && g.owner === world.player && g.owner.team !== ent.team) {
-                spawnStreakKillFinisher(ent, false);
+            if (killed && g.owner && g.owner.team !== ent.team && (g.owner === world.player || ent === world.player)) {
+                spawnStreakKillFinisher(g.owner, ent, false);
             }
 
             const knockback = (1 - d / blastRadius) * 320;
@@ -774,8 +788,8 @@ export function updateGrenades(dt) {
                 const ent = world.allCharacters[j];
                 if (ent && !ent.isDead && isPointInFire(ent.x, ent.y, fire)) {
                     const killed = ent.takeDamage(8, fire.owner, false, "MOLOTOV");
-                    if (killed && fire.owner === world.player && fire.owner.team !== ent.team) {
-                        spawnStreakKillFinisher(ent, false);
+                    if (killed && fire.owner && fire.owner.team !== ent.team && (fire.owner === world.player || ent === world.player)) {
+                        spawnStreakKillFinisher(fire.owner, ent, false);
                     }
                 }
             }
@@ -945,10 +959,14 @@ export function updateBullets(dt) {
 
                 const killed = target.takeDamage(finalDmg, b.owner, isHeadshot, b.weaponName);
 
-                if (killed && b.owner === world.player && b.owner.team !== target.team) {
-                    const reward = WEAPONS[b.weaponKey]?.killReward ?? 300;
-                    world.player.money = Math.min(16000, world.player.money + reward);
-                    spawnStreakKillFinisher(target, isHeadshot);
+                if (killed && b.owner.team !== target.team) {
+                    if (b.owner === world.player) {
+                        const reward = WEAPONS[b.weaponKey]?.killReward ?? 300;
+                        world.player.money = Math.min(16000, world.player.money + reward);
+                    }
+                    if (b.owner === world.player || target === world.player) {
+                        spawnStreakKillFinisher(b.owner, target, isHeadshot);
+                    }
                 }
                 world.bullets.splice(i, 1);
                 hit = true;
