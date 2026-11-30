@@ -219,11 +219,16 @@ export function getExpertSoulProgress() {
     };
 }
 
-export function setExpertSoulProgress(tier, kills = 0) {
-    progress.tier = Math.max(1, Math.min(5, Number(tier) || 1));
-    progress.kills = Math.max(0, Math.min(EXPERT_MAX_KILL_CAP, Number(kills) || 0));
-    saveProgress();
-    return getExpertSoulProgress();
+let practicePreviewTier = null;
+
+export function getPracticePreviewTier() {
+    return practicePreviewTier || progress.tier;
+}
+
+export function cyclePracticePreviewTier() {
+    const cur = getPracticePreviewTier();
+    practicePreviewTier = (cur % 5) + 1;
+    return practicePreviewTier;
 }
 
 function recordPlayerExpertKill() {
@@ -380,13 +385,14 @@ export function buildExpertFinisherData(
         targetKills = rec.targetKills;
         didLevelUp = rec.didLevelUp;
     } else if (isPlayerKill && isUsingExpertBadge) {
-        // Non-Expert mode OR Practice mode: play full animations at current tier, number does NOT go up
+        // Non-Expert mode OR Practice mode: play full animations, number does NOT go up
         const cur = getExpertSoulProgress();
-        prevTier = cur.tier;
-        nextTier = cur.tier;
-        prevKills = cur.kills;
-        nextKills = cur.kills;
-        targetKills = cur.nextTarget;
+        const displayTier = isPracticeMode ? getPracticePreviewTier() : cur.tier;
+        prevTier = displayTier;
+        nextTier = displayTier;
+        prevKills = isPracticeMode ? 0 : cur.kills;
+        nextKills = isPracticeMode ? 0 : cur.kills;
+        targetKills = EXPERT_UPGRADE_TARGETS[displayTier];
     } else {
         prevTier = botShowcaseTier;
         nextTier = botShowcaseTier;
@@ -1314,8 +1320,20 @@ export function renderExpertKillBanner(ctx, canvasWidth, topY = 74) {
     const masterAlpha = clamp01(el / 0.16) * (1 - exitT);
 
     const W = 320, H = 62;
-    const x = Math.round((canvasWidth - W) * 0.5);
-    const y = Math.round(topY - (1 - enterT) * 16 - exitT * 12);
+    let anchorX = 16;
+    let anchorY = 165;
+    if (typeof document !== "undefined") {
+        const radarEl = document.getElementById("radar-wrapper");
+        if (radarEl) {
+            const rect = radarEl.getBoundingClientRect();
+            if (rect.width > 0 && rect.height > 0) {
+                anchorX = Math.round(rect.left);
+                anchorY = Math.round(rect.bottom + 5);
+            }
+        }
+    }
+    const x = Math.round(anchorX - (1 - enterT) * 12);
+    const y = Math.round(anchorY - exitT * 10);
 
     const isCharged = el >= EXPERT_TIMING.SUCTION_END;
     const postEl = Math.max(0, el - EXPERT_TIMING.SUCTION_END);
@@ -1323,6 +1341,7 @@ export function renderExpertKillBanner(ctx, canvasWidth, topY = 74) {
     const barSlide = isCharged ? easeInOutCubic(clamp01(postEl / 0.40)) : 0;
 
     ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.globalAlpha = masterAlpha;
 
     // 1. Pill Container
