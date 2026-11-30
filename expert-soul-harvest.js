@@ -219,6 +219,13 @@ export function getExpertSoulProgress() {
     };
 }
 
+export function setExpertSoulProgress(tier, kills = 0) {
+    progress.tier = Math.max(1, Math.min(5, Number(tier) || 1));
+    progress.kills = Math.max(0, Math.min(EXPERT_MAX_KILL_CAP, Number(kills) || 0));
+    saveProgress();
+    return getExpertSoulProgress();
+}
+
 let practicePreviewTier = null;
 
 export function getPracticePreviewTier() {
