@@ -49,7 +49,13 @@ export const DIFFICULTY_CONFIG = {
         headBiasMult: 0.45,
         allowCoverKite: false,
         allowSprayTransfer: false,
-        allowPrefire: false
+        allowPrefire: false,
+        maxTraders: 0,
+        allowUtilityBuy: false,
+        utilityLimit: 0,
+        allowAWPBuy: false,
+        allowRearSnap: false,
+        allowAWPDangerSmoke: false
     },
     HARD: {
         key: "HARD",
@@ -61,7 +67,13 @@ export const DIFFICULTY_CONFIG = {
         headBiasMult: 0.78,
         allowCoverKite: true,
         allowSprayTransfer: false,
-        allowPrefire: true
+        allowPrefire: false,
+        maxTraders: 1,
+        allowUtilityBuy: true,
+        utilityLimit: 1,
+        allowAWPBuy: true,
+        allowRearSnap: true,
+        allowAWPDangerSmoke: false
     },
     EXPERT: {
         key: "EXPERT",
@@ -73,7 +85,13 @@ export const DIFFICULTY_CONFIG = {
         headBiasMult: 1.0,
         allowCoverKite: true,
         allowSprayTransfer: true,
-        allowPrefire: true
+        allowPrefire: true,
+        maxTraders: 2,
+        allowUtilityBuy: true,
+        utilityLimit: 4,
+        allowAWPBuy: true,
+        allowRearSnap: true,
+        allowAWPDangerSmoke: true
     }
 };
 
