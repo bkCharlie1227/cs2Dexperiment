@@ -858,20 +858,50 @@ export function renderSoulPossessionLayer(ctx, entity, isFront) {
     }
 
     if (isFront) {
-        // White-cyan rim aura around character torso during Lv.5 flash & immolation
+        // Dynamic subtle burning white-cyan rim aura around character torso during Lv.5 flash & immolation
         if (immolate > 0.02 || poss.impactFlash > 0.05) {
-            const rimAlpha = Math.min(1, immolate * 0.85 + (poss.impactFlash || 0) * 0.9);
-            const pulseCol = Math.sin(vfx.time * 24) >= 0
-                ? `rgba(94, 234, 212, ${rimAlpha.toFixed(3)})`
-                : `rgba(192, 132, 252, ${rimAlpha.toFixed(3)})`;
+            const heat = Math.max(immolate, (poss.impactFlash || 0) * 0.85);
+            const flickerPulse = 0.82 + 0.18 * Math.sin(vfx.time * 22);
+            const rimAlpha = Math.min(1, heat * 0.92 * flickerPulse) * alpha;
+            const pulseCol = Math.sin(vfx.time * 18) >= 0
+                ? `rgba(94, 234, 212, ${(rimAlpha * 0.85).toFixed(3)})`
+                : `rgba(192, 132, 252, ${(rimAlpha * 0.85).toFixed(3)})`;
+
             ctx.save();
             ctx.shadowColor = pulseCol;
-            ctx.shadowBlur = 14 + immolate * 10;
-            ctx.strokeStyle = `rgba(204, 251, 241, ${(Math.max(immolate * 0.92, (poss.impactFlash || 0) * 0.75) * alpha).toFixed(3)})`;
-            ctx.lineWidth = 1.6 + immolate * 0.5;
+            ctx.shadowBlur = (10 + heat * 10) * flickerPulse;
+            ctx.strokeStyle = `rgba(240, 253, 250, ${rimAlpha.toFixed(3)})`;
+            ctx.lineWidth = (1.4 + heat * 0.7) * flickerPulse;
+
+            // Rippling flame-like contour instead of a static circle
+            const segs = 24;
             ctx.beginPath();
-            ctx.arc(k.x, k.y, 18, 0, Math.PI * 2);
+            for (let s = 0; s <= segs; s++) {
+                const ang = (s / segs) * Math.PI * 2;
+                const wave =
+                    Math.sin(ang * 5 - vfx.time * 16) * 1.15 +
+                    Math.sin(ang * 9 + vfx.time * 24) * 0.65;
+                const r = 18.2 + wave * (0.45 + heat * 0.55);
+                const px = k.x + Math.cos(ang) * r;
+                const py = k.y + Math.sin(ang) * r;
+                if (s === 0) ctx.moveTo(px, py);
+                else ctx.lineTo(px, py);
+            }
+            ctx.closePath();
             ctx.stroke();
+
+            // Subtle white-hot flame licks dancing along the rim
+            ctx.shadowBlur = 4;
+            for (let f = 0; f < 6; f++) {
+                const fAng = (f / 6) * Math.PI * 2 + vfx.time * 2.2;
+                const fFlicker = 0.5 + 0.5 * Math.sin(vfx.time * 20 + f * 2.3);
+                if (fFlicker < 0.35) continue;
+                const rBase = 18.5 + fFlicker * 2.5 * heat;
+                const fx = Math.round(k.x + Math.cos(fAng) * rBase);
+                const fy = Math.round(k.y + Math.sin(fAng) * rBase - fFlicker * 2.5);
+                ctx.fillStyle = `rgba(255, 255, 255, ${(rimAlpha * fFlicker * 0.9).toFixed(3)})`;
+                ctx.fillRect(fx - 1, fy - 1, 2, 2);
+            }
             ctx.restore();
         }
 
@@ -1344,8 +1374,20 @@ export function renderExpertKillBanner(ctx, canvasWidth, canvasHeight) {
     const masterAlpha = clamp01(el / 0.16) * (1 - exitT);
 
     const W = 320, H = 62;
-    const x = Math.round((canvasWidth - W) * 0.5);
-    const y = Math.round(canvasHeight - H - 22 + (1 - enterT) * 16 + exitT * 12);
+    let anchorX = 220;
+    let anchorY = canvasHeight - H - 16;
+    if (typeof document !== "undefined") {
+        const healthBox = document.getElementById("hud-health")?.closest(".cs-box-bg");
+        if (healthBox) {
+            const rect = healthBox.getBoundingClientRect();
+            if (rect.width > 0 && rect.height > 0) {
+                anchorX = Math.round(rect.right + 10);
+                anchorY = Math.round(rect.bottom - H);
+            }
+        }
+    }
+    const x = anchorX;
+    const y = Math.round(anchorY + (1 - enterT) * 14 + exitT * 10);
 
     const isCharged = el >= EXPERT_TIMING.SUCTION_END;
     const postEl = Math.max(0, el - EXPERT_TIMING.SUCTION_END);
