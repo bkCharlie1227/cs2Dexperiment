@@ -756,102 +756,124 @@ function renderAWPScopeOverlay(ctx, screenWidth, screenHeight, scopeLevel = 1) {
 /* ==========================================================================
    MODULAR WORLD RENDER PASSES
    ========================================================================== */
-function renderMapLayer(ctx) {
-    ctx.fillStyle = MAP.bgColor;
-    ctx.fillRect(0, 0, MAP.width, MAP.height);
+   let cachedStaticMapCanvas = null;
 
-    for (const d of world.decals) {
-        ctx.fillStyle = `rgba(139, 0, 0, ${d.alpha})`;
-        ctx.beginPath();
-        ctx.arc(d.x, d.y, d.size, 0, Math.PI * 2);
-        ctx.fill();
-    }
-
-    if (MAP.shadedZones && MAP.shadedZones.length > 0) {
-        for (const zone of MAP.shadedZones) {
-            const zGrad = ctx.createLinearGradient(zone.x, zone.y, zone.x + zone.w, zone.y);
-            zGrad.addColorStop(0.0, "#64748b");
-            zGrad.addColorStop(0.25, "#3f3f46");
-            zGrad.addColorStop(0.55, "#18181b");
-            zGrad.addColorStop(0.85, "#27272a");
-            zGrad.addColorStop(1.0, "#52525b");
-
-            ctx.fillStyle = zGrad;
-            ctx.fillRect(zone.x, zone.y, zone.w, zone.h);
-
-            ctx.strokeStyle = "rgba(0, 0, 0, 0.35)";
-            ctx.lineWidth = 2;
-            for (let seamX = zone.x + 50; seamX < zone.x + zone.w; seamX += 65) {
-                ctx.beginPath();
-                ctx.moveTo(seamX, zone.y);
-                ctx.lineTo(seamX, zone.y + zone.h);
-                ctx.stroke();
-            }
-        }
-    }
-
-    // Bombsites A & B
-    ctx.fillStyle = "rgba(220, 38, 38, 0.18)";
-    ctx.strokeStyle = "rgba(220, 38, 38, 0.75)";
-    ctx.lineWidth = 3;
-
-    ctx.fillRect(MAP.siteA.x, MAP.siteA.y, MAP.siteA.w, MAP.siteA.h);
-    ctx.strokeRect(MAP.siteA.x, MAP.siteA.y, MAP.siteA.w, MAP.siteA.h);
-
-    ctx.fillRect(MAP.siteB.x, MAP.siteB.y, MAP.siteB.w, MAP.siteB.h);
-    ctx.strokeRect(MAP.siteB.x, MAP.siteB.y, MAP.siteB.w, MAP.siteB.h);
-
-    if (MAP.areas) {
-        ctx.textAlign = "center";
-        for (const area of MAP.areas) {
-            if (area.label.toLowerCase().includes("site") || area.label.toLowerCase().includes("boom")) {
-                ctx.font = "900 24px 'Share Tech Mono'";
-                ctx.fillStyle = "#ff3333";
-            } else {
-                ctx.font = "bold 13px 'Share Tech Mono'";
-                ctx.fillStyle = "rgba(255, 190, 0, 0.65)";
-            }
-            ctx.fillText(area.label.toUpperCase(), area.x, area.y);
-        }
-    }
-
-    // Walls
-    ctx.fillStyle = "#5c4f3d";
-    ctx.strokeStyle = "#383025";
-    ctx.lineWidth = 3;
-    for (const wall of MAP.walls) {
-        ctx.fillRect(wall.x, wall.y, wall.w, wall.h);
-        ctx.strokeRect(wall.x, wall.y, wall.w, wall.h);
-    }
-
-    // Crates
-    ctx.fillStyle = "#8a6d48";
-    ctx.strokeStyle = "#4d3a24";
-    for (const crate of (MAP.crates || [])) {
-        ctx.fillRect(crate.x, crate.y, crate.w, crate.h);
-        ctx.strokeRect(crate.x, crate.y, crate.w, crate.h);
-        ctx.beginPath();
-        ctx.moveTo(crate.x, crate.y);
-        ctx.lineTo(crate.x + crate.w, crate.y + crate.h);
-        ctx.moveTo(crate.x + crate.w, crate.y);
-        ctx.lineTo(crate.x, crate.y + crate.h);
-        ctx.stroke();
-    }
-
-    // Buy Zone Outlines during freeze time
-    if (matchState.roundPhase === "BUY_TIME") {
-        ctx.strokeStyle = "rgba(239, 68, 68, 0.6)";
-        ctx.lineWidth = 4;
-        ctx.setLineDash([8, 8]);
-
-        const ctB = MAP.spawnBoundsCT;
-        ctx.strokeRect(ctB.x1, ctB.y1, ctB.x2 - ctB.x1, ctB.y2 - ctB.y1);
-
-        const tB = MAP.spawnBoundsT;
-        ctx.strokeRect(tB.x1, tB.y1, tB.x2 - tB.x1, tB.y2 - tB.y1);
-        ctx.setLineDash([]);
-    }
-}
+   function getStaticMapCanvas() {
+       if (cachedStaticMapCanvas || typeof document === "undefined") return cachedStaticMapCanvas;
+   
+       const c = document.createElement("canvas");
+       c.width = MAP.width;
+       c.height = MAP.height;
+       const mctx = c.getContext("2d");
+   
+       mctx.fillStyle = MAP.bgColor;
+       mctx.fillRect(0, 0, MAP.width, MAP.height);
+   
+       if (MAP.shadedZones && MAP.shadedZones.length > 0) {
+           for (const zone of MAP.shadedZones) {
+               const zGrad = mctx.createLinearGradient(zone.x, zone.y, zone.x + zone.w, zone.y);
+               zGrad.addColorStop(0.0, "#64748b");
+               zGrad.addColorStop(0.25, "#3f3f46");
+               zGrad.addColorStop(0.55, "#18181b");
+               zGrad.addColorStop(0.85, "#27272a");
+               zGrad.addColorStop(1.0, "#52525b");
+   
+               mctx.fillStyle = zGrad;
+               mctx.fillRect(zone.x, zone.y, zone.w, zone.h);
+   
+               mctx.strokeStyle = "rgba(0, 0, 0, 0.35)";
+               mctx.lineWidth = 2;
+               for (let seamX = zone.x + 50; seamX < zone.x + zone.w; seamX += 65) {
+                   mctx.beginPath();
+                   mctx.moveTo(seamX, zone.y);
+                   mctx.lineTo(seamX, zone.y + zone.h);
+                   mctx.stroke();
+               }
+           }
+       }
+   
+       // Bombsites A & B
+       mctx.fillStyle = "rgba(220, 38, 38, 0.18)";
+       mctx.strokeStyle = "rgba(220, 38, 38, 0.75)";
+       mctx.lineWidth = 3;
+   
+       mctx.fillRect(MAP.siteA.x, MAP.siteA.y, MAP.siteA.w, MAP.siteA.h);
+       mctx.strokeRect(MAP.siteA.x, MAP.siteA.y, MAP.siteA.w, MAP.siteA.h);
+   
+       mctx.fillRect(MAP.siteB.x, MAP.siteB.y, MAP.siteB.w, MAP.siteB.h);
+       mctx.strokeRect(MAP.siteB.x, MAP.siteB.y, MAP.siteB.w, MAP.siteB.h);
+   
+       if (MAP.areas) {
+           mctx.textAlign = "center";
+           for (const area of MAP.areas) {
+               if (area.label.toLowerCase().includes("site") || area.label.toLowerCase().includes("boom")) {
+                   mctx.font = "900 24px 'Share Tech Mono'";
+                   mctx.fillStyle = "#ff3333";
+               } else {
+                   mctx.font = "bold 13px 'Share Tech Mono'";
+                   mctx.fillStyle = "rgba(255, 190, 0, 0.65)";
+               }
+               mctx.fillText(area.label.toUpperCase(), area.x, area.y);
+           }
+       }
+   
+       // Walls
+       mctx.fillStyle = "#5c4f3d";
+       mctx.strokeStyle = "#383025";
+       mctx.lineWidth = 3;
+       for (const wall of MAP.walls) {
+           mctx.fillRect(wall.x, wall.y, wall.w, wall.h);
+           mctx.strokeRect(wall.x, wall.y, wall.w, wall.h);
+       }
+   
+       // Crates
+       mctx.fillStyle = "#8a6d48";
+       mctx.strokeStyle = "#4d3a24";
+       for (const crate of (MAP.crates || [])) {
+           mctx.fillRect(crate.x, crate.y, crate.w, crate.h);
+           mctx.strokeRect(crate.x, crate.y, crate.w, crate.h);
+           mctx.beginPath();
+           mctx.moveTo(crate.x, crate.y);
+           mctx.lineTo(crate.x + crate.w, crate.y + crate.h);
+           mctx.moveTo(crate.x + crate.w, crate.y);
+           mctx.lineTo(crate.x, crate.y + crate.h);
+           mctx.stroke();
+       }
+   
+       cachedStaticMapCanvas = c;
+       return c;
+   }
+   
+   function renderMapLayer(ctx) {
+       const mapCanvas = getStaticMapCanvas();
+       if (mapCanvas) {
+           ctx.drawImage(mapCanvas, 0, 0);
+       } else {
+           ctx.fillStyle = MAP.bgColor;
+           ctx.fillRect(0, 0, MAP.width, MAP.height);
+       }
+   
+       for (const d of world.decals) {
+           ctx.fillStyle = `rgba(139, 0, 0, ${d.alpha})`;
+           ctx.beginPath();
+           ctx.arc(d.x, d.y, d.size, 0, Math.PI * 2);
+           ctx.fill();
+       }
+   
+       // Buy Zone Outlines during freeze time
+       if (matchState.roundPhase === "BUY_TIME") {
+           ctx.strokeStyle = "rgba(239, 68, 68, 0.6)";
+           ctx.lineWidth = 4;
+           ctx.setLineDash([8, 8]);
+   
+           const ctB = MAP.spawnBoundsCT;
+           ctx.strokeRect(ctB.x1, ctB.y1, ctB.x2 - ctB.x1, ctB.y2 - ctB.y1);
+   
+           const tB = MAP.spawnBoundsT;
+           ctx.strokeRect(tB.x1, tB.y1, tB.x2 - tB.x1, tB.y2 - tB.y1);
+           ctx.setLineDash([]);
+       }
+   }
 
 function renderUtilityLayer(ctx, activeFocus, viewerTeam, player) {
     trackFriendlyGrenades(viewerTeam);
@@ -1381,7 +1403,7 @@ function drawHolyLightAura(ctx, torsoRadius) {
     ctx.strokeStyle = `rgba(254, 240, 138, ${(0.75 + pulse * 0.25).toFixed(3)})`;
     ctx.lineWidth = 2.2;
     ctx.shadowColor = "rgba(250, 204, 21, 0.9)";
-    ctx.shadowBlur = 10;
+    /* shadowBlur disabled for FPS */
     ctx.beginPath();
     ctx.arc(0, 0, torsoRadius + 5.5, 0, Math.PI * 2);
     ctx.stroke();
@@ -2400,7 +2422,7 @@ function renderKillFinishers(ctx, screenWidth, screenHeight) {
             ctx.globalAlpha = masterAlpha;
             ctx.imageSmoothingEnabled = false;
             ctx.shadowColor = `rgba(${theme.accentRGB}, 0.55)`;
-            ctx.shadowBlur = f.isHeadshot ? 12 : 7;
+            /* shadowBlur disabled for FPS */
             ctx.drawImage(
                 badgeImg,
                 Math.round(badgeX - drawSize * 0.5),
