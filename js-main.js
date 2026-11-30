@@ -981,6 +981,9 @@ function initGame() {
     bindPracticeToggle('btn-practice-dps-toggle', () => {
         practiceState.showDamageMeter = !practiceState.showDamageMeter;
     });
+    bindPracticeToggle('btn-practice-streak-theme', () => {
+        cyclePracticeStreakTheme();
+    });
     bindPracticeToggle('btn-practice-expert-tier', () => {
         cyclePracticeExpertTier();
     });
