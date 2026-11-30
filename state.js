@@ -1,3 +1,4 @@
+import { buildExpertFinisherData, resetRoundSoulHarvestVFX } from './expert-soul-harvest.js';
 /* ==========================================================================
    SHARED ENGINE STATE, DETERMINISTIC MATH, AUDIO SYNTH & PARTICLE HELPERS
    ========================================================================== */
@@ -183,6 +184,20 @@ export function triggerStreakKillShowcase(attacker, victim, isHeadshot = false) 
         });
     }
 
+    const isExpertMode = String(world.difficulty || "").toUpperCase() === "EXPERT";
+    const isPracticeMode = world.gameMode === "PRACTICE";
+
+    const expertExtra = themeKey === "EXPERT"
+        ? buildExpertFinisherData(attacker, victim, {
+            isPlayerKill: isPlayerKillingBot,
+            isUsingExpertBadge: themeKey === "EXPERT",
+            isExpertMode,
+            isPracticeMode,
+            killerName: attacker.name || "YOU",
+            botShowcaseTier: 5
+        })
+        : {};
+
     world.killFinishers.push({
         x: victim.x,
         y: victim.y,
@@ -190,7 +205,8 @@ export function triggerStreakKillShowcase(attacker, victim, isHeadshot = false) 
         themeKey,
         isHeadshot: Boolean(isHeadshot),
         startTime: nowSec,
-        motes
+        motes,
+        ...expertExtra
     });
     if (world.killFinishers.length > 10) {
         world.killFinishers.shift();
@@ -580,6 +596,7 @@ export function resetTacticalIntelForRound(clearMatchMemory = false) {
     world.tacticalIntel.lastOrderUpdate = { CT: 0, T: 0 };
     world.killFinishers = [];
     world.activeStreakBanner = null;
+    resetRoundSoulHarvestVFX();
     if (clearMatchMemory) {
         world.tacticalIntel.killerHotzones = { CT: [], T: [] };
     } else {
