@@ -405,21 +405,6 @@ export function performAttack(attacker, targetX, targetY, isRightClick = false) 
         }
     }
 
-    if (wepKey === "AWP") {
-        attacker.scopeLevel = 0;
-        attacker.isScoped = false;
-        if (attacker.isBot) {
-            attacker.awpShotOrigin = { x: attacker.x, y: attacker.y };
-            attacker.awpBoltTimer = 1.25;
-            attacker.awpHoldTimer = 0;
-            attacker.awpCoverSpot = null;
-
-            const enemies = attacker.team === "CT" ? world.livingT : world.livingCT;
-            const closeRushers = enemies.filter(e => Math.hypot(e.x - attacker.x, e.y - attacker.y) <= 220);
-            attacker.awpEmergencyRetreat = closeRushers.length >= 2;
-        }
-    }
-
     // Resolve combat-stance firing spot first so bullets align with the crosshair without running swing
     let dualSide = null;
     if (wepKey === "DUALIES") {
@@ -461,8 +446,11 @@ export function performAttack(attacker, targetX, targetY, isRightClick = false) 
         attacker.shotsFired++;
     }
 
-    const moveInaccuracy = getMovementInaccuracy(attacker, wep);
-    const isScopedAWP = attacker.isScoped && wepKey === "AWP";
+    const isScopedAWP = Boolean(attacker.isScoped && wepKey === "AWP");
+    const rawMoveInaccuracy = getMovementInaccuracy(attacker, wep);
+    const moveInaccuracy = (isScopedAWP && (!attacker.isMoving || attacker.isSilentWalking))
+        ? 0
+        : rawMoveInaccuracy;
     const effectiveVisionRange = isScopedAWP ? 780 : FIXED_VISION_RANGE;
 
     // Smoothly ramp base spread from tight 2-tap precision up to full weapon spread over shots 3 -> 7+
@@ -507,6 +495,21 @@ export function performAttack(attacker, targetX, targetY, isRightClick = false) 
         tracerSeed: rnd() * 100,
         penetratedObstacles: new Set()
     });
+
+    if (wepKey === "AWP") {
+        attacker.scopeLevel = 0;
+        attacker.isScoped = false;
+        if (attacker.isBot) {
+            attacker.awpShotOrigin = { x: attacker.x, y: attacker.y };
+            attacker.awpBoltTimer = 1.25;
+            attacker.awpHoldTimer = 0;
+            attacker.awpCoverSpot = null;
+
+            const enemies = attacker.team === "CT" ? world.livingT : world.livingCT;
+            const closeRushers = enemies.filter(e => Math.hypot(e.x - attacker.x, e.y - attacker.y) <= 220);
+            attacker.awpEmergencyRetreat = closeRushers.length >= 2;
+        }
+    }
 }
 
 /* ==========================================================================
