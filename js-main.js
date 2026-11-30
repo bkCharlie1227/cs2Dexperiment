@@ -55,7 +55,8 @@ import {
     returnToMainMenu,
     recordRoundEndAchievement,
     recordInstaDeleteEvent,
-    cyclePracticeStreakTheme
+    cyclePracticeStreakTheme,
+    cyclePracticeExpertTier
 } from './display huv/game-ui.js';
 import { emitBotFootstep } from './js-map-physics/map-finding.js';
 
@@ -980,8 +981,8 @@ function initGame() {
     bindPracticeToggle('btn-practice-dps-toggle', () => {
         practiceState.showDamageMeter = !practiceState.showDamageMeter;
     });
-    bindPracticeToggle('btn-practice-streak-theme', () => {
-        cyclePracticeStreakTheme();
+    bindPracticeToggle('btn-practice-expert-tier', () => {
+        cyclePracticeExpertTier();
     });
     if (btnRestart) {
         btnRestart.addEventListener('click', () => {
