@@ -791,6 +791,106 @@ export function renderSoulPossessionLayer(ctx, entity, isFront) {
         ctx.beginPath(); ctx.arc(k.x, k.y + 4, gR, 0, Math.PI * 2); ctx.fill();
     }
 
+    // Dragon Ball-style Circular White Ki Flame + Subtle Backward Fire Tail (behind body so character stays clear)
+    if (!isFront && immolate > 0.02) {
+        const ki = easeOutCubic(immolate);
+        const kiAlpha = ki * alpha;
+        const backAng = (Number.isFinite(k.angle) ? k.angle : 0) + Math.PI;
+
+        ctx.save();
+        ctx.translate(k.x, k.y);
+        ctx.rotate(backAng); // +X now points directly behind the character
+
+        // 1. Circular white-hot Ki halo behind the body
+        const haloR = 26 + ki * 12;
+        const bodyGlow = ctx.createRadialGradient(2, 0, 10, 4, 0, haloR);
+        bodyGlow.addColorStop(0.0, `rgba(255, 255, 255, ${(0.62 * kiAlpha).toFixed(3)})`);
+        bodyGlow.addColorStop(0.55, `rgba(224, 252, 255, ${(0.34 * kiAlpha).toFixed(3)})`);
+        bodyGlow.addColorStop(1.0, "rgba(255, 255, 255, 0)");
+        ctx.fillStyle = bodyGlow;
+        ctx.beginPath();
+        ctx.arc(3, 0, haloR, 0, Math.PI * 2);
+        ctx.fill();
+
+        // 2. Subtle backward fire tail streaming opposite the aim direction (+X)
+        ctx.shadowColor = "rgba(224, 252, 255, 0.9)";
+        ctx.shadowBlur = 10 * ki;
+        for (let tIdx = 0; tIdx < 3; tIdx++) {
+            const lat = (tIdx - 1) * 7.5;
+            const sway = Math.sin(vfx.time * (18 + tIdx * 3) + tIdx * 2.1) * (2.5 + ki * 2.0);
+            const roar = 0.72 + 0.28 * Math.sin(vfx.time * 24 + tIdx * 1.7);
+            const tailLen = (tIdx === 1 ? 34 : 26) * (0.45 + ki * 0.65) * roar;
+            const halfW = (tIdx === 1 ? 9.5 : 6.2) * (0.65 + ki * 0.35);
+
+            // Outer pale-cyan/white tail
+            ctx.fillStyle = `rgba(224, 252, 255, ${(0.45 * kiAlpha * roar).toFixed(3)})`;
+            ctx.beginPath();
+            ctx.moveTo(10, lat - halfW);
+            ctx.quadraticCurveTo(10 + tailLen * 0.55, lat - halfW * 0.45 + sway * 0.5, 10 + tailLen, lat + sway);
+            ctx.quadraticCurveTo(10 + tailLen * 0.55, lat + halfW * 0.45 + sway * 0.5, 10, lat + halfW);
+            ctx.closePath();
+            ctx.fill();
+
+            // Bright white inner core tail
+            ctx.fillStyle = `rgba(255, 255, 255, ${(0.78 * kiAlpha * roar).toFixed(3)})`;
+            ctx.beginPath();
+            ctx.moveTo(12, lat - halfW * 0.52);
+            ctx.quadraticCurveTo(12 + tailLen * 0.45, lat + sway * 0.35, 12 + tailLen * 0.76, lat + sway * 0.75);
+            ctx.quadraticCurveTo(12 + tailLen * 0.45, lat + sway * 0.35, 12, lat + halfW * 0.52);
+            ctx.closePath();
+            ctx.fill();
+        }
+
+        // 3. Circular 360° roaring white Ki flame ring around the body (slightly longer toward the back)
+        const tongueCount = 12;
+        for (let f = 0; f < tongueCount; f++) {
+            const ang = (f / tongueCount) * Math.PI * 2;
+            const backBias = Math.max(0, Math.cos(ang)); // 1.0 behind, 0.0 in front
+            const roar = 0.60 + 0.40 * Math.sin(vfx.time * (20 + (f % 3) * 4) + f * 1.9);
+            const rInner = 16.5;
+            const flameLen = (8 + ki * 12 + backBias * (7 + ki * 7)) * roar;
+            const spread = 0.24;
+            const tipAng = ang + Math.sin(vfx.time * 16 + f * 2.3) * 0.07;
+
+            // Outer flame tongue
+            ctx.fillStyle = `rgba(224, 252, 255, ${(0.52 * kiAlpha * roar).toFixed(3)})`;
+            ctx.beginPath();
+            ctx.moveTo(Math.cos(ang - spread) * rInner, Math.sin(ang - spread) * rInner);
+            ctx.lineTo(Math.cos(tipAng) * (rInner + flameLen), Math.sin(tipAng) * (rInner + flameLen));
+            ctx.lineTo(Math.cos(ang + spread) * rInner, Math.sin(ang + spread) * rInner);
+            ctx.closePath();
+            ctx.fill();
+
+            // Pure white inner tongue
+            ctx.fillStyle = `rgba(255, 255, 255, ${(0.82 * kiAlpha * roar).toFixed(3)})`;
+            ctx.beginPath();
+            ctx.moveTo(Math.cos(ang - spread * 0.55) * rInner, Math.sin(ang - spread * 0.55) * rInner);
+            ctx.lineTo(Math.cos(tipAng) * (rInner + flameLen * 0.72), Math.sin(tipAng) * (rInner + flameLen * 0.72));
+            ctx.lineTo(Math.cos(ang + spread * 0.55) * rInner, Math.sin(ang + spread * 0.55) * rInner);
+            ctx.closePath();
+            ctx.fill();
+        }
+
+        // 4. Subtle backward-streaming Ki speed lines
+        ctx.shadowBlur = 4;
+        ctx.lineCap = "round";
+        for (let s = 0; s < 5; s++) {
+            const cycle = ((vfx.time * (2.5 + (s % 3) * 0.5) + s * 0.37) % 1.0);
+            const sx = 6 + cycle * (30 + ki * 14);
+            const sy = Math.sin(s * 2.7) * 14;
+            const sLen = 5 + ki * 6;
+            const sAlpha = Math.sin(cycle * Math.PI) * 0.75 * kiAlpha;
+            ctx.strokeStyle = `rgba(255, 255, 255, ${sAlpha.toFixed(3)})`;
+            ctx.lineWidth = s % 2 === 0 ? 1.6 : 1.1;
+            ctx.beginPath();
+            ctx.moveTo(sx, sy);
+            ctx.lineTo(sx + sLen, sy);
+            ctx.stroke();
+        }
+
+        ctx.restore();
+    }
+
     const ringAlpha = auraAlpha * (0.58 + immolate * 0.32);
     drawTiltedRingHalf(ctx, k.x, k.y, 35 * auraScale, 15 * auraScale, -0.44, isFront, "#5EEAD4", "#C084FC", ringAlpha, 1.6 + immolate * 0.8);
     drawTiltedRingHalf(ctx, k.x, k.y, 38 * auraScale, 16 * auraScale,  0.42, isFront, "#C084FC", "#5EEAD4", ringAlpha * 0.9, 1.4 + immolate * 0.8);
@@ -892,77 +992,18 @@ export function renderSoulPossessionLayer(ctx, entity, isFront) {
             ctx.restore();
         }
 
-        // 2. Dragon Ball-style Strong White Flame engulfing the entire body (ramps up with immolate)
+        // 2. Light translucent front edge-shimmer so character stays fully readable inside the Ki flame
         if (immolate > 0.02) {
-            const ki = easeOutCubic(immolate);
-            const kiAlpha = ki * alpha;
-
+            const kiAlpha = easeOutCubic(immolate) * alpha * 0.24;
             ctx.save();
-
-            // Soft white-hot vertical body glow
-            const bodyGlow = ctx.createRadialGradient(k.x, k.y - 2, 2, k.x, k.y - 4, 28 + ki * 12);
-            bodyGlow.addColorStop(0.0, `rgba(255, 255, 255, ${(0.42 * kiAlpha).toFixed(3)})`);
-            bodyGlow.addColorStop(0.55, `rgba(224, 252, 255, ${(0.22 * kiAlpha).toFixed(3)})`);
-            bodyGlow.addColorStop(1.0, "rgba(255, 255, 255, 0)");
-            ctx.fillStyle = bodyGlow;
+            const sheen = ctx.createRadialGradient(k.x, k.y, 10, k.x, k.y, 20);
+            sheen.addColorStop(0.0, "rgba(255, 255, 255, 0)");
+            sheen.addColorStop(0.75, `rgba(224, 252, 255, ${(kiAlpha * 0.8).toFixed(3)})`);
+            sheen.addColorStop(1.0, `rgba(255, 255, 255, ${kiAlpha.toFixed(3)})`);
+            ctx.fillStyle = sheen;
             ctx.beginPath();
-            ctx.ellipse(k.x, k.y - 4, 24 + ki * 6, 30 + ki * 12, 0, 0, Math.PI * 2);
+            ctx.arc(k.x, k.y, 20, 0, Math.PI * 2);
             ctx.fill();
-
-            // Upward-roaring jagged white Ki flame tongues wrapping the whole body
-            const flameCount = 11;
-            ctx.shadowColor = "rgba(224, 252, 255, 0.95)";
-            ctx.shadowBlur = 10 * ki;
-
-            for (let f = 0; f < flameCount; f++) {
-                const norm = (f / (flameCount - 1)) * 2 - 1; // -1 (left) to +1 (right)
-                const phase = f * 1.93;
-                const roar = 0.55 + 0.45 * Math.sin(vfx.time * (22 + (f % 3) * 5) + phase);
-                const sway = Math.sin(vfx.time * 15 + phase) * (2.5 + ki * 2.0);
-
-                // Flames are tallest in the center, framing the body like a blazing Ki pillar
-                const centerWeight = 1.0 - Math.abs(norm) * 0.42;
-                const baseX = k.x + norm * (16.5 + ki * 2.5);
-                const baseY = k.y + 13 - Math.abs(norm) * 4;
-                const flameH = (18 + ki * 26) * centerWeight * roar;
-                const halfW = (3.8 + ki * 2.6) * centerWeight;
-
-                // Outer pale-cyan/white flame envelope
-                ctx.fillStyle = `rgba(224, 252, 255, ${(0.55 * kiAlpha * roar).toFixed(3)})`;
-                ctx.beginPath();
-                ctx.moveTo(baseX - halfW, baseY);
-                ctx.quadraticCurveTo(baseX - halfW * 0.7 + sway * 0.5, baseY - flameH * 0.55, baseX + sway, baseY - flameH);
-                ctx.quadraticCurveTo(baseX + halfW * 0.7 + sway * 0.5, baseY - flameH * 0.55, baseX + halfW, baseY);
-                ctx.closePath();
-                ctx.fill();
-
-                // Incandescent pure-white inner flame core
-                ctx.fillStyle = `rgba(255, 255, 255, ${(0.88 * kiAlpha * roar).toFixed(3)})`;
-                ctx.beginPath();
-                ctx.moveTo(baseX - halfW * 0.55, baseY - 1);
-                ctx.quadraticCurveTo(baseX - halfW * 0.3 + sway * 0.35, baseY - flameH * 0.45, baseX + sway * 0.75, baseY - flameH * 0.76);
-                ctx.quadraticCurveTo(baseX + halfW * 0.3 + sway * 0.35, baseY - flameH * 0.45, baseX + halfW * 0.55, baseY - 1);
-                ctx.closePath();
-                ctx.fill();
-            }
-
-            // Fast-rising vertical Ki energy streaks shooting upward past the character
-            ctx.shadowBlur = 6;
-            ctx.lineCap = "round";
-            for (let s = 0; s < 6; s++) {
-                const cycle = ((vfx.time * (2.4 + (s % 3) * 0.55) + s * 0.37) % 1.0);
-                const sx = k.x + Math.sin(s * 2.6) * 18;
-                const sy = k.y + 14 - cycle * (38 + ki * 16);
-                const sLen = 6 + ki * 8;
-                const sAlpha = Math.sin(cycle * Math.PI) * 0.85 * kiAlpha;
-                ctx.strokeStyle = `rgba(255, 255, 255, ${sAlpha.toFixed(3)})`;
-                ctx.lineWidth = s % 2 === 0 ? 1.8 : 1.2;
-                ctx.beginPath();
-                ctx.moveTo(sx, sy);
-                ctx.lineTo(sx, sy - sLen);
-                ctx.stroke();
-            }
-
             ctx.restore();
         }
 
