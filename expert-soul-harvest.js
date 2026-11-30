@@ -465,7 +465,7 @@ export function buildExpertFinisherData(
 }
 
 function launchSoulInjectionStream(startX, startY, killer, isMultiKill) {
-    if (!killer || killer.isDead) return;
+    if (!killer) return;
     const hasPendingOrActive = Boolean(
         isMultiKill ||
         vfx.possessions.has(killer) ||
@@ -486,7 +486,7 @@ function launchSoulInjectionStream(startX, startY, killer, isMultiKill) {
 
 function onSoulStreamArrived(stream) {
     const killer = stream.killer;
-    if (!killer || killer.isDead) return;
+    if (!killer) return;
 
     const incomingAng = Math.atan2(stream.p2.y - stream.p1.y, stream.p2.x - stream.p1.x);
     const existing = vfx.possessions.get(killer);
@@ -556,7 +556,7 @@ export function updateExpertSoulHarvest(dt) {
 
     for (let i = vfx.streams.length - 1; i >= 0; i--) {
         const s = vfx.streams[i];
-        if (!s.killer || s.killer.isDead) { vfx.streams.splice(i, 1); continue; }
+        if (!s.killer) { vfx.streams.splice(i, 1); continue; }
         s.p2.x = s.killer.x; s.p2.y = s.killer.y;
         s.p1.x = (s.p0.x + s.p2.x) * 0.5;
         s.p1.y = Math.min(s.p0.y, s.p2.y) - (s.isMultiKill ? 88 : 74);
@@ -584,7 +584,7 @@ export function updateExpertSoulHarvest(dt) {
     }
 
     for (const [killer, poss] of vfx.possessions.entries()) {
-        if (!killer || killer.isDead || poss.remaining <= 0) { vfx.possessions.delete(killer); continue; }
+        if (!killer || poss.remaining <= 0) { vfx.possessions.delete(killer); continue; }
         poss.elapsed += effDt;
         poss.remaining -= effDt;
         if (poss.impactFlash > 0) poss.impactFlash = Math.max(0, poss.impactFlash - effDt * 2.8);
@@ -689,7 +689,7 @@ export function updateExpertSoulHarvest(dt) {
 
     for (let i = vfx.burstSparks.length - 1; i >= 0; i--) {
         const sp = vfx.burstSparks[i];
-        if (!sp.killer || sp.killer.isDead) { vfx.burstSparks.splice(i, 1); continue; }
+        if (!sp.killer) { vfx.burstSparks.splice(i, 1); continue; }
         sp.age += effDt;
         const kx = sp.killer.x, ky = sp.killer.y, px = kx + sp.peakDx, py = ky + sp.peakDy;
         if (sp.mode === "DISPERSE_ONLY") {
@@ -715,7 +715,7 @@ export function updateExpertSoulHarvest(dt) {
 
     for (let i = vfx.immolateEmbers.length - 1; i >= 0; i--) {
         const em = vfx.immolateEmbers[i];
-        if (!em.killer || em.killer.isDead) { vfx.immolateEmbers.splice(i, 1); continue; }
+        if (!em.killer) { vfx.immolateEmbers.splice(i, 1); continue; }
         em.life -= effDt; em.ang += em.vAng * effDt; em.yOff += em.vy * effDt;
         em.r = Math.max(4, em.r - effDt * 6);
         if (em.life <= 0) vfx.immolateEmbers.splice(i, 1);
@@ -772,7 +772,7 @@ function draw360SoulFlames(ctx, cx, cy, isFront, alpha, immolateIntensity, radiu
 
 export function renderSoulPossessionLayer(ctx, entity, isFront) {
     const poss = vfx.possessions.get(entity);
-    if (!poss || !entity || entity.isDead) return;
+    if (!poss || !entity) return;
     ensureExpertSpritesBaked();
 
     const k = entity, alpha = poss.currentAlpha ?? 1.0, immolate = poss.currentImmolate ?? 0.0;
