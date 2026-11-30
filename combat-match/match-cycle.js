@@ -98,7 +98,7 @@ export function registerKillerSuspicion(killer, victim, weaponName) {
     const deducedPos = isAWPKill ? deduceSniperOriginFromKill(victim, killer) : { x: killer.x, y: killer.y };
     if (isAWPKill) {
         recordDeducedAWPNest(victim.team, deducedPos.x, deducedPos.y, "KILLFEED_AWP", 16.0);
-        if (!c4State.isPlanted) {
+        if (!c4State.isPlanted && getDifficultyConfig().allowAWPDangerSmoke) {
             recordAWPDangerSpot(
                 victim.team,
                 victim.x,
@@ -845,7 +845,8 @@ export function handleKill(killer, victim, isHeadshot, weaponName) {
     registerKillerSuspicion(killer, victim, weaponName);
 
     const isAWPKill = Boolean((weaponName && weaponName.includes("AWP")) || (killer && killer.getEquippedKey && killer.getEquippedKey() === "AWP"));
-    if (killer && killer !== victim && !isTeamkill) {
+    const maxTraders = getDifficultyConfig().maxTraders ?? 2;
+    if (killer && killer !== victim && !isTeamkill && maxTraders > 0) {
         // Lock forward gaze for any teammate who saw the ally die inside their forward 120° cone
         world.bots.forEach(b => {
             if (!b || b.isDead || b.team !== victim.team || b === victim) return;
@@ -869,7 +870,7 @@ export function handleKill(killer, victim, isHeadshot, weaponName) {
                 const distToKiller = Math.hypot(killer.x - t.x, killer.y - t.y);
                 // Punish enemy AWPer's 1.25s un-scoped bolt rechamber window up to 480px
                 return !isAWPKill || distToKiller <= 480 || t.getEquippedKey() === "AWP";
-            }).slice(0, 2);
+            }).slice(0, maxTraders);
 
             eligibleTraders.forEach((trader, idx) => {
                 trader.tradeTarget = killer;
@@ -1087,23 +1088,36 @@ export function triggerBotShopping() {
         const teamBots = world.bots.filter(b => b.team === teamName && !b.isDead);
         if (teamBots.length === 0) return;
 
+        const diffCfg = getDifficultyConfig();
         teamBots.forEach(bot => {
             const isSupport = bot.archetype === "SUPPORT";
-            const isAwper = bot.archetype === "AWPER";
+            const isAwper = bot.archetype === "AWPER" && diffCfg.allowAWPBuy;
             const rifleKey = bot.team === "T" ? "AK47" : "M4A1";
             const rifleCost = bot.team === "T" ? 2700 : 3100;
 
             const buyUtility = () => {
-                while ((bot.flashCount || 0) < 2 && bot.money >= 200) {
+                if (!diffCfg.allowUtilityBuy) return;
+                let bought = 0;
+                const limit = diffCfg.utilityLimit ?? 4;
+
+                while ((bot.flashCount || 0) < 2 && bought < limit && bot.money >= 200) {
                     bot.flashCount = (bot.flashCount || 0) + 1;
                     bot.money -= 200;
+                    bought++;
                 }
-                if (!bot.hasHE && bot.money >= 300) { bot.hasHE = true; bot.money -= 300; }
-                if (!bot.hasMolotov && bot.money >= 400) { bot.hasMolotov = true; bot.money -= 400; }
-                if (!bot.hasSmoke && bot.money >= 300) { bot.hasSmoke = true; bot.money -= 300; }
+                if (bought < limit && !bot.hasSmoke && bot.money >= 300) { bot.hasSmoke = true; bot.money -= 300; bought++; }
+                if (bought < limit && !bot.hasHE && bot.money >= 300) { bot.hasHE = true; bot.money -= 300; bought++; }
+                if (bought < limit && !bot.hasMolotov && bot.money >= 400) { bot.hasMolotov = true; bot.money -= 400; bought++; }
             };
 
             const buyArmorAndKit = () => {
+                if (diffCfg.key === "EASY") {
+                    if (bot.money >= 650 && bot.armor < 100) {
+                        bot.armor = 100;
+                        bot.money -= 650;
+                    }
+                    return;
+                }
                 if (bot.money >= 1000 && (!bot.hasHelmet || bot.armor < 100)) {
                     bot.armor = 100;
                     bot.hasHelmet = true;
