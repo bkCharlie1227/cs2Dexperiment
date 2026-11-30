@@ -2041,8 +2041,8 @@ function renderActiveKillBanner(ctx, screenWidth, screenHeight) {
     // Place banner opposite the player's aim direction with elliptical clearance around body & name tag
     const aimAngle = Number.isFinite(anchorChar.angle) ? anchorChar.angle : 0;
     const oppAngle = aimAngle + Math.PI;
-    const clearRx = drawW * 0.5 + 52;
-    const clearRy = drawH * 0.5 + 50;
+    const clearRx = drawW * 0.5 + 87;
+    const clearRy = drawH * 0.5 + 85;
 
     const minX = 16;
     const maxX = screenWidth - 16;
