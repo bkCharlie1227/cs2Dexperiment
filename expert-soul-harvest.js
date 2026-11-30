@@ -858,6 +858,23 @@ export function renderSoulPossessionLayer(ctx, entity, isFront) {
     }
 
     if (isFront) {
+        // White-cyan rim aura around character torso during Lv.5 flash & immolation
+        if (immolate > 0.02 || poss.impactFlash > 0.05) {
+            const rimAlpha = Math.min(1, immolate * 0.85 + (poss.impactFlash || 0) * 0.9);
+            const pulseCol = Math.sin(vfx.time * 24) >= 0
+                ? `rgba(94, 234, 212, ${rimAlpha.toFixed(3)})`
+                : `rgba(192, 132, 252, ${rimAlpha.toFixed(3)})`;
+            ctx.save();
+            ctx.shadowColor = pulseCol;
+            ctx.shadowBlur = 14 + immolate * 10;
+            ctx.strokeStyle = `rgba(204, 251, 241, ${(Math.max(immolate * 0.92, (poss.impactFlash || 0) * 0.75) * alpha).toFixed(3)})`;
+            ctx.lineWidth = 1.6 + immolate * 0.5;
+            ctx.beginPath();
+            ctx.arc(k.x, k.y, 18, 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.restore();
+        }
+
         const brace = poss.braceProgress || 0;
         if (brace > 0.02) {
             const rIn = lerp(52, 11, brace), ba = Math.min(0.95, brace * 1.15);
@@ -1314,7 +1331,7 @@ function drawSoulMistSlot(ctx, cx, cy, isLit, isViolet, alpha, phase, popScale =
 /**
  * Call once per frame in screen space (after restoring camera transform).
  */
-export function renderExpertKillBanner(ctx, canvasWidth, topY = 74) {
+export function renderExpertKillBanner(ctx, canvasWidth, canvasHeight) {
     const b = vfx.banner;
     if (!b) return;
     ensureExpertSpritesBaked();
@@ -1327,20 +1344,8 @@ export function renderExpertKillBanner(ctx, canvasWidth, topY = 74) {
     const masterAlpha = clamp01(el / 0.16) * (1 - exitT);
 
     const W = 320, H = 62;
-    let anchorX = 16;
-    let anchorY = 165;
-    if (typeof document !== "undefined") {
-        const radarEl = document.getElementById("radar-wrapper");
-        if (radarEl) {
-            const rect = radarEl.getBoundingClientRect();
-            if (rect.width > 0 && rect.height > 0) {
-                anchorX = Math.round(rect.left);
-                anchorY = Math.round(rect.bottom + 5);
-            }
-        }
-    }
-    const x = Math.round(anchorX - (1 - enterT) * 12);
-    const y = Math.round(anchorY - exitT * 10);
+    const x = Math.round((canvasWidth - W) * 0.5);
+    const y = Math.round(canvasHeight - H - 22 + (1 - enterT) * 16 + exitT * 12);
 
     const isCharged = el >= EXPERT_TIMING.SUCTION_END;
     const postEl = Math.max(0, el - EXPERT_TIMING.SUCTION_END);
