@@ -21,6 +21,7 @@ import {
 } from '../state.js';
 import { WEAPONS } from '../combat-match/weapon-behavior.js';
 import { buyItem } from '../combat-match/match-cycle.js';
+import { getPracticePreviewTier, cyclePracticePreviewTier } from '../expert-soul-harvest.js';
 
 /* ==========================================================================
    15-LEVEL OVERALL & WEAPON MASTERY PROGRESSION SYSTEM
@@ -304,6 +305,9 @@ export function cyclePracticeStreakTheme() {
     const nextKey = order[(curIdx + 1) % order.length];
     setEquippedStreakTheme(nextKey);
     return nextKey;
+}
+export function cyclePracticeExpertTier() {
+    return cyclePracticePreviewTier();
 }
 
 export function syncStreakThemeSelectorUI() {
@@ -872,6 +876,12 @@ export function updateHUD() {
                         : activeKey === "HARD"
                             ? "px-2.5 py-1 rounded-lg bg-slate-200 text-slate-950 border border-white text-[10px] font-black shadow-[0_0_10px_rgba(226,232,240,0.75)] transition-all cursor-pointer"
                             : "px-2.5 py-1 rounded-lg bg-teal-300 text-slate-950 border border-indigo-300 text-[10px] font-black shadow-[0_0_10px_rgba(94,234,212,0.75)] transition-all cursor-pointer";
+            }
+
+            const tierBtn = document.getElementById('btn-practice-expert-tier');
+            if (tierBtn) {
+                const pTier = getPracticePreviewTier();
+                tierBtn.innerText = `👻 SOUL: LV.${pTier}${pTier === 5 ? ' MAX' : ''}`;
             }
         }
     }
