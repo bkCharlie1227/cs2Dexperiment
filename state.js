@@ -166,6 +166,12 @@ export function getActiveStreakThemeKey() {
 export function triggerStreakKillShowcase(attacker, victim, isHeadshot = false) {
     if (!attacker || !victim || attacker.team === victim.team) return;
 
+    const guardNow = performance.now() / 1000;
+    if (victim._lastStreakShowcaseTime && (guardNow - victim._lastStreakShowcaseTime) < 0.25) {
+        return;
+    }
+    victim._lastStreakShowcaseTime = guardNow;
+
     const isBotKillingPlayer = victim === world.player && attacker !== world.player;
     const isPlayerKillingBot = attacker === world.player && victim !== world.player;
     if (!isBotKillingPlayer && !isPlayerKillingBot) return;
