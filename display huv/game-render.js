@@ -42,6 +42,7 @@ import {
     canBulletPenetrateTo
 } from '../js-map-physics/map-physics.js';
 import { WEAPONS } from '../combat-match/weapon-behavior.js';
+import { renderRadar } from './radar.js';
 import {
     updateExpertSoulHarvest,
     renderSoulPossessionLayer,
