@@ -720,6 +720,9 @@ export function updateExpertSoulHarvest(dt) {
         em.r = Math.max(4, em.r - effDt * 6);
         if (em.life <= 0) vfx.immolateEmbers.splice(i, 1);
     }
+
+    if (vfx.burstSparks.length > 60) vfx.burstSparks.splice(0, vfx.burstSparks.length - 60);
+    if (vfx.immolateEmbers.length > 40) vfx.immolateEmbers.splice(0, vfx.immolateEmbers.length - 40);
 }
 
 /* ==========================================================================
@@ -814,7 +817,7 @@ export function renderSoulPossessionLayer(ctx, entity, isFront) {
 
         // 2. Subtle backward fire tail streaming opposite the aim direction (+X)
         ctx.shadowColor = "rgba(224, 252, 255, 0.9)";
-        ctx.shadowBlur = 10 * ki;
+        /* shadowBlur disabled for FPS */
         for (let tIdx = 0; tIdx < 3; tIdx++) {
             const lat = (tIdx - 1) * 7.5;
             const sway = Math.sin(vfx.time * (18 + tIdx * 3) + tIdx * 2.1) * (2.5 + ki * 2.0);
@@ -872,7 +875,7 @@ export function renderSoulPossessionLayer(ctx, entity, isFront) {
         }
 
         // 4. Subtle backward-streaming Ki speed lines
-        ctx.shadowBlur = 4;
+        /* shadowBlur disabled for FPS */
         ctx.lineCap = "round";
         for (let s = 0; s < 5; s++) {
             const cycle = ((vfx.time * (2.5 + (s % 3) * 0.5) + s * 0.37) % 1.0);
@@ -927,8 +930,7 @@ export function renderSoulPossessionLayer(ctx, entity, isFront) {
                 if (isCyan) { grad.addColorStop(0.0, "#0D9488"); grad.addColorStop(0.55, "#2DD4BF"); grad.addColorStop(1.0, "#99F6E4"); }
                 else { grad.addColorStop(0.0, "#7E22CE"); grad.addColorStop(0.55, "#A855F7"); grad.addColorStop(1.0, "#E9D5FF"); }
                 ctx.save(); ctx.globalAlpha = filAlpha; ctx.lineCap = "round";
-                ctx.shadowColor = isCyan ? "#14B8A6" : "#9333EA"; ctx.shadowBlur = 8;
-                ctx.strokeStyle = grad; ctx.lineWidth = 2.2;
+                ctx.shadowColor = isCyan ? "#14B8A6" : "#9333EA"; /* shadowBlur disabled for FPS */
                 ctx.beginPath(); ctx.moveTo(k.x, k.y); ctx.lineTo(g.x, g.y); ctx.stroke();
                 ctx.restore();
             }
@@ -939,7 +941,7 @@ export function renderSoulPossessionLayer(ctx, entity, isFront) {
             const dx = Math.round(g.x - dw * 0.5), dy = Math.round(g.y - dh * 0.5);
             ctx.save(); ctx.imageSmoothingEnabled = false;
             ctx.shadowColor = isCyan ? "rgba(94, 234, 212, 0.85)" : "rgba(192, 132, 252, 0.85)";
-            ctx.shadowBlur = 7 + immolate * 6;
+            /* shadowBlur disabled for FPS */
             ctx.globalAlpha = g.alpha;
             ctx.drawImage(isCyan ? bakedGhosts.cyan : bakedGhosts.violet, dx, dy, dw, dh);
             if (immolate > 0.02) {
@@ -972,7 +974,7 @@ export function renderSoulPossessionLayer(ctx, entity, isFront) {
 
             ctx.save();
             ctx.shadowColor = pulseCol;
-            ctx.shadowBlur = 8 * flickerPulse;
+            /* shadowBlur disabled for FPS */
             ctx.strokeStyle = `rgba(240, 253, 250, ${rimAlpha.toFixed(3)})`;
             ctx.lineWidth = 1.3 * flickerPulse;
 
@@ -1054,7 +1056,7 @@ export function renderSoulPossessionLayer(ctx, entity, isFront) {
                 const rOuter = 12 + easeOutQuart(p) * 98, rMid = 10 + easeOutCubic(p) * 72, rInner = 8 + easeOutCubic(p) * 46;
                 const a = (1 - p) * 0.98, segs = 28;
                 ctx.save();
-                ctx.shadowColor = "#5EEAD4"; ctx.shadowBlur = 12 * (1 - p);
+                ctx.shadowColor = "#5EEAD4"; /* shadowBlur disabled for FPS */
                 ctx.strokeStyle = `rgba(94, 234, 212, ${a.toFixed(3)})`; ctx.lineWidth = 3.2 * (1 - p * 0.45);
                 ctx.beginPath();
                 for (let s = 0; s <= segs; s++) {
@@ -1165,7 +1167,7 @@ export function renderExpertSoulFinisher(ctx, f, nowSec) {
             ctx.translate(baseX + swayX + jitterX, gy);
             ctx.scale(1.0 + squeeze * 0.18, 1.0 - squeeze * 0.12);
             ctx.imageSmoothingEnabled = false;
-            ctx.shadowColor = "rgba(94, 234, 212, 0.75)"; ctx.shadowBlur = 10;
+            ctx.shadowColor = "rgba(94, 234, 212, 0.75)"; /* shadowBlur disabled for FPS */
             ctx.drawImage(bakedGhosts.big, -10, -13, 20, 26);
             ctx.restore();
         } else {
@@ -1265,7 +1267,7 @@ export function renderExpertSoulFinisher(ctx, f, nowSec) {
                     ctx.globalAlpha = clamp01(0.85 * lineExtend);
                     ctx.strokeStyle = lineGrad; ctx.lineWidth = 1.8; ctx.lineCap = "round";
                     ctx.setLineDash([1.5, 4.5]); ctx.lineDashOffset = -(vfx.time * 28);
-                    ctx.shadowColor = isViolet ? "#9333EA" : "#14B8A6"; ctx.shadowBlur = 5;
+                    ctx.shadowColor = isViolet ? "#9333EA" : "#14B8A6"; /* shadowBlur disabled for FPS */
                     ctx.stroke(); ctx.setLineDash([]); ctx.restore();
                 }
             } else {
@@ -1371,7 +1373,7 @@ export function renderExpertSoulFinisher(ctx, f, nowSec) {
         ctx.imageSmoothingEnabled = false;
         if (isCharged) {
             ctx.shadowColor = swallowGlow > 0.2 ? "rgba(240, 253, 250, 0.95)" : "rgba(94, 234, 212, 0.75)";
-            ctx.shadowBlur = 8 + swallowGlow * 12;
+            /* shadowBlur disabled for FPS */
         }
         ctx.drawImage(badgeSrc, Math.round(badgeX - drawW * 0.5), Math.round(badgeY - drawH * 0.5), drawW, drawH);
         ctx.restore();
@@ -1463,6 +1465,11 @@ function drawSoulMistSlot(ctx, cx, cy, isLit, isViolet, alpha, phase, popScale =
 /**
  * Call once per frame in screen space (after restoring camera transform).
  */
+let cachedBannerAnchor = null;
+if (typeof window !== "undefined") {
+    window.addEventListener("resize", () => { cachedBannerAnchor = null; });
+}
+
 export function renderExpertKillBanner(ctx, canvasWidth, canvasHeight) {
     const b = vfx.banner;
     if (!b) return;
@@ -1476,18 +1483,20 @@ export function renderExpertKillBanner(ctx, canvasWidth, canvasHeight) {
     const masterAlpha = clamp01(el / 0.16) * (1 - exitT);
 
     const W = 320, H = 62;
-    let anchorX = 220;
-    let anchorY = canvasHeight - H - 16;
-    if (typeof document !== "undefined") {
+    if (!cachedBannerAnchor && typeof document !== "undefined") {
         const healthBox = document.getElementById("hud-health")?.closest(".cs-box-bg");
         if (healthBox) {
             const rect = healthBox.getBoundingClientRect();
             if (rect.width > 0 && rect.height > 0) {
-                anchorX = Math.round(rect.right + 10);
-                anchorY = Math.round(rect.bottom - H);
+                cachedBannerAnchor = {
+                    x: Math.round(rect.right + 10),
+                    y: Math.round(rect.bottom - H)
+                };
             }
         }
     }
+    const anchorX = cachedBannerAnchor ? cachedBannerAnchor.x : 220;
+    const anchorY = cachedBannerAnchor ? cachedBannerAnchor.y : (canvasHeight - H - 16);
     const x = anchorX;
     const y = Math.round(anchorY + (1 - enterT) * 14 + exitT * 10);
 
