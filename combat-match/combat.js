@@ -857,7 +857,7 @@ export function updateBullets(dt) {
                 const originX = b.startX !== undefined ? b.startX : b.owner.x;
                 const originY = b.startY !== undefined ? b.startY : b.owner.y;
                 const originAng = Math.atan2(originY - ent.y, originX - ent.x);
-                if (Math.abs(normalizeAngle(originAng - ent.angle)) > (95 * Math.PI / 180)) {
+                if (getDifficultyConfig().allowRearSnap && Math.abs(normalizeAngle(originAng - ent.angle)) > (95 * Math.PI / 180)) {
                     ent.rearBulletSweepTimer = 0.55;
                     ent.rearBulletTargetAngle = originAng;
                 }
