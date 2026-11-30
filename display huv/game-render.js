@@ -1463,7 +1463,12 @@ function renderEntitiesLayer(ctx, activeFocus, viewerTeam, player) {
 
     // Living Characters — Layer Order: Head > Gun > Arms/Hands/Shoulders > Body
     for (const char of world.allCharacters) {
-        if (!char || char.isDead) continue;
+        if (!char) continue;
+        if (char.isDead) {
+            renderSoulPossessionLayer(ctx, char, false);
+            renderSoulPossessionLayer(ctx, char, true);
+            continue;
+        }
 
         const isVisible = char.team === viewerTeam || (player && player.isDead) ||
             (isPointVisibleToTeam(char.x, char.y, viewerTeam) && canViewerSeePointAcrossSmoke(activeFocus, char.x, char.y, char));
