@@ -466,17 +466,19 @@ export function buildExpertFinisherData(
 
 function launchSoulInjectionStream(startX, startY, killer, isMultiKill) {
     if (!killer || killer.isDead) return;
-    for (let i = vfx.streams.length - 1; i >= 0; i--) {
-        if (vfx.streams[i].killer === killer) vfx.streams.splice(i, 1);
-    }
+    const hasPendingOrActive = Boolean(
+        isMultiKill ||
+        vfx.possessions.has(killer) ||
+        vfx.streams.some(s => s.killer === killer && !s.arrived)
+    );
     vfx.streams.push({
         killer,
         p0: { x: startX, y: startY },
-        p1: { x: (startX + killer.x) * 0.5, y: Math.min(startY, killer.y) - (isMultiKill ? 88 : 74) },
+        p1: { x: (startX + killer.x) * 0.5, y: Math.min(startY, killer.y) - (hasPendingOrActive ? 88 : 74) },
         p2: { x: killer.x, y: killer.y },
         startTime: vfx.time,
-        duration: isMultiKill ? 0.44 : 0.48,
-        isMultiKill,
+        duration: hasPendingOrActive ? 0.44 : 0.48,
+        isMultiKill: hasPendingOrActive,
         arrived: false,
         trailParticles: []
     });
@@ -489,7 +491,8 @@ function onSoulStreamArrived(stream) {
     const incomingAng = Math.atan2(stream.p2.y - stream.p1.y, stream.p2.x - stream.p1.x);
     const existing = vfx.possessions.get(killer);
 
-    if (!stream.isMultiKill || !existing || existing.remaining <= 0.15) {
+    // If killer is already possessed when this stream arrives (including instant double kills), trigger Overdrive!
+    if (!existing || existing.remaining <= 0.15) {
         const ghosts = createOrbitingGhosts(killer);
         for (const g of ghosts) g.trail = [{ x: killer.x, y: killer.y, depth: 0 }];
         vfx.possessions.set(killer, {
@@ -588,7 +591,7 @@ export function updateExpertSoulHarvest(dt) {
 
         let globalRadiusMult = 1.0, ringScaleMult = 1.0, speedMult = 1.0, immolateIntensity = 0.0, braceProgress = 0.0;
 
-        const incoming = vfx.streams.find(st => st.killer === killer && st.isMultiKill && !st.arrived);
+        const incoming = vfx.streams.find(st => st.killer === killer && !st.arrived);
         if (incoming) {
             const st = clamp01((vfx.time - incoming.startTime) / incoming.duration);
             if (st > 0.45) {
@@ -858,30 +861,32 @@ export function renderSoulPossessionLayer(ctx, entity, isFront) {
     }
 
     if (isFront) {
-        // Dynamic subtle burning white-cyan rim aura around character torso during Lv.5 flash & immolation
-        if (immolate > 0.02 || poss.impactFlash > 0.05) {
-            const heat = Math.max(immolate, (poss.impactFlash || 0) * 0.85);
-            const flickerPulse = 0.82 + 0.18 * Math.sin(vfx.time * 22);
-            const rimAlpha = Math.min(1, heat * 0.92 * flickerPulse) * alpha;
+        // Dynamic Burning Aura: subtle simmering white-cyan flame -> surges into strong superpower blaze on Overdrive
+        {
+            const baseSimmer = 0.22 * auraReveal;
+            const surgeHeat = Math.max(immolate, (poss.impactFlash || 0) * 0.90);
+            const power = clamp01(baseSimmer + surgeHeat * 0.88);
+            const flickerPulse = 0.84 + 0.16 * Math.sin(vfx.time * (14 + surgeHeat * 14));
+            const rimAlpha = Math.min(1, (0.28 + surgeHeat * 0.72) * flickerPulse) * alpha;
             const pulseCol = Math.sin(vfx.time * 18) >= 0
-                ? `rgba(94, 234, 212, ${(rimAlpha * 0.85).toFixed(3)})`
-                : `rgba(192, 132, 252, ${(rimAlpha * 0.85).toFixed(3)})`;
+                ? `rgba(94, 234, 212, ${(rimAlpha * 0.90).toFixed(3)})`
+                : `rgba(192, 132, 252, ${(rimAlpha * 0.90).toFixed(3)})`;
 
             ctx.save();
             ctx.shadowColor = pulseCol;
-            ctx.shadowBlur = (10 + heat * 10) * flickerPulse;
+            ctx.shadowBlur = (5 + surgeHeat * 18) * flickerPulse;
             ctx.strokeStyle = `rgba(240, 253, 250, ${rimAlpha.toFixed(3)})`;
-            ctx.lineWidth = (1.4 + heat * 0.7) * flickerPulse;
+            ctx.lineWidth = (1.0 + surgeHeat * 1.7) * flickerPulse;
 
-            // Rippling flame-like contour instead of a static circle
-            const segs = 24;
+            // Inner burning contour: gentle ripple at rest -> fierce superpower flare on Overdrive
+            const segs = 28;
             ctx.beginPath();
             for (let s = 0; s <= segs; s++) {
                 const ang = (s / segs) * Math.PI * 2;
                 const wave =
-                    Math.sin(ang * 5 - vfx.time * 16) * 1.15 +
-                    Math.sin(ang * 9 + vfx.time * 24) * 0.65;
-                const r = 18.2 + wave * (0.45 + heat * 0.55);
+                    Math.sin(ang * 5 - vfx.time * (12 + surgeHeat * 10)) * (0.55 + surgeHeat * 1.45) +
+                    Math.sin(ang * 9 + vfx.time * (18 + surgeHeat * 14)) * (0.28 + surgeHeat * 0.85);
+                const r = 18.2 + surgeHeat * 1.8 + wave;
                 const px = k.x + Math.cos(ang) * r;
                 const py = k.y + Math.sin(ang) * r;
                 if (s === 0) ctx.moveTo(px, py);
@@ -890,17 +895,38 @@ export function renderSoulPossessionLayer(ctx, entity, isFront) {
             ctx.closePath();
             ctx.stroke();
 
-            // Subtle white-hot flame licks dancing along the rim
-            ctx.shadowBlur = 4;
-            for (let f = 0; f < 6; f++) {
-                const fAng = (f / 6) * Math.PI * 2 + vfx.time * 2.2;
-                const fFlicker = 0.5 + 0.5 * Math.sin(vfx.time * 20 + f * 2.3);
+            // Outer superpower energy corona (fades in smoothly as burning surges strong)
+            if (surgeHeat > 0.12) {
+                const coronaAlpha = clamp01((surgeHeat - 0.12) / 0.88) * 0.65 * alpha * flickerPulse;
+                ctx.strokeStyle = `rgba(255, 255, 255, ${coronaAlpha.toFixed(3)})`;
+                ctx.lineWidth = 1.0 + surgeHeat * 1.1;
+                ctx.beginPath();
+                for (let s = 0; s <= segs; s++) {
+                    const ang = (s / segs) * Math.PI * 2;
+                    const spike = Math.sin(ang * 7 + vfx.time * 22) * (1.2 + surgeHeat * 2.4);
+                    const r = 21.0 + surgeHeat * 3.8 + spike;
+                    const px = k.x + Math.cos(ang) * r;
+                    const py = k.y + Math.sin(ang) * r;
+                    if (s === 0) ctx.moveTo(px, py);
+                    else ctx.lineTo(px, py);
+                }
+                ctx.closePath();
+                ctx.stroke();
+            }
+
+            // Rising white-hot flame tongues (sparse & subtle at rest -> dense & tall during superpower release)
+            const lickCount = surgeHeat > 0.25 ? 10 : 5;
+            ctx.shadowBlur = 4 + surgeHeat * 6;
+            for (let f = 0; f < lickCount; f++) {
+                const fAng = (f / lickCount) * Math.PI * 2 + vfx.time * (1.6 + surgeHeat * 2.0);
+                const fFlicker = 0.5 + 0.5 * Math.sin(vfx.time * (16 + surgeHeat * 10) + f * 2.1);
                 if (fFlicker < 0.35) continue;
-                const rBase = 18.5 + fFlicker * 2.5 * heat;
+                const rBase = 18.4 + fFlicker * (1.8 + surgeHeat * 5.2);
                 const fx = Math.round(k.x + Math.cos(fAng) * rBase);
-                const fy = Math.round(k.y + Math.sin(fAng) * rBase - fFlicker * 2.5);
-                ctx.fillStyle = `rgba(255, 255, 255, ${(rimAlpha * fFlicker * 0.9).toFixed(3)})`;
-                ctx.fillRect(fx - 1, fy - 1, 2, 2);
+                const fy = Math.round(k.y + Math.sin(fAng) * rBase - fFlicker * (1.5 + surgeHeat * 4.5));
+                const sz = surgeHeat > 0.45 && f % 2 === 0 ? 3 : 2;
+                ctx.fillStyle = `rgba(255, 255, 255, ${(rimAlpha * fFlicker * power).toFixed(3)})`;
+                ctx.fillRect(fx - 1, fy - 1, sz, sz);
             }
             ctx.restore();
         }
