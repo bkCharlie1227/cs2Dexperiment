@@ -42,7 +42,14 @@ import {
     canBulletPenetrateTo
 } from '../js-map-physics/map-physics.js';
 import { WEAPONS } from '../combat-match/weapon-behavior.js';
-import { renderRadar } from './radar.js';
+import {
+    updateExpertSoulHarvest,
+    renderSoulPossessionLayer,
+    renderExpertSoulFinisher,
+    renderSoulInjectionStreams,
+    renderExpertKillBanner,
+    getSoulShakeOffset
+} from '../expert-soul-harvest.js';
 let lastSmokeTransitionTime = performance.now();
 let recentFriendlyOrdnance = [];
 
@@ -1523,6 +1530,8 @@ function renderEntitiesLayer(ctx, activeFocus, viewerTeam, player) {
         const sleeveColor = isCT ? "#172554" : "#450a0a";
         const gloveColor = "#27272a";
 
+        renderSoulPossessionLayer(ctx, char, false);
+
         ctx.save();
         ctx.translate(char.x, char.y);
         ctx.rotate(char.angle);
@@ -1623,6 +1632,8 @@ function renderEntitiesLayer(ctx, activeFocus, viewerTeam, player) {
         }
 
         ctx.restore();
+
+        renderSoulPossessionLayer(ctx, char, true);
 
         // Health Bar
         if (char.health < 100) {
@@ -1841,6 +1852,11 @@ export function renderGame(ctx, radarCtx, screenWidth, screenHeight) {
     syncGameplayCursor(ctx?.canvas, player);
     updateSmokeTransition(activeFocus);
 
+    const nowSoulMs = performance.now();
+    const soulDt = renderGame._lastSoulMs ? (nowSoulMs - renderGame._lastSoulMs) / 1000 : 0.016;
+    renderGame._lastSoulMs = nowSoulMs;
+    updateExpertSoulHarvest(soulDt);
+
     // Keep green world crosshair locked pixel-for-pixel onto the grey screen cursor
     const safeZoom = (Number.isFinite(world.cameraZoom) && world.cameraZoom > 0.01) ? world.cameraZoom : 1.0;
     const safeCamX = Number.isFinite(world.cameraX) ? world.cameraX : 0;
@@ -1855,10 +1871,11 @@ export function renderGame(ctx, radarCtx, screenWidth, screenHeight) {
     ctx.save();
     ctx.clearRect(0, 0, screenWidth, screenHeight);
 
+    const soulShake = getSoulShakeOffset();
     ctx.translate(screenWidth / 2, screenHeight / 2);
     ctx.scale(world.cameraZoom, world.cameraZoom);
     ctx.translate(-screenWidth / 2, -screenHeight / 2);
-    ctx.translate(-world.cameraX, -world.cameraY);
+    ctx.translate(-world.cameraX + soulShake.x, -world.cameraY + soulShake.y);
 
     renderMapLayer(ctx);
     renderEffectsAndVision(ctx, activeFocus, viewerTeam, player);
@@ -1892,6 +1909,7 @@ export function renderGame(ctx, radarCtx, screenWidth, screenHeight) {
     renderDirectionalDamageIndicators(ctx, screenWidth / 2, screenHeight / 2);
     renderActiveKillBanner(ctx, screenWidth, screenHeight);
     renderActiveStreakBanner(ctx, screenWidth, screenHeight);
+    renderExpertKillBanner(ctx, screenWidth, 74);
 
     if (radarCtx) {
         renderRadar(radarCtx, canViewerSeePointAcrossSmoke);
@@ -2086,6 +2104,11 @@ function renderKillFinishers(ctx, screenWidth, screenHeight) {
         const elapsed = now - f.startTime;
         if (elapsed < 0 || elapsed >= TOTAL_DURATION) {
             world.killFinishers.splice(i, 1);
+            continue;
+        }
+
+        if (f.themeKey === "EXPERT" && f.expertSoulHarvest) {
+            renderExpertSoulFinisher(ctx, f, now);
             continue;
         }
 
@@ -2385,6 +2408,7 @@ function renderKillFinishers(ctx, screenWidth, screenHeight) {
         ctx.restore();
     }
 
+    renderSoulInjectionStreams(ctx);
     ctx.restore();
 }
 
@@ -2427,6 +2451,10 @@ function renderActiveStreakBanner(ctx, screenWidth, screenHeight) {
     // CASE 1: PLAYER KILLED AN ENEMY -> Original Under-Radar DOM Banner
     // ------------------------------------------------------------------
     if (!showAboveKiller) {
+        if (banner.themeKey === "EXPERT") {
+            if (el) el.classList.add('hidden');
+            return;
+        }
         if (!el) return;
 
         let scale = 1.0;
