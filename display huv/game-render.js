@@ -1910,7 +1910,7 @@ export function renderGame(ctx, radarCtx, screenWidth, screenHeight) {
     renderDirectionalDamageIndicators(ctx, screenWidth / 2, screenHeight / 2);
     renderActiveKillBanner(ctx, screenWidth, screenHeight);
     renderActiveStreakBanner(ctx, screenWidth, screenHeight);
-    renderExpertKillBanner(ctx, screenWidth, 74);
+    renderExpertKillBanner(ctx, screenWidth, screenHeight);
 
     if (radarCtx) {
         renderRadar(radarCtx, canViewerSeePointAcrossSmoke);
@@ -2452,10 +2452,6 @@ function renderActiveStreakBanner(ctx, screenWidth, screenHeight) {
     // CASE 1: PLAYER KILLED AN ENEMY -> Original Under-Radar DOM Banner
     // ------------------------------------------------------------------
     if (!showAboveKiller) {
-        if (banner.themeKey === "EXPERT") {
-            if (el) el.classList.add('hidden');
-            return;
-        }
         if (!el) return;
 
         let scale = 1.0;
