@@ -861,32 +861,27 @@ export function renderSoulPossessionLayer(ctx, entity, isFront) {
     }
 
     if (isFront) {
-        // Dynamic Burning Aura: subtle simmering white-cyan flame -> surges into strong superpower blaze on Overdrive
-        {
-            const baseSimmer = 0.22 * auraReveal;
-            const surgeHeat = Math.max(immolate, (poss.impactFlash || 0) * 0.90);
-            const power = clamp01(baseSimmer + surgeHeat * 0.88);
-            const flickerPulse = 0.84 + 0.16 * Math.sin(vfx.time * (14 + surgeHeat * 14));
-            const rimAlpha = Math.min(1, (0.28 + surgeHeat * 0.72) * flickerPulse) * alpha;
+        // 1. Subtle simmering rim aura around torso
+        if (immolate > 0.02 || poss.impactFlash > 0.05) {
+            const heat = Math.max(immolate, (poss.impactFlash || 0) * 0.85);
+            const flickerPulse = 0.85 + 0.15 * Math.sin(vfx.time * 20);
+            const rimAlpha = Math.min(0.85, heat * 0.72 * flickerPulse) * alpha;
             const pulseCol = Math.sin(vfx.time * 18) >= 0
-                ? `rgba(94, 234, 212, ${(rimAlpha * 0.90).toFixed(3)})`
-                : `rgba(192, 132, 252, ${(rimAlpha * 0.90).toFixed(3)})`;
+                ? `rgba(94, 234, 212, ${(rimAlpha * 0.75).toFixed(3)})`
+                : `rgba(192, 132, 252, ${(rimAlpha * 0.75).toFixed(3)})`;
 
             ctx.save();
             ctx.shadowColor = pulseCol;
-            ctx.shadowBlur = (5 + surgeHeat * 18) * flickerPulse;
+            ctx.shadowBlur = 8 * flickerPulse;
             ctx.strokeStyle = `rgba(240, 253, 250, ${rimAlpha.toFixed(3)})`;
-            ctx.lineWidth = (1.0 + surgeHeat * 1.7) * flickerPulse;
+            ctx.lineWidth = 1.3 * flickerPulse;
 
-            // Inner burning contour: gentle ripple at rest -> fierce superpower flare on Overdrive
-            const segs = 28;
+            const segs = 24;
             ctx.beginPath();
             for (let s = 0; s <= segs; s++) {
                 const ang = (s / segs) * Math.PI * 2;
-                const wave =
-                    Math.sin(ang * 5 - vfx.time * (12 + surgeHeat * 10)) * (0.55 + surgeHeat * 1.45) +
-                    Math.sin(ang * 9 + vfx.time * (18 + surgeHeat * 14)) * (0.28 + surgeHeat * 0.85);
-                const r = 18.2 + surgeHeat * 1.8 + wave;
+                const wave = Math.sin(ang * 5 - vfx.time * 14) * 0.8 + Math.sin(ang * 9 + vfx.time * 22) * 0.4;
+                const r = 18.2 + wave * (0.4 + heat * 0.4);
                 const px = k.x + Math.cos(ang) * r;
                 const py = k.y + Math.sin(ang) * r;
                 if (s === 0) ctx.moveTo(px, py);
@@ -894,40 +889,80 @@ export function renderSoulPossessionLayer(ctx, entity, isFront) {
             }
             ctx.closePath();
             ctx.stroke();
+            ctx.restore();
+        }
 
-            // Outer superpower energy corona (fades in smoothly as burning surges strong)
-            if (surgeHeat > 0.12) {
-                const coronaAlpha = clamp01((surgeHeat - 0.12) / 0.88) * 0.65 * alpha * flickerPulse;
-                ctx.strokeStyle = `rgba(255, 255, 255, ${coronaAlpha.toFixed(3)})`;
-                ctx.lineWidth = 1.0 + surgeHeat * 1.1;
+        // 2. Dragon Ball-style Strong White Flame engulfing the entire body (ramps up with immolate)
+        if (immolate > 0.02) {
+            const ki = easeOutCubic(immolate);
+            const kiAlpha = ki * alpha;
+
+            ctx.save();
+
+            // Soft white-hot vertical body glow
+            const bodyGlow = ctx.createRadialGradient(k.x, k.y - 2, 2, k.x, k.y - 4, 28 + ki * 12);
+            bodyGlow.addColorStop(0.0, `rgba(255, 255, 255, ${(0.42 * kiAlpha).toFixed(3)})`);
+            bodyGlow.addColorStop(0.55, `rgba(224, 252, 255, ${(0.22 * kiAlpha).toFixed(3)})`);
+            bodyGlow.addColorStop(1.0, "rgba(255, 255, 255, 0)");
+            ctx.fillStyle = bodyGlow;
+            ctx.beginPath();
+            ctx.ellipse(k.x, k.y - 4, 24 + ki * 6, 30 + ki * 12, 0, 0, Math.PI * 2);
+            ctx.fill();
+
+            // Upward-roaring jagged white Ki flame tongues wrapping the whole body
+            const flameCount = 11;
+            ctx.shadowColor = "rgba(224, 252, 255, 0.95)";
+            ctx.shadowBlur = 10 * ki;
+
+            for (let f = 0; f < flameCount; f++) {
+                const norm = (f / (flameCount - 1)) * 2 - 1; // -1 (left) to +1 (right)
+                const phase = f * 1.93;
+                const roar = 0.55 + 0.45 * Math.sin(vfx.time * (22 + (f % 3) * 5) + phase);
+                const sway = Math.sin(vfx.time * 15 + phase) * (2.5 + ki * 2.0);
+
+                // Flames are tallest in the center, framing the body like a blazing Ki pillar
+                const centerWeight = 1.0 - Math.abs(norm) * 0.42;
+                const baseX = k.x + norm * (16.5 + ki * 2.5);
+                const baseY = k.y + 13 - Math.abs(norm) * 4;
+                const flameH = (18 + ki * 26) * centerWeight * roar;
+                const halfW = (3.8 + ki * 2.6) * centerWeight;
+
+                // Outer pale-cyan/white flame envelope
+                ctx.fillStyle = `rgba(224, 252, 255, ${(0.55 * kiAlpha * roar).toFixed(3)})`;
                 ctx.beginPath();
-                for (let s = 0; s <= segs; s++) {
-                    const ang = (s / segs) * Math.PI * 2;
-                    const spike = Math.sin(ang * 7 + vfx.time * 22) * (1.2 + surgeHeat * 2.4);
-                    const r = 21.0 + surgeHeat * 3.8 + spike;
-                    const px = k.x + Math.cos(ang) * r;
-                    const py = k.y + Math.sin(ang) * r;
-                    if (s === 0) ctx.moveTo(px, py);
-                    else ctx.lineTo(px, py);
-                }
+                ctx.moveTo(baseX - halfW, baseY);
+                ctx.quadraticCurveTo(baseX - halfW * 0.7 + sway * 0.5, baseY - flameH * 0.55, baseX + sway, baseY - flameH);
+                ctx.quadraticCurveTo(baseX + halfW * 0.7 + sway * 0.5, baseY - flameH * 0.55, baseX + halfW, baseY);
                 ctx.closePath();
+                ctx.fill();
+
+                // Incandescent pure-white inner flame core
+                ctx.fillStyle = `rgba(255, 255, 255, ${(0.88 * kiAlpha * roar).toFixed(3)})`;
+                ctx.beginPath();
+                ctx.moveTo(baseX - halfW * 0.55, baseY - 1);
+                ctx.quadraticCurveTo(baseX - halfW * 0.3 + sway * 0.35, baseY - flameH * 0.45, baseX + sway * 0.75, baseY - flameH * 0.76);
+                ctx.quadraticCurveTo(baseX + halfW * 0.3 + sway * 0.35, baseY - flameH * 0.45, baseX + halfW * 0.55, baseY - 1);
+                ctx.closePath();
+                ctx.fill();
+            }
+
+            // Fast-rising vertical Ki energy streaks shooting upward past the character
+            ctx.shadowBlur = 6;
+            ctx.lineCap = "round";
+            for (let s = 0; s < 6; s++) {
+                const cycle = ((vfx.time * (2.4 + (s % 3) * 0.55) + s * 0.37) % 1.0);
+                const sx = k.x + Math.sin(s * 2.6) * 18;
+                const sy = k.y + 14 - cycle * (38 + ki * 16);
+                const sLen = 6 + ki * 8;
+                const sAlpha = Math.sin(cycle * Math.PI) * 0.85 * kiAlpha;
+                ctx.strokeStyle = `rgba(255, 255, 255, ${sAlpha.toFixed(3)})`;
+                ctx.lineWidth = s % 2 === 0 ? 1.8 : 1.2;
+                ctx.beginPath();
+                ctx.moveTo(sx, sy);
+                ctx.lineTo(sx, sy - sLen);
                 ctx.stroke();
             }
 
-            // Rising white-hot flame tongues (sparse & subtle at rest -> dense & tall during superpower release)
-            const lickCount = surgeHeat > 0.25 ? 10 : 5;
-            ctx.shadowBlur = 4 + surgeHeat * 6;
-            for (let f = 0; f < lickCount; f++) {
-                const fAng = (f / lickCount) * Math.PI * 2 + vfx.time * (1.6 + surgeHeat * 2.0);
-                const fFlicker = 0.5 + 0.5 * Math.sin(vfx.time * (16 + surgeHeat * 10) + f * 2.1);
-                if (fFlicker < 0.35) continue;
-                const rBase = 18.4 + fFlicker * (1.8 + surgeHeat * 5.2);
-                const fx = Math.round(k.x + Math.cos(fAng) * rBase);
-                const fy = Math.round(k.y + Math.sin(fAng) * rBase - fFlicker * (1.5 + surgeHeat * 4.5));
-                const sz = surgeHeat > 0.45 && f % 2 === 0 ? 3 : 2;
-                ctx.fillStyle = `rgba(255, 255, 255, ${(rimAlpha * fFlicker * power).toFixed(3)})`;
-                ctx.fillRect(fx - 1, fy - 1, sz, sz);
-            }
             ctx.restore();
         }
 
