@@ -6071,7 +6071,7 @@ export function executeBotGunplay(bot, activeTarget, aimPoint, distToTarget, dt,
             bot.isCrouching = false;
             const crouchProb = evoAction === 'CROUCH_SPRAY' ? 0.55 : (evoMicro ? evoMicro.crouchTapChance : 0.25);
             if (!bot.isMoving && !inTightCorridor && distToTarget >= 175 && distToTarget <= 460 &&
-                (bot.shotsFired || 0) >= 2 && world.gameTime >= (bot.duelCrouchCooldown || 0) && rnd() < crouchProb) {{
+                (bot.shotsFired || 0) >= 2 && world.gameTime >= (bot.duelCrouchCooldown || 0) && rnd() < crouchProb) {
                 bot.duelCrouchTapTimer = 0.16;
                 bot.duelCrouchCooldown = world.gameTime + 0.72;
                 bot.isCrouching = true;
