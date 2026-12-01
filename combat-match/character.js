@@ -628,6 +628,7 @@ export class Character {
             }
 
             // Record approximate enemy zone in team suspicion memory so teammates react to the callout
+            const teamSus = world.teamSuspicionMemory?.[this.team];
             if (world.gameMode !== "PRACTICE" && teamSus) {
                 const existing = teamSus.find(s => !s.clearedThisRound && Math.hypot(s.x - approxOriginX, s.y - approxOriginY) < 160);
                 if (existing) {
