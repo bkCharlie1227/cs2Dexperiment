@@ -36,6 +36,14 @@ const ACTION_VOCAB = [
     'WIDE_SWING', 'JIGGLE_BAIT', 'SILENT_HOLD', 'PUSH_SMOKE',
     'KITE_COVER', 'CROUCH_SPRAY', 'SHORT_BURST', 'FAST_PIVOT'
 ];
+const CONDITION_GROUP = {
+    LOW_HP: 'HP', HIGH_HP: 'HP',
+    CLOSE_RANGE: 'RANGE', MID_RANGE: 'RANGE', LONG_RANGE: 'RANGE',
+    SMG: 'WEP', RIFLE: 'WEP', PISTOL: 'WEP',
+    IN_SMOKE: 'SMOKE', NEAR_SMOKE: 'SMOKE',
+    OUTNUMBERED: 'NUM', MAN_ADVANTAGE: 'NUM',
+    EARLY_CLOCK: 'CLK', LATE_CLOCK: 'CLK'
+};
 
 export function isEvolutionActive() {
     return world.gameMode !== 'PRACTICE' && Boolean(getDifficultyConfig().allowEvolution);
@@ -637,8 +645,25 @@ function reflectOnBotDeath(bot, killer, weaponKey) {
 function evolvePool(pool, maxCap, mutateFn, directedTags) {
     if (!pool || pool.length === 0) return null;
 
+    // Auto-clean stale probation experiments that went 12+ rounds without getting tested
+    for (let i = pool.length - 1; i >= 0; i--) {
+        const s = pool[i];
+        if ((s.trials || 0) < PROBATION_TRIALS &&
+            s.createdRound !== undefined &&
+            (brain.roundsProcessed - s.createdRound) >= 12 &&
+            pool.length > 2) {
+            pool.splice(i, 1);
+        }
+    }
+
     pool.sort((a, b) => (b.fitness || 0) - (a.fitness || 0));
     const elites = new Set(pool.filter(s => (s.trials || 0) >= PROBATION_TRIALS).slice(0, ELITE_COUNT));
+
+    // Protect at least 1 strategy per buyTier in Macro pools so ECO/FORCE tiers never go extinct
+    const tierCounts = {};
+    for (let i = 0; i < pool.length; i++) {
+        if (pool[i].buyTier) tierCounts[pool[i].buyTier] = (tierCounts[pool[i].buyTier] || 0) + 1;
+    }
 
     const activeProbation = pool.filter(s => (s.trials || 0) < PROBATION_TRIALS).length;
     if (activeProbation >= 2) return null;
@@ -649,6 +674,7 @@ function evolvePool(pool, maxCap, mutateFn, directedTags) {
         for (let i = 0; i < pool.length; i++) {
             const s = pool[i];
             if (elites.has(s) || (s.trials || 0) < PROBATION_TRIALS) continue;
+            if (s.buyTier && tierCounts[s.buyTier] <= 1) continue;
             if (s.fitness < worstFit) {
                 worstFit = s.fitness;
                 worstIdx = i;
@@ -663,6 +689,7 @@ function evolvePool(pool, maxCap, mutateFn, directedTags) {
     const isDirected = directedTags.length > 0 && rnd() < 0.70;
     const child = mutateFn(parent, isDirected ? directedTags : [], ++brain.nextId);
     if (child) {
+        child.createdRound = brain.roundsProcessed;
         pool.push(child);
         brain.totalMutations++;
         return child;
