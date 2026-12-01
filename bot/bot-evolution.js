@@ -161,9 +161,13 @@ function saveBrain() {
 
 export function getEvolutionUIStatus() {
     const b = loadBrain();
+    const maxMutations = (MACRO_CAP * 2) + (SITUATIONAL_CAP * 3) + (MICRO_CAP * 3) + EMERGENT_RULE_CAP;
+    const totalMutations = b.totalMutations || 0;
     return {
         generation: b.generation || 0,
-        totalMutations: b.totalMutations || 0,
+        totalMutations,
+        maxMutations,
+        isMaxed: totalMutations >= maxMutations,
         roundsProcessed: b.roundsProcessed || 0,
         emergentRulesCount: (b.emergentRules || []).length,
         discoveredSpotsCount: (b.discoveredSpots || []).length,
