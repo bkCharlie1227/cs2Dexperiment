@@ -22,7 +22,7 @@ import {
 import { WEAPONS } from '../combat-match/weapon-behavior.js';
 import { buyItem } from '../combat-match/match-cycle.js';
 import { getPracticePreviewTier, cyclePracticePreviewTier } from '../expert-soul-harvest.js';
-import { isEvolutionActive, getEvolutionUIStatus, resetDoomEvolution } from '../bot/bot-evolution.js';
+import { getEvolutionUIStatus } from '../bot/bot-evolution.js';
 
 /* ==========================================================================
    15-LEVEL OVERALL & WEAPON MASTERY PROGRESSION SYSTEM
@@ -492,6 +492,13 @@ export function syncStartScreenProfileUI() {
     titleSelect.value = playerProfile.equippedTitle;
     previewEl.innerText = getFormattedPlayerTag();
     syncStreakThemeSelectorUI();
+    const doomStatsEl = document.getElementById("doom-evolution-stats");
+    if (doomStatsEl) {
+        const evo = getEvolutionUIStatus();
+        doomStatsEl.innerText = evo.isMaxed
+            ? `MUTATIONS GENERATED: MAX • FULL ADAPTATION REACHED`
+            : `MUTATIONS GENERATED: ${evo.totalMutations} / ${evo.maxMutations} • BEWARE`;
+    }
 }
 
 export function renderPostMatchTitleSelector() {
@@ -846,16 +853,7 @@ export function updateHUD() {
     document.getElementById('hud-round-phase').innerText = isPractice
         ? `PRACTICE TDM • ${diffLabel}`
         : `ROUND ${matchState.roundNumber} / ${matchState.maxRounds} • ${diffLabel}`;
-        const doomHudEl = document.getElementById('hud-doom-indicator');
-    const doomHudText = document.getElementById('hud-doom-text');
-    if (doomHudEl) {
-        const showDoom = isEvolutionActive();
-        doomHudEl.classList.toggle('hidden', !showDoom);
-        if (showDoom && doomHudText) {
-            const evo = getEvolutionUIStatus();
-            doomHudText.innerText = `🧬 DOOM AI • GEN ${evo.generation} • ${evo.lastAdaptationNote}`;
-        }
-    }
+
 
     const practiceToolbar = document.getElementById('practice-toolbar');
     if (practiceToolbar) {
@@ -1159,7 +1157,9 @@ export function initHUDListeners() {
         notice.classList.toggle("hidden", !isDoom);
         if (isDoom && statsEl) {
             const evo = getEvolutionUIStatus();
-            statsEl.innerText = `GEN ${evo.generation} • ${evo.totalMutations} MUTATIONS • ${evo.emergentRulesCount} RULES • ${evo.discoveredSpotsCount} SPOTS`;
+            statsEl.innerText = evo.isMaxed
+                ? `MUTATIONS GENERATED: MAX • FULL ADAPTATION REACHED`
+                : `MUTATIONS GENERATED: ${evo.totalMutations} / ${evo.maxMutations} • BEWARE`;
         }
     };
 
@@ -1188,10 +1188,6 @@ export function initHUDListeners() {
         syncDoomStartNotice();
     };
 
-    document.getElementById("btn-reset-doom-ai")?.addEventListener("click", () => {
-        resetDoomEvolution();
-        syncDoomStartNotice();
-    });
 
     diffBtns.forEach(btn => {
         btn.addEventListener("click", () => {
