@@ -101,6 +101,11 @@
                         <div class="w-3 h-3 rounded-full bg-red-600 animate-ping"></div>
                         <span id="hud-c4-text" class="text-[11px] font-black text-red-400 tracking-wider">C4 PLANTED (35s)</span>
                     </div>
+                    <!-- DOOM Mode Live Evolution Indicator -->
+                    <div id="hud-doom-indicator" class="mt-1.5 cs-box-bg px-3 py-0.5 rounded-full border border-fuchsia-500/70 hidden flex items-center gap-2 shadow-[0_0_12px_rgba(217,70,239,0.45)]">
+                        <span class="w-2 h-2 rounded-full bg-fuchsia-400 animate-pulse"></span>
+                        <span id="hud-doom-text" class="text-[10px] font-black text-fuchsia-300 tracking-wider">🧬 DOOM EVOLVING • GEN 0</span>
+                    </div>
 
                     <!-- Practice Mode Live Sandbox Toolbar -->
                     <div id="practice-toolbar" class="mt-2 cs-box-bg px-2.5 py-1.5 rounded-xl border border-amber-400/60 hidden flex flex-wrap items-center justify-center gap-1.5 shadow-xl pointer-events-auto cursor-default">
@@ -378,7 +383,7 @@
                 <!-- Bot Difficulty Selector -->
                 <div class="bg-black/60 rounded-xl p-3 border border-amber-500/30 mb-4">
                     <div class="text-[10px] text-amber-400 font-bold tracking-wider mb-2">BOT DIFFICULTY & EXP MULTIPLIER</div>
-                    <div class="grid grid-cols-3 gap-2">
+                    <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
                         <button id="btn-diff-easy" data-diff="EASY" class="py-2 px-2 rounded-lg border border-amber-500/30 bg-black/70 text-gray-300 font-black text-xs hover:border-emerald-400 transition-all cursor-pointer">
                             EASY <span class="block text-[9px] font-bold text-emerald-400">0.5x EXP</span>
                         </button>
@@ -387,6 +392,19 @@
                         </button>
                         <button id="btn-diff-expert" data-diff="EXPERT" class="py-2 px-2 rounded-lg border-2 border-red-400 bg-red-950/70 text-white font-black text-xs shadow-md transition-all cursor-pointer">
                             EXPERT <span class="block text-[9px] font-bold text-red-300">1.0x EXP</span>
+                        </button>
+                        <button id="btn-diff-doom" data-diff="DOOM" class="py-2 px-2 rounded-lg border border-fuchsia-500/40 bg-black/70 text-gray-300 font-black text-xs hover:border-fuchsia-400 transition-all cursor-pointer">
+                            🧬 DOOM <span class="block text-[9px] font-bold text-fuchsia-300">EVOLVING AI</span>
+                        </button>
+                    </div>
+                    <div id="doom-evolution-notice" class="hidden mt-2.5 p-2.5 rounded-lg bg-fuchsia-950/60 border border-fuchsia-500/50 text-left flex flex-wrap items-center justify-between gap-2">
+                        <div class="text-[10px] leading-snug text-fuchsia-200">
+                            <span class="font-black text-fuchsia-300">🧬 ADAPTIVE MUTATION ACTIVE:</span>
+                            The cycle of life and deaths continues, we will live, you will die.
+                            <div id="doom-evolution-stats" class="text-[9px] text-fuchsia-300/80 font-mono mt-0.5">GEN 0 • 0 MUTATIONS • 3 RULES</div>
+                        </div>
+                        <button id="btn-reset-doom-ai" class="px-2 py-1 rounded bg-black/70 hover:bg-red-950/80 border border-fuchsia-400/50 text-[9px] font-black text-fuchsia-200 cursor-pointer transition-all">
+                            RESET AI
                         </button>
                     </div>
                 </div>
@@ -636,13 +654,12 @@
                             class="px-2.5 py-1 rounded-md text-[10px] font-black tracking-wider text-gray-300 hover:text-emerald-300 cursor-pointer transition-all">
                             EASY
                         </button>
-                        <button id="btn-ach-filter-hard" data-ach-filter="HARD"
-                            class="px-2.5 py-1 rounded-md text-[10px] font-black tracking-wider text-gray-300 hover:text-amber-300 cursor-pointer transition-all">
-                            HARD
-                        </button>
                         <button id="btn-ach-filter-expert" data-ach-filter="EXPERT"
                             class="px-2.5 py-1 rounded-md text-[10px] font-black tracking-wider text-gray-300 hover:text-red-300 cursor-pointer transition-all">
                             EXPERT
+                        </button>
+                            class="px-2.5 py-1 rounded-md text-[10px] font-black tracking-wider text-gray-300 hover:text-fuchsia-300 cursor-pointer transition-all">
+                            DOOM
                         </button>
                     </div>
                 </div>
