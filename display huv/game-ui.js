@@ -556,14 +556,32 @@ export function renderPostMatchTitleSelector() {
 }
 
 export function renderMatchVictoryUI() {
-    const ctWon = matchState.ctScore >= 16;
+    const ctWon = matchState.ctScore >= matchState.tScore;
     const playerWon = (ctWon && world.playerTeam === "CT") || (!ctWon && world.playerTeam === "T");
-    recordMatchEndAchievement(playerWon);
-    savePlayerProfile();
-    syncStartScreenProfileUI();
 
+    try { recordMatchEndAchievement(playerWon); } catch (e) { console.error("recordMatchEndAchievement failed:", e); }
+    try { savePlayerProfile(); } catch (e) { console.error("savePlayerProfile failed:", e); }
+    try { syncStartScreenProfileUI(); } catch (e) { console.error("syncStartScreenProfileUI failed:", e); }
+
+    restoreMenuCursor();
     document.getElementById('hud-overlay')?.classList.add('hidden');
-    document.getElementById('gameover-screen')?.classList.remove('hidden');
+    document.getElementById('practice-toolbar')?.classList.add('hidden');
+    document.getElementById('spectator-bar')?.classList.add('hidden');
+    document.getElementById('action-progress-container')?.classList.add('hidden');
+    document.getElementById('streak-kill-banner')?.classList.add('hidden');
+    document.getElementById('buy-menu')?.classList.add('hidden');
+    document.getElementById('scoreboard')?.classList.add('hidden');
+
+    const gameoverScreen = document.getElementById('gameover-screen');
+    if (gameoverScreen) {
+        gameoverScreen.classList.remove('hidden');
+        gameoverScreen.style.display = '';
+    }
+
+    const setText = (id, text) => {
+        const el = document.getElementById(id);
+        if (el) el.innerText = text;
+    };
 
     const winnerTag = document.getElementById('winner-tag');
     const winnerTitle = document.getElementById('winner-title');
@@ -575,17 +593,18 @@ export function renderMatchVictoryUI() {
             : "text-3xl md:text-4xl font-black text-red-500 tracking-wider mb-4";
     }
 
-    document.getElementById('stat-score').innerText = `${matchState.ctScore} - ${matchState.tScore}`;
-    document.getElementById('stat-kd').innerText = `${world.player ? world.player.kills : 0} / ${world.player ? world.player.deaths : 0}`;
-    document.getElementById('stat-damage').innerText = matchTelemetry.damageDealt.toLocaleString();
-    document.getElementById('stat-exp').innerText = `+${matchTelemetry.expGained.toLocaleString()} XP`;
+    setText('stat-score', `${matchState.ctScore} - ${matchState.tScore}`);
+    setText('stat-kd', `${world.player ? world.player.kills : 0} / ${world.player ? world.player.deaths : 0}`);
+    setText('stat-damage', matchTelemetry.damageDealt.toLocaleString());
+    setText('stat-exp', `+${matchTelemetry.expGained.toLocaleString()} XP`);
 
     const lvlInfo = getOverallLevelInfo(playerProfile.totalDamage);
-    document.getElementById('post-overall-level').innerText = `Level ${lvlInfo.level} ${lvlInfo.badgeStr}`;
-    document.getElementById('post-overall-dmg-text').innerText = lvlInfo.level >= 15
+    setText('post-overall-level', `Level ${lvlInfo.level} ${lvlInfo.badgeStr}`);
+    setText('post-overall-dmg-text', lvlInfo.level >= 15
         ? `${playerProfile.totalDamage.toLocaleString()} DMG (MAX)`
-        : `${playerProfile.totalDamage.toLocaleString()} / ${lvlInfo.nextCeil.toLocaleString()} DMG`;
-    document.getElementById('post-overall-bar').style.width = `${lvlInfo.percent}%`;
+        : `${playerProfile.totalDamage.toLocaleString()} / ${lvlInfo.nextCeil.toLocaleString()} DMG`);
+    const overallBar = document.getElementById('post-overall-bar');
+    if (overallBar) overallBar.style.width = `${lvlInfo.percent}%`;
 
     const masteryContainer = document.getElementById('post-mastery-list');
     if (masteryContainer) {
@@ -692,7 +711,7 @@ export function populateBuyMenu() {
 function restoreMenuCursor() {
     if (typeof document === 'undefined') return;
     document.body.style.cursor = '';
-    const canvas = document.getElementById('game-canvas');
+    const canvas = document.getElementById('gameCanvas') || document.getElementById('game-canvas');
     if (canvas) canvas.style.cursor = 'crosshair';
 }
 
