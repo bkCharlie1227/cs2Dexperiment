@@ -819,37 +819,35 @@ function getOutwardDefuseWatchAngle(bot) {
     return bestAngle;
 }
 
-// Universal cover-aware WASD fancy peek footwork for all non-AWP bots holding an angle (AWPers stay locked/steady)
+// Universal cover-aware continuous WASD figure-8 footwork for all non-AWP bots holding an angle
 function getDefenseADStrafeDest(bot, anchorPos, watchAngle, dt, strafeRadius = 22, requireLOS = true, keepHiddenFromPos = null) {
     if (!bot || bot.getEquippedKey() === "AWP") return anchorPos;
-    const effectiveRadius = bot.isWallHuggingHold ? Math.min(strafeRadius, 18) : strafeRadius;
-    const fwdRadius = Math.max(8, Math.min(14, effectiveRadius * 0.62));
+    const effectiveRadius = bot.isWallHuggingHold ? Math.min(strafeRadius, 16) : strafeRadius;
+    const fwdRadius = Math.max(6, Math.min(13, effectiveRadius * 0.58));
     const fwdX = Math.cos(watchAngle);
     const fwdY = Math.sin(watchAngle);
     const rightX = Math.cos(watchAngle + Math.PI / 2);
     const rightY = Math.sin(watchAngle + Math.PI / 2);
 
     if (!bot.defenseADState ||
-        Math.hypot(bot.defenseADState.anchorX - anchorPos.x, bot.defenseADState.anchorY - anchorPos.y) > 45) {
+        Math.hypot(bot.defenseADState.anchorX - anchorPos.x, bot.defenseADState.anchorY - anchorPos.y) > 50) {
         bot.defenseADState = {
             anchorX: anchorPos.x,
             anchorY: anchorPos.y,
             dir: (bot.id % 2 === 0) ? 1 : -1,
-            stepIdx: (bot.id || 0) % 4,
-            timer: 0,
-            duration: 0.42 + rnd() * 0.22
+            phase: ((bot.id || 1) * 1.7) % (Math.PI * 2),
+            freq: 2.3 + rnd() * 0.75,
+            flipTimer: 2.4 + rnd() * 2.2
         };
     }
 
     const st = bot.defenseADState;
-    st.timer += dt;
-    if (st.timer >= st.duration) {
-        st.timer = 0;
-        st.duration = 0.42 + rnd() * 0.22;
-        st.stepIdx = (st.stepIdx + 1) % 4;
-        if (st.stepIdx === 0 && rnd() < 0.35) {
-            st.dir = -st.dir;
-        }
+    st.phase += dt * st.freq * (0.85 + 0.28 * Math.sin(world.gameTime * 0.9 + (bot.id || 0)));
+    st.flipTimer -= dt;
+    if (st.flipTimer <= 0) {
+        st.flipTimer = 2.4 + rnd() * 2.4;
+        if (rnd() < 0.5) st.dir = -st.dir;
+        st.freq = 2.2 + rnd() * 0.85;
     }
 
     const anchorAlreadyHidden = keepHiddenFromPos
@@ -873,27 +871,24 @@ function getDefenseADStrafeDest(bot, anchorPos, watchAngle, dt, strafeRadius = 2
         return { x: cx, y: cy };
     };
 
-    // 4-point diagonal WASD figure-eight (W+A -> S+D -> W+D -> S+A) around anchor
-    const wasdSteps = [
-        { f: fwdRadius, r: -effectiveRadius * st.dir },
-        { f: -fwdRadius * 0.85, r: effectiveRadius * st.dir },
-        { f: fwdRadius * 0.85, r: effectiveRadius * st.dir },
-        { f: -fwdRadius, r: -effectiveRadius * st.dir }
-    ];
-    const active = wasdSteps[st.stepIdx % 4];
-    const diagPt = testPoint(active.f, active.r, requireLOS);
-    if (diagPt) return diagPt;
+    // Smooth continuous Lissajous WASD motion instead of discrete 4-corner jumps
+    const rawR = Math.sin(st.phase) * effectiveRadius * st.dir;
+    const rawF = Math.sin(st.phase * 2.0) * fwdRadius;
 
-    // Wall blocks forward/back step -> fall back cleanly to lateral A-D or opposite diagonal
-    const latPrimary = testPoint(0, effectiveRadius * ((st.stepIdx % 2 === 0) ? st.dir : -st.dir), requireLOS);
-    if (latPrimary) return latPrimary;
+    const smoothPt = testPoint(rawF, rawR, requireLOS);
+    if (smoothPt) return smoothPt;
 
-    const latOpposite = testPoint(0, -effectiveRadius * ((st.stepIdx % 2 === 0) ? st.dir : -st.dir), requireLOS);
-    if (latOpposite) return (st.stepIdx % 2 === 0) ? latOpposite : anchorPos;
+    const latOnly = testPoint(0, rawR, requireLOS);
+    if (latOnly) return latOnly;
 
-    // Tight pocket fallback: drop LOS check so wall-hugged holders still keep subtle hidden WASD micro-footwork
+    const halfLat = testPoint(0, rawR * 0.5, requireLOS);
+    if (halfLat) return halfLat;
+
+    const oppLat = testPoint(0, -rawR * 0.65, requireLOS);
+    if (oppLat) return oppLat;
+
     if (requireLOS) {
-        return getDefenseADStrafeDest(bot, anchorPos, watchAngle, dt, Math.min(strafeRadius, 15), false, keepHiddenFromPos);
+        return getDefenseADStrafeDest(bot, anchorPos, watchAngle, dt, Math.min(strafeRadius, 14), false, keepHiddenFromPos);
     }
     return anchorPos;
 }
@@ -3360,29 +3355,148 @@ function evaluateIsolatedRearCheck(bot, hasThreat, dt) {
     return null;
 }
 
+// Exact critically-damped angular spring: silky ease-in/ease-out with zero overshoot or robotic velocity jumps
+function smoothRotateBotAngle(bot, targetAngle, speed = 10.0, dt = 0.0166, maxRate = 8.5, snapUrgent = false) {
+    if (!Number.isFinite(targetAngle)) return bot.angle;
+    const effDt = Math.min(0.05, Math.max(0.001, dt || 0.0166));
+    const current = normalizeAngle(bot.angle);
+    const diff = normalizeAngle(targetAngle - current);
+
+    let vel = Number.isFinite(bot._headAngVel) ? bot._headAngVel : 0;
+    if (Math.abs(diff) < 0.0008 && Math.abs(vel) < 0.01) {
+        bot._headAngVel = 0;
+        return normalizeAngle(targetAngle);
+    }
+
+    const omega = snapUrgent ? Math.min(24.0, speed * 1.8) : Math.min(14.5, speed * 1.35);
+    const e0 = -diff;
+    const c1 = e0;
+    const c2 = vel + omega * e0;
+    const decay = Math.exp(-omega * effDt);
+    const nextE = (c1 + c2 * effDt) * decay;
+    let nextVel = (c2 - omega * (c1 + c2 * effDt)) * decay;
+
+    let step = nextE - e0;
+    const maxStep = (snapUrgent ? Math.max(maxRate, 11.5) : maxRate) * effDt;
+    if (step > maxStep) {
+        step = maxStep;
+        nextVel = maxStep / effDt;
+    } else if (step < -maxStep) {
+        step = -maxStep;
+        nextVel = -maxStep / effDt;
+    }
+
+    bot._headAngVel = nextVel;
+    return normalizeAngle(current + step);
+}
+
+// Player-like free-look sightline scanner: lets bots glance across real nearby corners, doors & flanks at any time
+function applyUniversalFreeLook(bot, primaryAngle, isMoving, hasThreat, dt) {
+    if (hasThreat || bot.isDefusing || bot.executePhase === "PLANT_LOCK" ||
+        bot.isScoped || bot.pendingUtilityThrow || bot.isQuickCornerPeeking ||
+        Boolean(bot.tAttackPeekState) || Boolean(bot.targetEnemy)) {
+        if (bot._freeLookState) {
+            bot._freeLookState.mode = "PRIMARY";
+            bot._freeLookState.timer = 0.75 + rnd() * 0.65;
+        }
+        return primaryAngle;
+    }
+
+    if (!bot._freeLookState) {
+        bot._freeLookState = {
+            mode: "PRIMARY",
+            timer: 0.65 + rnd() * 1.15,
+            glanceAngle: primaryAngle
+        };
+    }
+
+    const st = bot._freeLookState;
+    st.timer -= dt;
+
+    if (st.mode === "GLANCE") {
+        if (st.timer <= 0) {
+            st.mode = "PRIMARY";
+            st.timer = isMoving ? (0.65 + rnd() * 0.95) : (0.95 + rnd() * 1.35);
+            return primaryAngle;
+        }
+        return sanitizeOpenLookAngle(bot, st.glanceAngle, 80);
+    }
+
+    if (st.timer <= 0) {
+        // Pick a real nearby visible corner/junction or open doorway to glance at (independent of walking direction)
+        const candidates = [];
+        for (let i = 0; i < TACTICAL_CORNERS.length; i++) {
+            const c = TACTICAL_CORNERS[i];
+            const d = Math.hypot(c.x - bot.x, c.y - bot.y);
+            if (d < 70 || d > 440) continue;
+            const ang = Math.atan2(c.y - bot.y, c.x - bot.x);
+            const delta = Math.abs(normalizeAngle(ang - primaryAngle));
+            if (delta < 0.34 || (isMoving && delta > 2.35)) continue;
+            if (!getMapLineOfSight(bot.x, bot.y, c.x, c.y)) continue;
+            candidates.push({ ang, score: 260 - d * 0.35 + (rnd() - 0.5) * 90 });
+        }
+
+        // Fallback: probe 6 open corridor directions (±45°, ±90°, ±135°) so bots glance into open alleys, never walls
+        if (candidates.length === 0) {
+            const muzzleDist = (bot.radius || TORSO_RADIUS) + 4;
+            for (const off of [0.75, -0.75, 1.45, -1.45, 2.25, -2.25]) {
+                if (isMoving && Math.abs(off) > 2.0) continue;
+                const candAng = normalizeAngle(primaryAngle + off);
+                const sx = bot.x + Math.cos(candAng) * muzzleDist;
+                const sy = bot.y + Math.sin(candAng) * muzzleDist;
+                if (checkWallCollision(sx, sy, 3)) continue;
+                const hit = getRayObstacleEndpoint(sx, sy, candAng, 320);
+                const clearDist = Math.hypot(hit.x - sx, hit.y - sy);
+                if (clearDist >= 135) {
+                    candidates.push({ ang: candAng, score: clearDist + (rnd() - 0.5) * 110 });
+                }
+            }
+        }
+
+        if (candidates.length > 0) {
+            candidates.sort((a, b) => b.score - a.score);
+            const pick = candidates[Math.floor(rnd() * Math.min(2, candidates.length))];
+            st.glanceAngle = pick.ang;
+            st.mode = "GLANCE";
+            st.timer = isMoving ? (0.34 + rnd() * 0.24) : (0.42 + rnd() * 0.32);
+            return sanitizeOpenLookAngle(bot, st.glanceAngle, 80);
+        }
+
+        st.timer = 0.8 + rnd() * 0.8;
+    }
+
+    // Subtle organic mouse hand drift (±6°) while holding/tracking primaryAngle
+    const seed = (bot.id || 1) * 1.91;
+    const handDrift = (
+        Math.sin(world.gameTime * 1.55 + seed) * 0.65 +
+        Math.sin(world.gameTime * 0.72 + seed * 1.7) * 0.35
+    ) * 0.105;
+    return normalizeAngle(primaryAngle + handDrift);
+}
+
 export function updateBotHeadOrientation(bot, lookAngle, isMoving, hasThreat, dt) {
     if (bot.antiFlashTimer > 0) {
         bot.postSmokeSweepTimer = 0;
         bot.rearBulletSweepTimer = 0;
-        bot.angle = rotateTowardsDamped(bot.angle, bot.antiFlashAngle, 18.0, dt);
+        bot.angle = smoothRotateBotAngle(bot, bot.antiFlashAngle, 16.0, dt, 15.0, true);
         return;
     }
 
     evaluateRearBulletFlyby(bot, dt);
     if ((bot.rearBulletSweepTimer || 0) > 0 && !hasThreat && bot.rearBulletTargetAngle !== undefined) {
         const rearLook = sanitizeOpenLookAngle(bot, bot.rearBulletTargetAngle, 75);
-        bot.angle = rotateTowardsDamped(bot.angle, rearLook, 11.5, dt, 8.8);
+        bot.angle = smoothRotateBotAngle(bot, rearLook, 11.0, dt, 9.2, true);
         return;
     }
 
     if ((bot.utilityLookLockTimer || 0) > 0 && bot.utilityLookAngle !== undefined) {
         if (bot.pendingUtilityThrow || !bot.isApproachingSite || !isRearGazeBlocked(bot, bot.utilityLookAngle, true)) {
-            bot.angle = rotateTowardsDamped(bot.angle, bot.utilityLookAngle, 11.5, dt, 8.5);
+            bot.angle = smoothRotateBotAngle(bot, bot.utilityLookAngle, 11.0, dt, 8.8, true);
             return;
         }
     }
 
-    // Tier 1/2: Direct-LOS cues and urgent close gunfire/footsteps override forward corner pre-aims (even during high-priority macro goals)
+    // Tier 1/2: Direct-LOS cues and urgent close gunfire/footsteps override forward corner pre-aims
     const rawGazeHoldAngle = getActiveGazeHoldAngle(bot);
     const hasExplicitCornerAim = lookAngle !== null && lookAngle !== undefined;
     const allowUrgentAudioTurn = Boolean(bot._gazeCueIsUrgent) && !bot.isDefusing && bot.executePhase !== "PLANT_LOCK";
@@ -3398,15 +3512,15 @@ export function updateBotHeadOrientation(bot, lookAngle, isMoving, hasThreat, dt
         const turnDelta = Math.abs(normalizeAngle(gazeHoldAngle - bot.angle));
         const isLargeRearTurn = turnDelta > (Math.PI * 0.55);
         const turnSpeed = isLargeRearTurn ? 9.5 : 11.5;
-        const maxTurnRate = isLargeRearTurn ? 7.5 : 8.5;
-        bot.angle = rotateTowardsDamped(bot.angle, gazeHoldAngle, turnSpeed, dt, maxTurnRate);
+        const maxTurnRate = isLargeRearTurn ? 8.2 : 9.2;
+        bot.angle = smoothRotateBotAngle(bot, gazeHoldAngle, turnSpeed, dt, maxTurnRate, Boolean(bot._gazeCueIsUrgent));
         return;
     }
 
     const isolatedRearAngle = evaluateIsolatedRearCheck(bot, hasThreat, dt);
     if (isolatedRearAngle !== null) {
         const rearGlance = sanitizeOpenLookAngle(bot, isolatedRearAngle, 75);
-        bot.angle = rotateTowardsDamped(bot.angle, rearGlance, 11.5, dt, 8.8);
+        bot.angle = smoothRotateBotAngle(bot, rearGlance, 10.5, dt, 8.8, false);
         return;
     }
 
@@ -3422,7 +3536,7 @@ export function updateBotHeadOrientation(bot, lookAngle, isMoving, hasThreat, dt
             const dir = bot.postSmokeSweepDir || 1;
             const rawSweepAngle = normalizeAngle((bot.postSmokeSweepBaseAngle ?? bot.angle) + dir * sweepPhase * (Math.PI / 2));
             const sweepAngle = sanitizeOpenLookAngle(bot, rawSweepAngle, 85);
-            bot.angle = rotateTowardsDamped(bot.angle, sweepAngle, 11.5, dt, 8.5);
+            bot.angle = smoothRotateBotAngle(bot, sweepAngle, 10.5, dt, 8.5, false);
             return;
         }
     }
@@ -3433,14 +3547,15 @@ export function updateBotHeadOrientation(bot, lookAngle, isMoving, hasThreat, dt
             : lookAngle;
         const isActiveCornerPeek = Boolean(bot.isQuickCornerPeeking || bot.tAttackPeekState);
         const cornerClearance = (bot.isHoldingCrossfire || bot.isADPeeking) ? 58 : 105;
-        const effectiveLookAngle = (hasThreat || isActiveCornerPeek)
+        const baseLookAngle = (hasThreat || isActiveCornerPeek)
             ? rawLookAngle
             : sanitizeOpenLookAngle(bot, rawLookAngle, cornerClearance);
-        if (hasThreat || isActiveCornerPeek || !isRearGazeBlocked(bot, effectiveLookAngle, isMoving)) {
+        if (hasThreat || isActiveCornerPeek || !isRearGazeBlocked(bot, baseLookAngle, isMoving)) {
             bot.transitScanAngle = 0;
-            const rotSpeed = isActiveCornerPeek ? 13.0 : (hasThreat ? 11.5 : 8.5);
-            const rotCap = isActiveCornerPeek ? 12.0 : 8.5;
-            bot.angle = rotateTowardsDamped(bot.angle, effectiveLookAngle, rotSpeed, dt, rotCap);
+            const freeLookedAngle = applyUniversalFreeLook(bot, baseLookAngle, isMoving, hasThreat, dt);
+            const rotSpeed = isActiveCornerPeek ? 13.0 : (hasThreat ? 11.5 : 7.8);
+            const rotCap = isActiveCornerPeek ? 12.0 : (hasThreat ? 9.5 : 7.2);
+            bot.angle = smoothRotateBotAngle(bot, freeLookedAngle, rotSpeed, dt, rotCap, hasThreat || isActiveCornerPeek);
             return;
         }
     }
@@ -3452,7 +3567,8 @@ export function updateBotHeadOrientation(bot, lookAngle, isMoving, hasThreat, dt
         if (!isRearGazeBlocked(bot, spotAngle, isMoving) && !isPointingAtPlantedBombWithoutCue(bot, spotAngle)) {
             bot.transitScanAngle = 0;
             bot.smoothGazeCache = { angle: spotAngle, until: world.gameTime + 0.40 };
-            bot.angle = rotateTowardsDamped(bot.angle, spotAngle, 7.2, dt);
+            const freeSpotAngle = applyUniversalFreeLook(bot, spotAngle, isMoving, false, dt);
+            bot.angle = smoothRotateBotAngle(bot, freeSpotAngle, 7.2, dt, 7.0, false);
             return;
         }
     }
@@ -3461,19 +3577,16 @@ export function updateBotHeadOrientation(bot, lookAngle, isMoving, hasThreat, dt
         !isRearGazeBlocked(bot, bot.smoothGazeCache.angle, isMoving) &&
         !isPointingAtPlantedBombWithoutCue(bot, bot.smoothGazeCache.angle)) {
         const cachedAngle = sanitizeOpenLookAngle(bot, bot.smoothGazeCache.angle, 105);
-        bot.angle = rotateTowardsDamped(bot.angle, cachedAngle, 6.5, dt);
+        const freeCachedAngle = applyUniversalFreeLook(bot, cachedAngle, isMoving, false, dt);
+        bot.angle = smoothRotateBotAngle(bot, freeCachedAngle, 6.8, dt, 6.8, false);
         return;
     }
 
-    if (isMoving) {
-        const moveAngle = (bot.forwardProgressAngle !== undefined && bot.forwardProgressAngle !== null)
-            ? bot.forwardProgressAngle
-            : ((Math.hypot(bot.vx || 0, bot.vy || 0) > 15) ? Math.atan2(bot.vy, bot.vx) : bot.angle);
-
-        const waveOffset = Math.sin(world.gameTime * 2.1 + (bot.id || 0) * 1.7) * (10 * Math.PI / 180);
-        const scanTarget = sanitizeOpenLookAngle(bot, normalizeAngle(moveAngle + waveOffset), 95);
-        bot.angle = rotateTowardsDamped(bot.angle, scanTarget, 5.2, dt);
-    }
+    const baseAxis = (isMoving && bot.forwardProgressAngle !== undefined && bot.forwardProgressAngle !== null)
+        ? bot.forwardProgressAngle
+        : ((Math.hypot(bot.vx || 0, bot.vy || 0) > 15) ? Math.atan2(bot.vy, bot.vx) : bot.angle);
+    const freeIdleAngle = applyUniversalFreeLook(bot, sanitizeOpenLookAngle(bot, baseAxis, 95), isMoving, false, dt);
+    bot.angle = smoothRotateBotAngle(bot, freeIdleAngle, 6.2, dt, 6.5, false);
 }
 
 /* ==========================================================================
@@ -9722,20 +9835,64 @@ export function updateBotAI(bot, dt) {
         desiredLookAngle = applyDynamicCrosshairHoldOffset(bot, destinationPos, desiredLookAngle);
     }
 
-    const holdSnapRadius = bot.isADPeeking
+    // Universal player-like free-body footwork: subtle micro-drift when holding & organic weave in open transit
+    let execDest = destinationPos;
+    let execSpeed = baseSpeed;
+    let execHold = wantsToHoldPosition;
+    const isAWPHolder = bot.getEquippedKey() === "AWP";
+    const canFreeFootwork = !isAWPHolder &&
+        !bot.isDefusing &&
+        bot.executePhase !== "PLANT_LOCK" &&
+        !bot.pendingUtilityThrow &&
+        !bot.isAvoidingFire &&
+        !bot.isQuickCornerPeeking &&
+        (bot.antiFlashTimer || 0) <= 0;
+
+    let updatedDistToGoal = Math.hypot(execDest.x - bot.x, execDest.y - bot.y);
+
+    if (canFreeFootwork && execHold && updatedDistToGoal <= 24) {
+        // Fluid, quiet micro-strafe around any hold/reload/staging spot so bots never freeze like statues
+        const refLook = (desiredLookAngle !== null && desiredLookAngle !== undefined) ? desiredLookAngle : bot.angle;
+        const driftDest = getDefenseADStrafeDest(bot, execDest, refLook, dt, 13, false);
+        if (Math.hypot(driftDest.x - bot.x, driftDest.y - bot.y) > 2.5) {
+            execDest = driftDest;
+            execHold = false;
+            execSpeed = Math.min(execSpeed, 115);
+            bot.isSilentWalking = true;
+            updatedDistToGoal = Math.hypot(execDest.x - bot.x, execDest.y - bot.y);
+        }
+    } else if (canFreeFootwork && !execHold && !bot.isADPeeking && !inNarrowSpace && !isQueueingBehindMate &&
+        !isNearSpawn(bot.x, bot.y) && updatedDistToGoal > 78) {
+        // Subtle organic lateral feathering while running across open areas (like feathering A/D with W)
+        bot._openStrafePhase = (bot._openStrafePhase ?? ((bot.id || 1) * 2.1)) + dt * 2.15;
+        const weaveLat = Math.sin(bot._openStrafePhase) * 20;
+        const moveAng = Math.atan2(execDest.y - bot.y, execDest.x - bot.x);
+        const perpAng = moveAng + Math.PI / 2;
+        const lookAhead = Math.min(updatedDistToGoal, 84);
+        const candX = Math.max(60, Math.min(MAP.width - 60, bot.x + Math.cos(moveAng) * lookAhead + Math.cos(perpAng) * weaveLat));
+        const candY = Math.max(60, Math.min(MAP.height - 60, bot.y + Math.sin(moveAng) * lookAhead + Math.sin(perpAng) * weaveLat));
+        const clearWeave = !checkWallCollision(candX, candY, bot.radius + 5) &&
+            hasBodyClearance(bot.x, bot.y, candX, candY, bot.radius + 3) &&
+            !world.firePatches.some(f => f.life > 0.45 && Math.hypot(f.x - candX, f.y - candY) < f.radius + bot.radius + 14);
+        if (clearWeave) {
+            execDest = { x: candX, y: candY };
+            updatedDistToGoal = Math.hypot(execDest.x - bot.x, execDest.y - bot.y);
+        }
+    }
+
+    const holdSnapRadius = (bot.isADPeeking || (wantsToHoldPosition && !execHold))
         ? 4.0
         : (bot.isHoldingSiteGuard ? 26.0 : ((bot.isQuickCornerPeeking || bot.isWallHuggingHold || bot.isHoldingCrossfire) ? 6.0 : 14));
-    const effectiveArriveRadius = bot.isADPeeking
+    const effectiveArriveRadius = (bot.isADPeeking || (wantsToHoldPosition && !execHold))
         ? 10
         : (bot.isHoldingSiteGuard ? 34 : (bot.isQuickCornerPeeking ? 14 : (bot.isWallHuggingHold ? 22 : 52)));
-    const updatedDistToGoal = Math.hypot(destinationPos.x - bot.x, destinationPos.y - bot.y);
     const isHardCombatFocus = (goalPriority >= 85 && !c4State.isPlanted) || Boolean(bot.isHoldingSiteGuard);
     bot.desiredScopeLookAngle = (wantsToHoldPosition || bot.isHoldingCrossfire || bot.isPatrolling) ? desiredLookAngle : null;
-    if (wantsToHoldPosition && updatedDistToGoal <= holdSnapRadius + 2) {
+    if (execHold && updatedDistToGoal <= holdSnapRadius + 2) {
         brakeBot(bot, dt);
         updateBotHeadOrientation(bot, desiredLookAngle, false, isHardCombatFocus, dt);
     } else {
-        steerBotToDestination(bot, destinationPos.x, destinationPos.y, baseSpeed, dt, {
+        steerBotToDestination(bot, execDest.x, execDest.y, execSpeed, dt, {
             stopRadius: holdSnapRadius,
             arriveRadius: effectiveArriveRadius,
             autoAim: false
