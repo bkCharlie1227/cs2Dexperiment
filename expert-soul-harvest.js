@@ -1273,7 +1273,47 @@ export function renderExpertSoulFinisher(ctx, f, nowSec) {
         ctx.fillStyle = fg; ctx.beginPath(); ctx.arc(baseX, splitY, fr, 0, Math.PI * 2); ctx.fill();
     }
 
-    // 3. Stage 2 & 3 (0.40 - 1.15s): Mini-Ghosts + Smooth-Extending Marching Dotted Lines + Suction
+    // 3. Compute Elastic Swallow Scale & Render Corpse Badge FIRST (behind suction/absorb FX)
+    let badgeScale = 0.72 + 0.28 * badgeAppear, swallowGlow = 0;
+    const swEl = isCharged ? (el - EXPERT_TIMING.SUCTION_END) : 0;
+    if (isCharged) {
+        const boost = 1 + (tier - 1) * 0.03;
+        if (swEl < 0.15) { const t = easeOutCubic(swEl / 0.15); badgeScale = lerp(1.0, 1.28 * boost, t); swallowGlow = t; }
+        else if (swEl < 0.30) { const t = easeInOutCubic((swEl - 0.15) / 0.15); badgeScale = lerp(1.28 * boost, 0.88, t); swallowGlow = 1 - t * 0.5; }
+        else if (swEl < 0.45) { const t = easeOutCubic((swEl - 0.30) / 0.15); badgeScale = lerp(0.88, 1.0, t); swallowGlow = 0.5 * (1 - t); }
+        else badgeScale = 1.0;
+    }
+
+    const dimSrc = bakedBadges.dim[tier];
+    const chargedSrc = bakedBadges.charged[tier];
+    if ((dimSrc || chargedSrc) && badgeAppear > 0.01) {
+        const chargeBlend = isCharged ? easeOutCubic(clamp01(swEl / 0.20)) : 0;
+        const auraR = (22 + tier * 3 + swallowGlow * 10) * badgeScale;
+        const ag = ctx.createRadialGradient(badgeX, badgeY, 2, badgeX, badgeY, auraR);
+        ag.addColorStop(0.0, `rgba(94, 234, 212, ${((0.16 + chargeBlend * 0.26 + swallowGlow * 0.32) * masterAlpha).toFixed(3)})`);
+        if (tier >= 4) ag.addColorStop(0.6, `rgba(192, 132, 252, ${((0.10 + chargeBlend * 0.18) * masterAlpha).toFixed(3)})`);
+        ag.addColorStop(1.0, "rgba(30, 27, 75, 0)");
+        ctx.fillStyle = ag; ctx.beginPath(); ctx.arc(badgeX, badgeY, auraR, 0, Math.PI * 2); ctx.fill();
+
+        const pngBaseSize = 46 + (tier - 1) * 2.5;
+        const drawLayer = (src, layerAlpha) => {
+            if (!src || layerAlpha <= 0.01) return;
+            const isPng = Boolean(src._isPng);
+            const drawW = isPng ? Math.round(pngBaseSize * badgeScale) : Math.round(src.width * 2.4 * badgeScale);
+            const drawH = isPng ? Math.round(pngBaseSize * badgeScale) : Math.round(src.height * 2.4 * badgeScale);
+            ctx.save();
+            ctx.globalAlpha = layerAlpha * masterAlpha;
+            ctx.imageSmoothingEnabled = isPng && src._tier !== 1;
+            if (ctx.imageSmoothingEnabled) ctx.imageSmoothingQuality = "high";
+            ctx.drawImage(src, Math.round(badgeX - drawW * 0.5), Math.round(badgeY - drawH * 0.5), drawW, drawH);
+            ctx.restore();
+        };
+
+        if (chargeBlend < 0.99) drawLayer(dimSrc || chargedSrc, (1 - chargeBlend * 0.85) * 0.78 * badgeAppear);
+        if (chargeBlend > 0.01) drawLayer(chargedSrc, chargeBlend);
+    }
+
+    // 4. Stage 2 & 3 (0.40 - 1.15s): Mini-Ghosts + Marching Dotted Lines + Suction Vortex IN FRONT of Badge
     if (el >= EXPERT_TIMING.EMERGE_END && el < EXPERT_TIMING.SUCTION_END + 0.18 && f.ghosts) {
         const splitOriginY = baseY - 16;
         if (el < EXPERT_TIMING.SPLIT_END + 0.10 && f.splitSparks) {
@@ -1288,8 +1328,8 @@ export function renderExpertSoulFinisher(ctx, f, nowSec) {
         if (el >= EXPERT_TIMING.SPLIT_END - 0.05 && el < EXPERT_TIMING.SUCTION_END) {
             const gt = clamp01((el - (EXPERT_TIMING.SPLIT_END - 0.05)) / (EXPERT_TIMING.SUCTION_END - (EXPERT_TIMING.SPLIT_END - 0.05)));
             ctx.save();
-            ctx.strokeStyle = `rgba(94, 234, 212, ${(Math.sin(gt * Math.PI) * 0.65).toFixed(3)})`; ctx.lineWidth = 1.2;
-            ctx.beginPath(); ctx.arc(badgeX, badgeY, lerp(18, 5, gt), 0, Math.PI * 2); ctx.stroke();
+            ctx.strokeStyle = `rgba(94, 234, 212, ${(Math.sin(gt * Math.PI) * 0.85).toFixed(3)})`; ctx.lineWidth = 1.6;
+            ctx.beginPath(); ctx.arc(badgeX, badgeY, lerp(28, 4, gt), 0, Math.PI * 2); ctx.stroke();
             ctx.restore();
         }
 
@@ -1320,10 +1360,9 @@ export function renderExpertSoulFinisher(ctx, f, nowSec) {
                         const lp = quadBezier(startPt, liveCtrl, corePt, (s / 12) * lineExtend);
                         if (s === 0) ctx.moveTo(lp.x, lp.y); else ctx.lineTo(lp.x, lp.y);
                     }
-                    ctx.globalAlpha = clamp01(0.85 * lineExtend);
+                    ctx.globalAlpha = clamp01(0.88 * lineExtend);
                     ctx.strokeStyle = lineGrad; ctx.lineWidth = 1.8; ctx.lineCap = "round";
                     ctx.setLineDash([1.5, 4.5]); ctx.lineDashOffset = -(vfx.time * 28);
-                    ctx.shadowColor = isViolet ? "#9333EA" : "#14B8A6"; /* shadowBlur disabled for FPS */
                     ctx.stroke(); ctx.setLineDash([]); ctx.restore();
                 }
             } else {
@@ -1345,16 +1384,15 @@ export function renderExpertSoulFinisher(ctx, f, nowSec) {
                     const lp = quadBezier(popPt, ctrlPt, corePt, lerp(pull, 1.0, s / 12));
                     if (s === 0) ctx.moveTo(lp.x, lp.y); else ctx.lineTo(lp.x, lp.y);
                 }
-                ctx.globalAlpha = clamp01(0.85 * (1 - pull * 0.45));
+                ctx.globalAlpha = clamp01(0.88 * (1 - pull * 0.45));
                 ctx.strokeStyle = lineGrad; ctx.lineWidth = 1.8; ctx.lineCap = "round";
                 ctx.setLineDash([1.5, 4.5]); ctx.lineDashOffset = -(vfx.time * 28);
-                ctx.shadowColor = isViolet ? "#9333EA" : "#14B8A6"; ctx.shadowBlur = 5;
                 ctx.stroke(); ctx.setLineDash([]); ctx.restore();
 
                 for (let k = 1; k <= 3; k++) {
                     const tp = quadBezier(popPt, ctrlPt, corePt, Math.max(0, pull - k * 0.09));
                     const sz = k === 1 ? 3 : 2;
-                    ctx.save(); ctx.globalAlpha = (1 - k * 0.28) * gAlpha * 0.8;
+                    ctx.save(); ctx.globalAlpha = (1 - k * 0.28) * gAlpha * 0.85;
                     ctx.fillStyle = isViolet ? (k === 1 ? "#C084FC" : "#6B21A8") : (k === 1 ? "#5EEAD4" : "#4338CA");
                     ctx.fillRect(Math.round(tp.x - sz * 0.5), Math.round(tp.y - sz * 0.5), sz, sz);
                     ctx.restore();
@@ -1368,17 +1406,19 @@ export function renderExpertSoulFinisher(ctx, f, nowSec) {
         }
     }
 
-    // 4. Stage 4 (1.15 - 3.55s): 3-Stage Elastic Swallow + Seal Rings
-    let badgeScale = 0.72 + 0.28 * badgeAppear, swallowGlow = 0;
+    // 5. Stage 4 (1.15 - 3.55s): Core Absorb Flash + Seal Rings + Glint + Rune Ring IN FRONT of Badge
     if (isCharged) {
-        const swEl = el - EXPERT_TIMING.SUCTION_END, boost = 1 + (tier - 1) * 0.03;
-        if (swEl < 0.15) { const t = easeOutCubic(swEl / 0.15); badgeScale = lerp(1.0, 1.30 * boost, t); swallowGlow = t; }
-        else if (swEl < 0.30) { const t = easeInOutCubic((swEl - 0.15) / 0.15); badgeScale = lerp(1.30 * boost, 0.86, t); swallowGlow = 1 - t * 0.5; }
-        else if (swEl < 0.45) { const t = easeOutCubic((swEl - 0.30) / 0.15); badgeScale = lerp(0.86, 1.0, t); swallowGlow = 0.5 * (1 - t); }
-        else badgeScale = 1.0;
-
+        if (swEl < 0.28) {
+            const ft = swEl / 0.28;
+            const flashR = 8 + easeOutCubic(ft) * 24;
+            const fg = ctx.createRadialGradient(badgeX, badgeY, 1, badgeX, badgeY, flashR);
+            fg.addColorStop(0.0, `rgba(255, 255, 255, ${((1 - ft) * 0.92 * masterAlpha).toFixed(3)})`);
+            fg.addColorStop(0.45, `rgba(94, 234, 212, ${((1 - ft) * 0.65 * masterAlpha).toFixed(3)})`);
+            fg.addColorStop(1.0, "rgba(192, 132, 252, 0)");
+            ctx.fillStyle = fg; ctx.beginPath(); ctx.arc(badgeX, badgeY, flashR, 0, Math.PI * 2); ctx.fill();
+        }
         if (swEl < 0.65) {
-            const rt = swEl / 0.65, r1 = 10 + easeOutCubic(rt) * (24 + tier * 3);
+            const rt = swEl / 0.65, r1 = 14 + easeOutCubic(rt) * (28 + tier * 3.5);
             ctx.save();
             ctx.strokeStyle = `rgba(240, 253, 250, ${((1 - rt) * 0.88 * masterAlpha).toFixed(3)})`; ctx.lineWidth = 1.8 * (1 - rt * 0.4);
             ctx.beginPath(); ctx.arc(badgeX, badgeY, r1, 0, Math.PI * 2); ctx.stroke();
@@ -1389,7 +1429,7 @@ export function renderExpertSoulFinisher(ctx, f, nowSec) {
             ctx.restore();
         }
         if (tier >= 2 && swEl < 0.40) {
-            const gt = Math.sin((swEl / 0.40) * Math.PI), len = (10 + tier * 3) * gt;
+            const gt = Math.sin((swEl / 0.40) * Math.PI), len = (16 + tier * 3.5) * gt;
             ctx.save(); ctx.strokeStyle = `rgba(240, 253, 250, ${(gt * 0.9 * masterAlpha).toFixed(3)})`; ctx.lineWidth = 1.6;
             ctx.beginPath(); ctx.moveTo(badgeX - len, badgeY); ctx.lineTo(badgeX + len, badgeY);
             ctx.moveTo(badgeX, badgeY - len); ctx.lineTo(badgeX, badgeY + len); ctx.stroke(); ctx.restore();
@@ -1398,43 +1438,17 @@ export function renderExpertSoulFinisher(ctx, f, nowSec) {
             ctx.save(); ctx.translate(badgeX, badgeY); ctx.rotate(swEl * 1.1); ctx.lineWidth = 1.8;
             for (let seg = 0; seg < 4; seg++) {
                 const a0 = seg * (Math.PI * 0.5) + 0.16;
-                ctx.strokeStyle = seg % 2 === 0 ? `rgba(94, 234, 212, ${(0.72 * masterAlpha).toFixed(3)})` : `rgba(192, 132, 252, ${(0.72 * masterAlpha).toFixed(3)})`;
-                ctx.beginPath(); ctx.arc(0, 0, 28, a0, a0 + 0.92); ctx.stroke();
+                ctx.strokeStyle = seg % 2 === 0 ? `rgba(94, 234, 212, ${(0.75 * masterAlpha).toFixed(3)})` : `rgba(192, 132, 252, ${(0.75 * masterAlpha).toFixed(3)})`;
+                ctx.beginPath(); ctx.arc(0, 0, 32, a0, a0 + 0.92); ctx.stroke();
             }
             ctx.restore();
         }
         const moteCount = tier >= 3 ? 3 : 2;
         for (let m = 0; m < moteCount; m++) {
             const ma = swEl * 2.2 + (m / moteCount) * Math.PI * 2;
-            ctx.fillStyle = (tier >= 4 && m % 2 === 1) ? `rgba(192, 132, 252, ${(0.85 * masterAlpha).toFixed(3)})` : `rgba(94, 234, 212, ${(0.85 * masterAlpha).toFixed(3)})`;
-            ctx.fillRect(Math.round(badgeX + Math.cos(ma) * (20 + tier * 1.4) - 1), Math.round(badgeY + Math.sin(ma) * 12 - 1), 2, 2);
+            ctx.fillStyle = (tier >= 4 && m % 2 === 1) ? `rgba(192, 132, 252, ${(0.88 * masterAlpha).toFixed(3)})` : `rgba(94, 234, 212, ${(0.88 * masterAlpha).toFixed(3)})`;
+            ctx.fillRect(Math.round(badgeX + Math.cos(ma) * (26 + tier * 1.8) - 1), Math.round(badgeY + Math.sin(ma) * 16 - 1), 2, 2);
         }
-    }
-
-    // 5. Render Corpse Badge (No numbers on corpse)
-    const badgeSrc = isCharged ? bakedBadges.charged[tier] : bakedBadges.dim[tier];
-    if (badgeSrc && badgeAppear > 0.01) {
-        if (isCharged) {
-            const auraR = (22 + tier * 3 + swallowGlow * 10) * badgeScale;
-            const ag = ctx.createRadialGradient(badgeX, badgeY, 2, badgeX, badgeY, auraR);
-            ag.addColorStop(0.0, `rgba(94, 234, 212, ${((0.36 + swallowGlow * 0.35) * masterAlpha).toFixed(3)})`);
-            if (tier >= 4) ag.addColorStop(0.6, `rgba(192, 132, 252, ${(0.25 * masterAlpha).toFixed(3)})`);
-            ag.addColorStop(1.0, "rgba(30, 27, 75, 0)");
-            ctx.fillStyle = ag; ctx.beginPath(); ctx.arc(badgeX, badgeY, auraR, 0, Math.PI * 2); ctx.fill();
-        }
-        const isPng = Boolean(badgeSrc._isPng);
-        const drawW = isPng ? Math.round(66 * badgeScale) : Math.round(badgeSrc.width * 2.6 * badgeScale);
-        const drawH = isPng ? Math.round(66 * badgeScale) : Math.round(badgeSrc.height * 2.6 * badgeScale);
-        ctx.save();
-        ctx.globalAlpha = (isCharged ? 1.0 : 0.78 * badgeAppear) * masterAlpha;
-        ctx.imageSmoothingEnabled = isPng && badgeSrc._tier !== 1;
-        if (ctx.imageSmoothingEnabled) ctx.imageSmoothingQuality = "high";
-        if (isCharged) {
-            ctx.shadowColor = swallowGlow > 0.2 ? "rgba(240, 253, 250, 0.95)" : "rgba(94, 234, 212, 0.75)";
-            /* shadowBlur disabled for FPS */
-        }
-        ctx.drawImage(badgeSrc, Math.round(badgeX - drawW * 0.5), Math.round(badgeY - drawH * 0.5), drawW, drawH);
-        ctx.restore();
     }
 
     ctx.restore();
