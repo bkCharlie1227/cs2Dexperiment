@@ -1574,13 +1574,26 @@ function renderEntitiesLayer(ctx, activeFocus, viewerTeam, player) {
         const sleeveColor = isCT ? "#172554" : "#450a0a";
         const gloveColor = "#27272a";
 
-       renderSoulPossessionLayer(ctx, char, false);
+      // Smooth high-refresh visual interpolation synced 1:1 with the bot's true AI vision & free-look angle
+        let renderAngle = char.angle;
+        if (char.isBot) {
+            if (char._smoothRenderAngle === undefined || !Number.isFinite(char._smoothRenderAngle)) {
+                char._smoothRenderAngle = char.angle;
+            }
+            const angDiff = normalizeAngle(char.angle - char._smoothRenderAngle);
+            char._smoothRenderAngle = normalizeAngle(
+                char._smoothRenderAngle + angDiff * (1 - Math.exp(-22.0 * frameDt))
+            );
+            renderAngle = char._smoothRenderAngle;
+        }
+
+        renderSoulPossessionLayer(ctx, char, false);
         renderPurifyPossessionLayer(ctx, char, false);
         renderCaughtPossessionLayer(ctx, char, false);
 
         ctx.save();
         ctx.translate(char.x, char.y);
-        ctx.rotate(char.angle);
+        ctx.rotate(renderAngle);
 
         const torso = char.getTorsoHitbox();
 
