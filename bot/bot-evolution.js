@@ -521,6 +521,7 @@ function makeDefaultBrain() {
         roundsProcessed: 0,
         hasReachedMaxMutations: false,
         evolutionCleans: 0,
+        cleanBatchIndex: 0,
         lastAdaptationNote: 'Observing playstyle...',
         macro: {
             T: makeDefaultMacroT(),
@@ -774,6 +775,12 @@ function hydrateBrainUpgrade(parsed) {
         parsed.evolutionCleans = clamp(Math.floor(parsed.evolutionCleans), 0, 3);
     }
 
+    if (!Number.isFinite(parsed.cleanBatchIndex)) {
+        parsed.cleanBatchIndex = 0;
+    } else {
+        parsed.cleanBatchIndex = Math.max(0, Math.floor(parsed.cleanBatchIndex)) % 5;
+    }
+
     return parsed;
 }
 
@@ -865,9 +872,35 @@ export function getEvolutionUIStatus() {
     };
 }
 
+function isPreAscensionCapLocked(b) {
+    if (!b) return false;
+    if ((b.evolutionCleans || 0) >= MAX_EVOLUTION_CLEANS) return false;
+    const rawActive = Math.max(0, countActiveMutations(b) - SEED_BASELINE);
+    if (rawActive >= MAX_ACTIVE_MUTATIONS) b.hasReachedMaxMutations = true;
+    return Boolean(b.hasReachedMaxMutations || rawActive >= MAX_ACTIVE_MUTATIONS);
+}
+
 const META_GENE_KEYS = new Set([
     'id', 'parentId', 'trials', 'wins', 'fitness', 'lastUsedRound', 'createdRound', 'note', 'side', 'role'
 ]);
+
+function isRedundantEmergentRule(cand, existing, strict = false) {
+    if (!cand || !existing || cand.action !== existing.action) return false;
+    const cA = Array.isArray(cand.conditions) ? cand.conditions : [];
+    const cB = Array.isArray(existing.conditions) ? existing.conditions : [];
+    if (cA.length === 0 || cB.length === 0) return false;
+
+    const setB = new Set(cB);
+    let overlap = 0;
+    for (let i = 0; i < cA.length; i++) {
+        if (setB.has(cA[i])) overlap++;
+    }
+    // Exact duplicate or one rule's conditions are a subset of the other
+    if (overlap === cA.length || overlap === cB.length) return true;
+    // Post-ascension strict mode: reject 1-tag variants sharing >= 2 conditions with the same action
+    if (strict && overlap >= 2) return true;
+    return false;
+}
 
 function computeGeneSimilarityDistance(a, b) {
     if (!a || !b) return 1.0;
@@ -879,9 +912,12 @@ function computeGeneSimilarityDistance(a, b) {
         const va = a[k];
         const vb = b[k];
         if (Array.isArray(va) && Array.isArray(vb)) {
-            const sa = va.slice().sort().join('|');
-            const sb = vb.slice().sort().join('|');
-            diffSum += sa === sb ? 0 : 1;
+            const setA = new Set(va);
+            const setB = new Set(vb);
+            let inter = 0;
+            setA.forEach(x => { if (setB.has(x)) inter++; });
+            const union = setA.size + setB.size - inter;
+            diffSum += union > 0 ? (1 - inter / union) : 0;
             comps += 1;
         } else if (typeof va === 'number' && typeof vb === 'number') {
             const span = Math.max(1, Math.abs(va), Math.abs(vb));
@@ -895,11 +931,30 @@ function computeGeneSimilarityDistance(a, b) {
     return comps > 0 ? (diffSum / comps) : 1.0;
 }
 
-function consolidateSinglePool(pool, maxCap, allowBottomCull = true) {
+function consolidateSinglePool(pool, maxCap, opts = true) {
     if (!Array.isArray(pool) || pool.length <= 2) return 0;
-    const beforeLen = pool.length;
+    const cfg = typeof opts === 'boolean'
+        ? { allowBottomCull: opts, cloneDist: 0.14, floorRatio: 0.68, trashFitnessCutoff: null, decayElites: false, strictRules: false }
+        : {
+            allowBottomCull: opts.allowBottomCull !== false,
+            cloneDist: opts.cloneDist ?? 0.14,
+            floorRatio: opts.floorRatio ?? 0.68,
+            trashFitnessCutoff: opts.trashFitnessCutoff ?? null,
+            decayElites: Boolean(opts.decayElites),
+            strictRules: Boolean(opts.strictRules)
+        };
 
+    const beforeLen = pool.length;
     pool.sort((a, b) => (b.fitness || 0) - (a.fitness || 0));
+
+    // Gentle elite decay prevents stale early-match elites from squatting forever after playstyle shifts
+    if (cfg.decayElites) {
+        for (let i = 0; i < Math.min(ELITE_COUNT, pool.length); i++) {
+            const cur = pool[i].fitness ?? 0.5;
+            pool[i].fitness = Number((0.50 + (cur - 0.50) * 0.94).toFixed(3));
+        }
+    }
+
     const elites = new Set(pool.slice(0, Math.min(ELITE_COUNT, pool.length)));
 
     const canRemoveItem = (idx) => {
@@ -916,13 +971,18 @@ function consolidateSinglePool(pool, maxCap, allowBottomCull = true) {
         return true;
     };
 
-    // Pass 1: Remove near-duplicate genomes (within 0.14 normalized distance of a higher-fitness entry)
+    // Pass 1: Remove near-duplicate genomes & redundant emergent rules
     for (let i = pool.length - 1; i >= 1; i--) {
         if (!canRemoveItem(i)) continue;
         let isClone = false;
         for (let j = 0; j < i; j++) {
             if (pool[j].buyTier && pool[i].buyTier && pool[j].buyTier !== pool[i].buyTier) continue;
-            if (computeGeneSimilarityDistance(pool[j], pool[i]) < 0.14) {
+            if (Array.isArray(pool[i].conditions) && Array.isArray(pool[j].conditions)) {
+                if (isRedundantEmergentRule(pool[i], pool[j], cfg.strictRules)) {
+                    isClone = true;
+                    break;
+                }
+            } else if (computeGeneSimilarityDistance(pool[j], pool[i]) < cfg.cloneDist) {
                 isClone = true;
                 break;
             }
@@ -930,9 +990,20 @@ function consolidateSinglePool(pool, maxCap, allowBottomCull = true) {
         if (isClone) pool.splice(i, 1);
     }
 
-    // Pass 2: Guaranteed bottom-tier cull down to ~68% capacity so every manual Evolve clean reopens meaningful slots
-    if (allowBottomCull) {
-        const targetFloor = Math.max(2, Math.floor(maxCap * 0.68));
+    // Pass 2A: Proven low-fitness trash purge (works both on the way to 132 and post-ascension)
+    if (Number.isFinite(cfg.trashFitnessCutoff)) {
+        for (let i = pool.length - 1; i >= 0; i--) {
+            if (!canRemoveItem(i)) continue;
+            const item = pool[i];
+            if ((item.trials || 0) >= PROBATION_TRIALS && (item.fitness ?? 0.5) < cfg.trashFitnessCutoff) {
+                pool.splice(i, 1);
+            }
+        }
+    }
+
+    // Pass 2B: Bottom-tier cull down to target ratio to open fresh evolution slots
+    if (cfg.allowBottomCull) {
+        const targetFloor = Math.max(2, Math.floor(maxCap * cfg.floorRatio));
         for (let i = pool.length - 1; i >= 0 && pool.length > targetFloor; i--) {
             if (canRemoveItem(i)) {
                 pool.splice(i, 1);
@@ -941,6 +1012,107 @@ function consolidateSinglePool(pool, maxCap, allowBottomCull = true) {
     }
 
     return Math.max(0, beforeLen - pool.length);
+}
+
+function consolidateSpatialSpots(b, minDist = 220, keepMax = 12) {
+    if (!Array.isArray(b.discoveredSpots) || b.discoveredSpots.length <= 2) return 0;
+    const before = b.discoveredSpots.length;
+    b.discoveredSpots.sort((a, bSpot) => (bSpot.fitness || 0) - (a.fitness || 0));
+
+    // Remove lower-fitness spots clustered within minDist of a stronger spot on the same side/phase
+    for (let i = b.discoveredSpots.length - 1; i >= 1; i--) {
+        const cur = b.discoveredSpots[i];
+        const tooClose = b.discoveredSpots.slice(0, i).some(best =>
+            best.side === cur.side &&
+            best.phase === cur.phase &&
+            Math.hypot(best.x - cur.x, best.y - cur.y) < minDist
+        );
+        if (tooClose) b.discoveredSpots.splice(i, 1);
+    }
+    if (b.discoveredSpots.length > keepMax) {
+        b.discoveredSpots.length = keepMax;
+    }
+    return Math.max(0, before - b.discoveredSpots.length);
+}
+
+function runRotatingGenreClean(b, isPostAscension = false) {
+    const batches = [
+        {
+            name: 'Macro & Attackers',
+            pools: [
+                [b.macro?.T, MACRO_CAP],
+                [b.macro?.CT, MACRO_CAP],
+                [b.roles?.ENTRY, ROLE_CAP],
+                [b.roles?.SUPPORT, ROLE_CAP]
+            ]
+        },
+        {
+            name: 'Defenders, Snipers & Spots',
+            pools: [
+                [b.roles?.ANCHOR, ROLE_CAP],
+                [b.roles?.AWPER, ROLE_CAP],
+                [b.prefireProbe, PREFIRE_PROBE_CAP]
+            ],
+            cleanSpots: true
+        },
+        {
+            name: 'Bomb & Objectives',
+            pools: [
+                [b.ctDefuse, CT_DEFUSE_CAP],
+                [b.tPlant, T_PLANT_CAP],
+                [b.tAntiDefuse, T_ANTIDEFUSE_CAP]
+            ]
+        },
+        {
+            name: 'Situational & Smoke',
+            pools: [
+                [b.situational?.POST_PLANT_T, SITUATIONAL_CAP],
+                [b.situational?.RETAKE_CT, SITUATIONAL_CAP],
+                [b.situational?.SMOKE_SURVIVAL, SITUATIONAL_CAP]
+            ]
+        },
+        {
+            name: 'Gunplay & Emergent Rules',
+            pools: [
+                [b.micro?.CLOSE, MICRO_CAP],
+                [b.micro?.MID, MICRO_CAP],
+                [b.micro?.LONG, MICRO_CAP],
+                [b.emergentRules, EMERGENT_RULE_CAP]
+            ]
+        }
+    ];
+
+    const opts = isPostAscension
+        ? { allowBottomCull: true, cloneDist: 0.20, floorRatio: 0.55, trashFitnessCutoff: 0.44, decayElites: true, strictRules: true }
+        : { allowBottomCull: false, cloneDist: 0.15, floorRatio: 0.80, trashFitnessCutoff: 0.36, decayElites: false, strictRules: false };
+
+    let totalRemoved = 0;
+    const maxBatches = isPostAscension ? 2 : 1;
+    let lastBatchName = '';
+
+    for (let step = 0; step < maxBatches; step++) {
+        const idx = (b.cleanBatchIndex || 0) % batches.length;
+        const batch = batches[idx];
+        b.cleanBatchIndex = (idx + 1) % batches.length;
+        lastBatchName = batch.name;
+
+        for (let i = 0; i < batch.pools.length; i++) {
+            const [pool, cap] = batch.pools[i];
+            totalRemoved += consolidateSinglePool(pool, cap, opts);
+        }
+        if (batch.cleanSpots) {
+            totalRemoved += consolidateSpatialSpots(b, isPostAscension ? 220 : 150, isPostAscension ? 12 : 15);
+        }
+        // After 3 Evolves, aim for 10-20 trash mutations cleared; only step to a 2nd batch if under 10 removed
+        if (!isPostAscension || totalRemoved >= 10) break;
+    }
+
+    if (totalRemoved > 0) {
+        b.lastAdaptationNote = isPostAscension
+            ? `APEX CLEAN (${lastBatchName}): Purged ${totalRemoved} weak/clone habits`
+            : `IN-PROGRESS CLEAN (${lastBatchName}): Cleared ${totalRemoved} trash habits`;
+    }
+    return totalRemoved;
 }
 
 function consolidateAllPools(b, allowBottomCull = true) {
@@ -962,9 +1134,8 @@ function consolidateAllPools(b, allowBottomCull = true) {
     removed += consolidateSinglePool(b.tAntiDefuse, T_ANTIDEFUSE_CAP, allowBottomCull);
     removed += consolidateSinglePool(b.prefireProbe, PREFIRE_PROBE_CAP, allowBottomCull);
 
-    if (allowBottomCull && Array.isArray(b.discoveredSpots) && b.discoveredSpots.length > 12) {
-        b.discoveredSpots.sort((a, bSpot) => (bSpot.fitness || 0) - (a.fitness || 0));
-        b.discoveredSpots.length = 12;
+    if (allowBottomCull) {
+        removed += consolidateSpatialSpots(b, 200, 12);
     }
     return removed;
 }
@@ -1805,7 +1976,8 @@ export function recordContactTimingObservation(observerTeam, enemy, x, y) {
 
     const isPlayer = enemy === world.player;
     const weight = isPlayer ? 1.0 : 0.35;
-    const existing = list.find(sp => Math.hypot(sp.x - x, sp.y - y) < 175);
+    const mergeRadius = (brain.evolutionCleans || 0) >= MAX_EVOLUTION_CLEANS ? 235 : 175;
+    const existing = list.find(sp => Math.hypot(sp.x - x, sp.y - y) < mergeRadius);
 
     if (existing) {
         const timeDelta = Math.abs(elapsed - existing.avgTime);
@@ -2286,7 +2458,8 @@ function recordDiscoveredSpot(x, y, angle, side, successBoost, isSniper = false,
     if (checkWallCollision(x, y, 22)) return;
     const phase = c4State.isPlanted ? 'POST_PLANT' : 'PRE_PLANT';
     const spots = brain.discoveredSpots;
-    const existing = spots.find(s => s.side === side && s.phase === phase && Math.hypot(s.x - x, s.y - y) < 110);
+    const minSpread = (brain.evolutionCleans || 0) >= MAX_EVOLUTION_CLEANS ? 220 : 155;
+    const existing = spots.find(s => s.side === side && s.phase === phase && Math.hypot(s.x - x, s.y - y) < minSpread);
     if (existing) {
         existing.trials = (existing.trials || 0) + 1;
         existing.fitness = clamp(existing.fitness * 0.78 + successBoost * 0.22, 0.1, 0.98);
@@ -2642,7 +2815,8 @@ function reflectOnBotDeath(bot, killer, weaponKey, duelWeight = 1.0) {
 
     if (isPlayerKill) {
         const hot = brain.playerTendencies.hotAngles;
-        const existing = hot.find(h => Math.hypot(h.x - killer.x, h.y - killer.y) < 120);
+        const hotSpread = (brain.evolutionCleans || 0) >= MAX_EVOLUTION_CLEANS ? 210 : 145;
+        const existing = hot.find(h => Math.hypot(h.x - killer.x, h.y - killer.y) < hotSpread);
         if (existing) {
             existing.x = Math.round(existing.x * 0.6 + killer.x * 0.4);
             existing.y = Math.round(existing.y * 0.6 + killer.y * 0.4);
@@ -2682,6 +2856,9 @@ function reflectOnBotDeath(bot, killer, weaponKey, duelWeight = 1.0) {
 function evolvePool(pool, maxCap, mutateFn, directedTags, probationLimit = PROBATION_TRIALS) {
     if (!pool || pool.length === 0) return null;
 
+    // Before 3 Evolves: once 132/132 is reached, stop all cleaning, expiry, and replacement until player presses EVOLVE
+    if (isPreAscensionCapLocked(brain)) return null;
+
     for (let i = pool.length - 1; i >= 0; i--) {
         const s = pool[i];
         if ((s.trials || 0) < probationLimit &&
@@ -2708,8 +2885,8 @@ function evolvePool(pool, maxCap, mutateFn, directedTags, probationLimit = PROBA
     const maxProbationAllowed = pool.length < maxCap ? 3 : 2;
     if (activeProbation >= maxProbationAllowed) return null;
 
+    let worstIdx = -1;
     if (pool.length >= maxCap) {
-        let worstIdx = -1;
         let worstFit = Infinity;
         for (let i = 0; i < pool.length; i++) {
             const s = pool[i];
@@ -2721,14 +2898,38 @@ function evolvePool(pool, maxCap, mutateFn, directedTags, probationLimit = PROBA
             }
         }
         if (worstIdx === -1) return null;
-        pool.splice(worstIdx, 1);
     }
 
+    // Pre-generation novelty check: retry up to 6 times so near-duplicate mutations never enter the pool
+    const isPostAscension = (brain.evolutionCleans || 0) >= MAX_EVOLUTION_CLEANS;
+    const minNoveltyDist = isPostAscension ? 0.22 : 0.14;
     const parentPool = pool.slice(0, Math.min(3, pool.length));
-    const parent = pick(parentPool);
     const isDirected = directedTags.length > 0 && rnd() < 0.70;
-    const child = mutateFn(parent, isDirected ? directedTags : [], ++brain.nextId);
+
+    let child = null;
+    for (let attempt = 0; attempt < 6; attempt++) {
+        const parent = pick(parentPool);
+        const candidate = mutateFn(parent, (attempt < 3 && isDirected) ? directedTags : [], brain.nextId + 1);
+        if (!candidate) continue;
+
+        const tooSimilar = pool.some((existing, idx) => {
+            if (idx === worstIdx) return false;
+            if (existing.buyTier && candidate.buyTier && existing.buyTier !== candidate.buyTier) return false;
+            if (Array.isArray(candidate.conditions) && Array.isArray(existing.conditions)) {
+                return isRedundantEmergentRule(candidate, existing, isPostAscension);
+            }
+            return computeGeneSimilarityDistance(existing, candidate) < minNoveltyDist;
+        });
+
+        if (!tooSimilar) {
+            brain.nextId++;
+            child = candidate;
+            break;
+        }
+    }
+
     if (child) {
+        if (worstIdx !== -1) pool.splice(worstIdx, 1);
         child.createdRound = brain.roundsProcessed;
         pool.push(child);
         brain.totalMutations++;
@@ -3147,6 +3348,7 @@ function promoteReflectedRule(ruleSpec) {
         existing.fitness = clamp((existing.fitness || 0.5) + 0.10, 0.1, 0.98);
         return;
     }
+    if (isPreAscensionCapLocked(brain)) return;
     if (pool.length >= EMERGENT_RULE_CAP) {
         pool.sort((a, b) => (b.fitness || 0) - (a.fitness || 0));
         pool.pop();
@@ -3259,9 +3461,19 @@ function finalizeRoundReflection() {
     brain.roundsProcessed++;
     brain.generation++;
 
-    // Post-Ascension hands-free clone cleanup every 15 rounds (Pass 1 near-duplicates only)
-    if ((brain.evolutionCleans || 0) >= MAX_EVOLUTION_CLEANS && brain.roundsProcessed % 15 === 0) {
-        consolidateAllPools(brain, false);
+    const isPostAscension = (brain.evolutionCleans || 0) >= MAX_EVOLUTION_CLEANS;
+    const capLocked = isPreAscensionCapLocked(brain);
+
+    if (isPostAscension) {
+        // After 3 Evolves: deep-clean a rotating 3-4 pool genre batch every 8 rounds (clears ~10-20 weak/clone habits)
+        if (brain.roundsProcessed % 8 === 0) {
+            runRotatingGenreClean(brain, true);
+        }
+    } else if (!capLocked) {
+        // Before 3 Evolves: light trash/clone clean on the way up every 10 rounds; stops completely once 132/132 is hit
+        if (brain.roundsProcessed % 10 === 0) {
+            runRotatingGenreClean(brain, false);
+        }
     }
 
     // Decay untouched enemy contact-timing spots every 3 rounds so abandoned rush lanes reset cleanly
