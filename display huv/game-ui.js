@@ -1192,11 +1192,17 @@ export function initHUDListeners() {
     ].filter(Boolean);
 
     const syncDoomStartNotice = () => {
-        const notice = document.getElementById("doom-evolution-notice");
-        if (!notice) return;
-        const isDoom = world.difficulty === "DOOM";
-        notice.classList.toggle("hidden", !isDoom);
-        if (isDoom) renderDoomEvolutionStatsUI();
+        const diff = world.difficulty || "EXPERT";
+        document.getElementById("easy-mode-notice")?.classList.toggle("hidden", diff !== "EASY");
+        document.getElementById("hard-mode-notice")?.classList.toggle("hidden", diff !== "HARD");
+        document.getElementById("expert-mode-notice")?.classList.toggle("hidden", diff !== "EXPERT");
+
+        const doomNotice = document.getElementById("doom-evolution-notice");
+        if (doomNotice) {
+            const isDoom = diff === "DOOM";
+            doomNotice.classList.toggle("hidden", !isDoom);
+            if (isDoom) renderDoomEvolutionStatsUI();
+        }
     };
 
     const syncDifficultyButtons = () => {
