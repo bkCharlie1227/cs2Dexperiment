@@ -46,7 +46,7 @@ import {
     assignSquadTacticalOrders,
     updateCTRetakeMacro
 } from './bot/bot-tactics.js';
-import { renderGame } from './display huv/game-render.js';
+import { renderGame, renderLobbyBackdrop } from './display huv/game-render.js';
 import {
     updateHUD,
     initHUDListeners,
@@ -913,6 +913,10 @@ function gameLoop(currentTime) {
         try {
             renderGame(ctx, radarCtx, screenWidth, screenHeight);
         } catch (renderErr) {}
+    } else if (world.gameState === "START") {
+        try {
+            renderLobbyBackdrop(ctx, screenWidth, screenHeight, currentTime);
+        } catch (renderErr) {}
     }
 
     requestAnimationFrame(gameLoop);
@@ -938,27 +942,109 @@ function initGame() {
     const btnPresetEco = document.getElementById('btn-preset-eco');
     const btnCloseBuy = document.getElementById('btn-close-buy');
 
+    let selectedLobbyTeam = "CT";
+    let selectedLobbyMode = "MATCH"; // "MATCH" | "PRACTICE"
+
+    const btnModeMatch = document.getElementById('btn-mode-match');
+    const btnModePractice = document.getElementById('btn-mode-practice');
+    const btnStartMatch = document.getElementById('btn-start-match');
+    const lobbyTeamLabel = document.getElementById('lobby-selected-team-label');
+    const lobbyStageTeamBadge = document.getElementById('lobby-stage-team-badge');
+    const lobbyModeSummary = document.getElementById('lobby-mode-summary');
+    const lobbyStageSubtitle = document.getElementById('lobby-stage-subtitle');
+
+    const syncLobbySelectionUI = () => {
+        const isCT = selectedLobbyTeam === "CT";
+        const isPractice = selectedLobbyMode === "PRACTICE";
+
+        if (btnCT) {
+            btnCT.className = isCT
+                ? "p-3 rounded-xl border-2 border-blue-400 bg-blue-600/40 text-white text-left shadow-[0_0_16px_rgba(59,130,246,0.5)] transition-all cursor-pointer"
+                : "p-3 rounded-xl border border-blue-500/25 bg-black/55 hover:border-blue-400/70 text-gray-400 hover:text-blue-200 text-left transition-all cursor-pointer";
+        }
+        if (btnT) {
+            btnT.className = !isCT
+                ? "p-3 rounded-xl border-2 border-red-400 bg-red-600/40 text-white text-left shadow-[0_0_16px_rgba(239,68,68,0.5)] transition-all cursor-pointer"
+                : "p-3 rounded-xl border border-red-500/25 bg-black/55 hover:border-red-400/70 text-gray-400 hover:text-red-200 text-left transition-all cursor-pointer";
+        }
+        if (lobbyTeamLabel) {
+            lobbyTeamLabel.textContent = isCT ? "CT SELECTED" : "T SELECTED";
+            lobbyTeamLabel.className = isCT
+                ? "text-[10px] font-mono font-black text-blue-300"
+                : "text-[10px] font-mono font-black text-red-300";
+        }
+        if (lobbyStageTeamBadge) {
+            lobbyStageTeamBadge.textContent = isCT ? "SIDE: COUNTER-TERRORIST" : "SIDE: TERRORIST";
+            lobbyStageTeamBadge.className = isCT
+                ? "absolute top-3 right-3 px-2.5 py-1 rounded bg-blue-950/75 border border-blue-400/60 text-[10px] font-mono font-bold text-blue-200"
+                : "absolute top-3 right-3 px-2.5 py-1 rounded bg-red-950/75 border border-red-400/60 text-[10px] font-mono font-bold text-red-200";
+        }
+
+        if (btnModeMatch) {
+            btnModeMatch.className = !isPractice
+                ? "py-2 px-3 rounded-lg border-2 border-amber-400 bg-amber-500/20 text-amber-200 text-left transition-all cursor-pointer shadow"
+                : "py-2 px-3 rounded-lg border border-amber-500/30 bg-black/60 hover:border-amber-400 text-gray-300 text-left transition-all cursor-pointer";
+        }
+        if (btnModePractice) {
+            btnModePractice.className = isPractice
+                ? "py-2 px-3 rounded-lg border-2 border-emerald-400 bg-emerald-500/20 text-emerald-200 text-left transition-all cursor-pointer shadow"
+                : "py-2 px-3 rounded-lg border border-emerald-500/35 bg-black/60 hover:border-emerald-400 text-gray-300 text-left transition-all cursor-pointer";
+        }
+        if (lobbyModeSummary) {
+            lobbyModeSummary.textContent = isPractice
+                ? "PRACTICE TDM • 30:00 • INFINITE MONEY"
+                : "5v5 BOMB DEFUSAL • FIRST TO 16";
+        }
+        if (lobbyStageSubtitle) {
+            lobbyStageSubtitle.textContent = isPractice
+                ? "SANDBOX PRACTICE TDM • LIVE BOT CONTROLS"
+                : "TACTICAL BOMB DEFUSAL • 5v5";
+        }
+
+        if (btnStartMatch) {
+            btnStartMatch.textContent = isPractice
+                ? `▶ START PRACTICE (${selectedLobbyTeam})`
+                : `▶ START MATCH (${selectedLobbyTeam})`;
+            btnStartMatch.className = isPractice
+                ? "w-full py-3.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black font-black text-sm tracking-[0.18em] uppercase shadow-lg transition-all transform hover:scale-[1.02] cursor-pointer"
+                : (isCT
+                    ? "w-full py-3.5 rounded-xl bg-blue-500 hover:bg-blue-400 text-white font-black text-sm tracking-[0.18em] uppercase shadow-lg transition-all transform hover:scale-[1.02] cursor-pointer"
+                    : "w-full py-3.5 rounded-xl bg-red-500 hover:bg-red-400 text-white font-black text-sm tracking-[0.18em] uppercase shadow-lg transition-all transform hover:scale-[1.02] cursor-pointer");
+        }
+    };
+
     if (btnCT) {
         btnCT.addEventListener('click', () => {
-            try { audio.init(); } catch (e) { console.warn(e); }
-            startNewMatch("CT");
+            selectedLobbyTeam = "CT";
+            syncLobbySelectionUI();
         });
     }
-
     if (btnT) {
         btnT.addEventListener('click', () => {
-            try { audio.init(); } catch (e) { console.warn(e); }
-            startNewMatch("T");
+            selectedLobbyTeam = "T";
+            syncLobbySelectionUI();
         });
     }
-
-    const btnStartPractice = document.getElementById('btn-start-practice');
-    if (btnStartPractice) {
-        btnStartPractice.addEventListener('click', () => {
-            try { audio.init(); } catch (e) { console.warn(e); }
-            startPracticeMatch("CT");
+    if (btnModeMatch) {
+        btnModeMatch.addEventListener('click', () => {
+            selectedLobbyMode = "MATCH";
+            syncLobbySelectionUI();
         });
     }
+    if (btnModePractice) {
+        btnModePractice.addEventListener('click', () => {
+            selectedLobbyMode = "PRACTICE";
+            syncLobbySelectionUI();
+        });
+    }
+    if (btnStartMatch) {
+        btnStartMatch.addEventListener('click', () => {
+            try { audio.init(); } catch (e) { console.warn(e); }
+            if (selectedLobbyMode === "PRACTICE") startPracticeMatch(selectedLobbyTeam);
+            else startNewMatch(selectedLobbyTeam);
+        });
+    }
+    syncLobbySelectionUI();
 
     const bindPracticeToggle = (id, handler) => {
         const el = document.getElementById(id);
