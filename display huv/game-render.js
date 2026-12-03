@@ -774,7 +774,7 @@ function renderAWPScopeOverlay(ctx, screenWidth, screenHeight, scopeLevel = 1) {
     return ax < bx + bw && ax + aw > bx && ay < by + bh && ay + ah > by;
 }
 
-function renderMapLayer(ctx, view) {
+function renderMapLayer(ctx, view, isLobby = false) {
     const vx = view ? view.x : 0;
     const vy = view ? view.y : 0;
     const vw = view ? view.w : MAP.width;
@@ -865,25 +865,27 @@ function renderMapLayer(ctx, view) {
         }
     }
 
-    for (let i = 0; i < world.decals.length; i++) {
-        const d = world.decals[i];
-        ctx.fillStyle = `rgba(139, 0, 0, ${d.alpha})`;
-        ctx.beginPath();
-        ctx.arc(d.x, d.y, d.size, 0, Math.PI * 2);
-        ctx.fill();
-    }
+    if (!isLobby) {
+        for (let i = 0; i < world.decals.length; i++) {
+            const d = world.decals[i];
+            ctx.fillStyle = `rgba(139, 0, 0, ${d.alpha})`;
+            ctx.beginPath();
+            ctx.arc(d.x, d.y, d.size, 0, Math.PI * 2);
+            ctx.fill();
+        }
 
-    if (matchState.roundPhase === "BUY_TIME") {
-        ctx.strokeStyle = "rgba(239, 68, 68, 0.6)";
-        ctx.lineWidth = 4;
-        ctx.setLineDash([8, 8]);
+        if (matchState.roundPhase === "BUY_TIME") {
+            ctx.strokeStyle = "rgba(239, 68, 68, 0.6)";
+            ctx.lineWidth = 4;
+            ctx.setLineDash([8, 8]);
 
-        const ctB = MAP.spawnBoundsCT;
-        ctx.strokeRect(ctB.x1, ctB.y1, ctB.x2 - ctB.x1, ctB.y2 - ctB.y1);
+            const ctB = MAP.spawnBoundsCT;
+            ctx.strokeRect(ctB.x1, ctB.y1, ctB.x2 - ctB.x1, ctB.y2 - ctB.y1);
 
-        const tB = MAP.spawnBoundsT;
-        ctx.strokeRect(tB.x1, tB.y1, tB.x2 - tB.x1, tB.y2 - tB.y1);
-        ctx.setLineDash([]);
+            const tB = MAP.spawnBoundsT;
+            ctx.strokeRect(tB.x1, tB.y1, tB.x2 - tB.x1, tB.y2 - tB.y1);
+            ctx.setLineDash([]);
+        }
     }
 }
 
@@ -1901,6 +1903,70 @@ function syncGameplayCursor(canvas, player) {
     if (document.body && document.body.style.cursor !== bodyCursor) {
         document.body.style.cursor = bodyCursor;
     }
+}
+
+/* ==========================================================================
+   LOBBY LIVE MAP BACKDROP (SLOW CINEMATIC PAN OVER DE_DUST2)
+   ========================================================================== */
+export function renderLobbyBackdrop(ctx, screenWidth, screenHeight, nowMs = performance.now()) {
+    if (!ctx || (typeof ctx.isContextLost === "function" && ctx.isContextLost())) return;
+    syncGameplayCursor(ctx?.canvas, null);
+
+    const t = nowMs * 0.00016;
+    const zoom = Math.max(0.68, Math.min(0.95, Math.min(screenWidth / 1650, screenHeight / 1000)));
+    const halfW = (screenWidth / 2) / zoom;
+    const halfH = (screenHeight / 2) / zoom;
+
+    // Gentle figure-8 drift biased across Mid, Bombsite A, and Bombsite B
+    const anchorX = MAP.width * 0.56;
+    const anchorY = MAP.height * 0.50;
+    const panAmpX = Math.max(0, Math.min(460, MAP.width * 0.5 - halfW - 60));
+    const panAmpY = Math.max(0, Math.min(380, MAP.height * 0.5 - halfH - 60));
+
+    const minFocusX = Math.min(MAP.width * 0.5, halfW);
+    const maxFocusX = Math.max(MAP.width * 0.5, MAP.width - halfW);
+    const minFocusY = Math.min(MAP.height * 0.5, halfH);
+    const maxFocusY = Math.max(MAP.height * 0.5, MAP.height - halfH);
+
+    const focusX = Math.max(minFocusX, Math.min(maxFocusX, anchorX + Math.sin(t) * panAmpX));
+    const focusY = Math.max(minFocusY, Math.min(maxFocusY, anchorY + Math.sin(t * 1.45) * panAmpY));
+    const camX = focusX - screenWidth / 2;
+    const camY = focusY - screenHeight / 2;
+
+    const pad = 64;
+    const viewBounds = {
+        x: focusX - halfW - pad,
+        y: focusY - halfH - pad,
+        w: halfW * 2 + pad * 2,
+        h: halfH * 2 + pad * 2
+    };
+
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalAlpha = 1.0;
+    ctx.fillStyle = "#09090b";
+    ctx.fillRect(0, 0, screenWidth, screenHeight);
+
+    ctx.save();
+    try {
+        ctx.translate(screenWidth / 2, screenHeight / 2);
+        ctx.scale(zoom, zoom);
+        ctx.translate(-screenWidth / 2, -screenHeight / 2);
+        ctx.translate(-camX, -camY);
+
+        renderMapLayer(ctx, viewBounds, true);
+    } finally {
+        ctx.restore();
+    }
+
+    // Subtle edge vignette so the translucent lobby rails read crisply
+    const vig = ctx.createRadialGradient(
+        screenWidth * 0.5, screenHeight * 0.5, Math.min(screenWidth, screenHeight) * 0.22,
+        screenWidth * 0.5, screenHeight * 0.5, Math.max(screenWidth, screenHeight) * 0.72
+    );
+    vig.addColorStop(0.0, "rgba(2, 6, 23, 0.05)");
+    vig.addColorStop(1.0, "rgba(2, 6, 23, 0.62)");
+    ctx.fillStyle = vig;
+    ctx.fillRect(0, 0, screenWidth, screenHeight);
 }
 
 /* ==========================================================================
