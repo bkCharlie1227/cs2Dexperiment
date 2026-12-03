@@ -1,0 +1,2675 @@
+/* ==========================================================================
+   DOOM-ONLY CROSS-GAME EVOLUTIONARY BOT BRAIN (SYSTEM 1)
+   3-Layer Symmetric Architecture (Supplements Base Third-System AI):
+   1. Team Calling (Macro): T Execute Calls + CT Defensive Calls + Enemy Counter-Learning
+   2. Specialists & Situations: 4 Shared Role Pools (Both Sides, Side-Aware Fitness)
+      + CT Defuse Category + T Plant Timing/Fake + T Anti-Defuse/Smoke-Sweep
+      + Post-Plant / Retake / Smoke Survival
+   3. Individual Play: Range Micro + Emergent Rules + Reload Timing + Spatial Spots
+   Paired with Silent Self-Reflection (System 2)
+   ========================================================================== */
+import { world, matchState, c4State, getDifficultyConfig, rnd } from '../state.js';
+import { T_STRATEGIES, CT_STRATEGIES } from '../js-map-physics/dedust2map.js';
+import { checkWallCollision, getMapLineOfSight, isInsideSmoke } from '../js-map-physics/map-physics.js';
+import { WEAPONS } from '../combat-match/weapon-behavior.js';
+import {
+    getReflectionCount,
+    onReflectionNewRound,
+    recordReflectionDeath,
+    runRoundSelfReflection,
+    getReflectionDirectives
+} from './bot-reflection.js';
+
+const STORAGE_KEY = 'cs2d_doom_evolution_v2';
+const MACRO_CAP = 10;         // 10 T + 10 CT = 20 total (12 evolved + 8 seeds)
+const SITUATIONAL_CAP = 12;   // 12 per situational phase = 36 total (30 evolved + 6 seeds)
+const MICRO_CAP = 12;         // 12 per engagement range = 36 total (30 evolved + 6 seeds)
+const EMERGENT_RULE_CAP = 19; // 19 total (16 evolved + 3 seeds)
+const CT_DEFUSE_CAP = 12;     // 12 CT-only defuse genomes (10 evolved + 2 seeds)
+const T_PLANT_CAP = 8;        // 8 T-only plant timing & fake-plant genomes (6 evolved + 2 seeds)
+const T_ANTIDEFUSE_CAP = 8;   // 8 T-only anti-defuse & smoke-spray genomes (6 evolved + 2 seeds)
+const PREFIRE_PROBE_CAP = 8;  // 8 suspicion pre-fire & hot-angle probe genomes (6 evolved + 2 seeds)
+const ROLE_CAP = 6;           // 6 per role (ENTRY, SUPPORT, ANCHOR, AWPER) = 24 total (16 evolved + 8 seeds)
+const SEED_BASELINE = 39;
+const MAX_ACTIVE_MUTATIONS = (
+    (MACRO_CAP * 2) +
+    (SITUATIONAL_CAP * 3) +
+    (MICRO_CAP * 3) +
+    EMERGENT_RULE_CAP +
+    CT_DEFUSE_CAP +
+    T_PLANT_CAP +
+    T_ANTIDEFUSE_CAP +
+    PREFIRE_PROBE_CAP +
+    (ROLE_CAP * 4)
+) - SEED_BASELINE; // 132
+const SPATIAL_SPOT_CAP = 18;
+const PROBATION_TRIALS = 2;
+const MICRO_PROBATION_TRIALS = 4;
+const ELITE_COUNT = 2;
+
+const clamp = (v, min, max) => Math.max(min, Math.min(max, v));
+const pick = (arr) => arr[Math.floor(rnd() * arr.length)];
+
+const VALID_T_STRATS = () => Object.keys(T_STRATEGIES || {});
+const VALID_CT_STRATS = () => Object.keys(CT_STRATEGIES || {});
+const PEEK_STYLES = ['JIGGLE_INFO', 'SHOULDER_BAIT', 'SLICE_BURST', 'WIDE_SWING'];
+const SMOKE_BAIT_MODES = ['HIDE_IN_SMOKE', 'DECOY_OUTSIDE', 'EVAC_ON_ALLY_DEATH'];
+
+const T_CALL_STYLES = ['FLASH_FLOOD', 'SYNC_PINCER', 'FAKE_AND_HIT', 'LURK_SPLIT'];
+const CT_FORMATIONS = ['BALANCED', 'STACK_A', 'STACK_B', 'MID_CRUNCH'];
+const CT_ROTATE_MODES = ['FAST_ROTATE', 'STANDARD', 'ANCHOR_LOCK'];
+const CT_POSTURES = ['PASSIVE_HOLD', 'EARLY_UTILITY', 'INFO_PUSH'];
+const CT_RETAKE_TEMPOS = ['FAST_FLOOD', 'SYNC_PINCER'];
+const ROLE_KEYS = ['ENTRY', 'SUPPORT', 'ANCHOR', 'AWPER'];
+
+const CONDITION_VOCAB = [
+    'LOW_HP', 'HIGH_HP', 'CLOSE_RANGE', 'MID_RANGE', 'LONG_RANGE',
+    'SMG', 'RIFLE', 'PISTOL', 'LOW_AMMO', 'BOMB_PLANTED',
+    'IN_SMOKE', 'NEAR_SMOKE', 'ALLY_DIED_RECENTLY', 'OUTNUMBERED',
+    'MAN_ADVANTAGE', 'LATE_CLOCK', 'EARLY_CLOCK', 'BLIND_TAGGED', 'HEARD_CLOSE_SOUND'
+];
+
+const ACTION_VOCAB = [
+    'WIDE_SWING', 'JIGGLE_BAIT', 'SILENT_HOLD', 'PUSH_SMOKE',
+    'KITE_COVER', 'CROUCH_SPRAY', 'SHORT_BURST', 'FAST_PIVOT',
+    'PREFIRE_PROBE'
+];
+
+// Mutually exclusive groups prevent impossible emergent rules like LOW_HP + HIGH_HP
+const CONDITION_GROUP = {
+    LOW_HP: 'HP', HIGH_HP: 'HP',
+    CLOSE_RANGE: 'RANGE', MID_RANGE: 'RANGE', LONG_RANGE: 'RANGE',
+    SMG: 'WEP', RIFLE: 'WEP', PISTOL: 'WEP',
+    IN_SMOKE: 'SMOKE', NEAR_SMOKE: 'SMOKE',
+    OUTNUMBERED: 'NUM', MAN_ADVANTAGE: 'NUM',
+    EARLY_CLOCK: 'CLK', LATE_CLOCK: 'CLK'
+};
+
+export function isEvolutionActive() {
+    return world.gameMode !== 'PRACTICE' && Boolean(getDifficultyConfig().allowEvolution);
+}
+
+export { getReflectionDirectives };
+
+/* ==========================================================================
+   LIVE DNA HEAD POP-UP VFX (FOLLOWS BOT CHARACTER; VISIBILITY-GATED BY RENDERER)
+   ========================================================================== */
+const MUTATION_POPUP_DURATION = 2.35;
+const MUTATION_POPUP_COOLDOWN = 2.60;
+
+function isEvolvedMutation(gene) {
+    return Boolean(gene && (gene.parentId || gene.createdRound !== undefined));
+}
+
+function getNowSec() {
+    return (typeof performance !== 'undefined' && performance.now)
+        ? performance.now() / 1000
+        : (world.gameTime || 0);
+}
+
+export function triggerBotMutationPopup(bot, accent = 'GEN', kind = 'ACTIVATED', dedupeKey = null) {
+    if (!isEvolutionActive() || !bot || !bot.isBot || bot.isDead) return;
+    const nowSec = getNowSec();
+    const curRound = matchState.roundNumber || 1;
+
+    if (!bot._evoPopupSeen || bot._evoPopupSeenRound !== curRound) {
+        bot._evoPopupSeen = new Set();
+        bot._evoPopupSeenRound = curRound;
+    }
+
+    if (dedupeKey) {
+        if (bot._evoPopupSeen.has(dedupeKey)) return;
+        bot._evoPopupSeen.add(dedupeKey);
+    }
+
+    // Throttle per bot so overlapping activations don't spam; fresh GENERATED mutations can preempt
+    const lastPop = bot._evoLastPopupAt || -99;
+    if (kind !== 'GENERATED' && (nowSec - lastPop) < MUTATION_POPUP_COOLDOWN) return;
+
+    bot._evoLastPopupAt = nowSec;
+    bot._mutationPopup = {
+        startTime: nowSec,
+        duration: MUTATION_POPUP_DURATION,
+        accent, // 'T' | 'CT' | 'GEN'
+        kind    // 'GENERATED' | 'ACTIVATED'
+    };
+}
+
+function triggerTeamMutationPopup(team, accent = null, kind = 'GENERATED', dedupeKey = null) {
+    if (!isEvolutionActive()) return;
+    const list = team === 'CT'
+        ? (world.livingCT || [])
+        : (team === 'T' ? (world.livingT || []) : [...(world.livingT || []), ...(world.livingCT || [])]);
+    const resolvedAccent = accent || (team === 'T' ? 'T' : (team === 'CT' ? 'CT' : 'GEN'));
+    for (let i = 0; i < list.length; i++) {
+        const b = list[i];
+        if (b && b.isBot && !b.isDead) {
+            triggerBotMutationPopup(b, resolvedAccent, kind, dedupeKey);
+        }
+    }
+}
+
+function triggerRoleMutationPopup(roleKey, kind = 'GENERATED', dedupeKey = null) {
+    if (!isEvolutionActive()) return;
+    const all = [...(world.livingT || []), ...(world.livingCT || [])];
+    for (let i = 0; i < all.length; i++) {
+        const b = all[i];
+        if (b && b.isBot && !b.isDead && b.archetype === roleKey) {
+            triggerBotMutationPopup(b, 'GEN', kind, dedupeKey);
+        }
+    }
+}
+
+export function renderBotMutationPopup(ctx, char) {
+    if (!ctx || !char || char.isDead || !char._mutationPopup) return;
+    const pop = char._mutationPopup;
+    const nowSec = getNowSec();
+    const el = nowSec - pop.startTime;
+    const dur = pop.duration || MUTATION_POPUP_DURATION;
+
+    if (el < 0 || el >= dur) {
+        if (el >= dur) char._mutationPopup = null;
+        return;
+    }
+
+    const clamp01 = (v) => (v < 0 ? 0 : (v > 1 ? 1 : v));
+    const easeOutCubic = (t) => 1 - Math.pow(1 - t, 3);
+    const easeInCubic = (t) => t * t * t;
+    const easeOutBackSoft = (t) => {
+        const c1 = 1.45;
+        const c3 = c1 + 1;
+        return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2);
+    };
+
+    const enterT = clamp01(el / 0.28);
+    const holdEnd = dur - 0.38;
+    const exitT = el > holdEnd ? easeInCubic(clamp01((el - holdEnd) / 0.38)) : 0;
+    const alpha = clamp01(el / 0.12) * (1 - exitT);
+    if (alpha <= 0.01) return;
+
+    const scale = el < 0.28
+        ? (0.45 + 0.55 * easeOutBackSoft(enterT))
+        : (1.0 - 0.08 * exitT);
+    const lift = easeOutCubic(enterT) * 18;
+    const hover = el >= 0.28 ? Math.sin((el - 0.28) * 4.2) * 1.6 : 0;
+    const cx = char.x;
+    const cy = char.y - (42 + lift) + hover - exitT * 8;
+
+    // Color palette matched to DOOM fuchsia + T/CT side accent
+    const isT = pop.accent === 'T';
+    const isCT = pop.accent === 'CT';
+    const borderCol = isT
+        ? 'rgba(251, 113, 133, 0.92)'
+        : (isCT ? 'rgba(56, 189, 248, 0.92)' : 'rgba(232, 121, 249, 0.94)');
+    const glowInner = isT
+        ? 'rgba(244, 63, 94, 0.36)'
+        : (isCT ? 'rgba(56, 189, 248, 0.36)' : 'rgba(217, 70, 239, 0.40)');
+    const barEndCol = isT ? '#fbbf24' : (isCT ? '#38bdf8' : '#f0abfc');
+
+    ctx.save();
+    ctx.globalAlpha = (ctx.globalAlpha ?? 1) * alpha;
+
+    // 1. Expanding arrival ring pulse (0.00s -> 0.45s, banner-style pop cue)
+    if (el < 0.45) {
+        const rt = el / 0.45;
+        const ringR = 10 + easeOutCubic(rt) * 18;
+        ctx.strokeStyle = isT
+            ? `rgba(251, 113, 133, ${((1 - rt) * 0.78).toFixed(3)})`
+            : (isCT
+                ? `rgba(56, 189, 248, ${((1 - rt) * 0.78).toFixed(3)})`
+                : `rgba(232, 121, 249, ${((1 - rt) * 0.82).toFixed(3)})`);
+        ctx.lineWidth = 1.8 * (1 - rt * 0.5);
+        ctx.beginPath();
+        ctx.arc(cx, cy, ringR, 0, Math.PI * 2);
+        ctx.stroke();
+    }
+
+    // 2. Soft radial backlight behind emblem (zero shadowBlur for high FPS)
+    const auraR = 20 * scale;
+    const auraGrad = ctx.createRadialGradient(cx, cy, 2, cx, cy, auraR);
+    auraGrad.addColorStop(0.0, glowInner);
+    auraGrad.addColorStop(0.65, 'rgba(192, 38, 211, 0.16)');
+    auraGrad.addColorStop(1.0, 'rgba(192, 38, 211, 0)');
+    ctx.fillStyle = auraGrad;
+    ctx.beginPath();
+    ctx.arc(cx, cy, auraR, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 3. Compact Banner-Style Floating DNA Card
+    ctx.translate(cx, cy);
+    ctx.scale(scale, scale);
+
+    const W = 28;
+    const H = 26;
+    const x0 = -W * 0.5;
+    const y0 = -H * 0.5;
+
+    const bgGrad = ctx.createLinearGradient(x0, y0, x0 + W, y0 + H);
+    bgGrad.addColorStop(0.0, 'rgba(30, 8, 46, 0.92)');
+    bgGrad.addColorStop(1.0, 'rgba(12, 10, 24, 0.94)');
+    ctx.fillStyle = bgGrad;
+    ctx.strokeStyle = borderCol;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(x0, y0, W, H, 6);
+    else ctx.rect(x0, y0, W, H);
+    ctx.fill();
+    ctx.stroke();
+
+    // Lobby DNA Logo centered cleanly
+    ctx.font = "15px 'Apple Color Emoji', 'Segoe UI Emoji', 'Noto Color Emoji', sans-serif";
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText('🧬', 0, -0.5);
+
+    // Animated bottom accent bar (shrinks smoothly across hold window like kill banners)
+    const barFrac = clamp01(1 - el / holdEnd);
+    if (barFrac > 0.02) {
+        const barW = Math.round((W - 6) * barFrac);
+        const barGrad = ctx.createLinearGradient(x0 + 3, 0, x0 + 3 + (W - 6), 0);
+        barGrad.addColorStop(0.0, '#d946ef');
+        barGrad.addColorStop(1.0, barEndCol);
+        ctx.fillStyle = barGrad;
+        ctx.fillRect(x0 + 3, y0 + H - 3, barW, 2);
+    }
+
+    ctx.restore();
+}
+
+
+function getRangeBucket(dist) {
+    if (dist < 200) return 'CLOSE';
+    if (dist <= 450) return 'MID';
+    return 'LONG';
+}
+
+function getBuyTier(team) {
+    const squad = (team === 'CT' ? world.livingCT : world.livingT) || [];
+    if (squad.length === 0) return 'FULL';
+    let totalCost = 0;
+    for (let i = 0; i < squad.length; i++) {
+        const b = squad[i];
+        const pWep = b.primaryKey ? WEAPONS[b.primaryKey] : null;
+        totalCost += (pWep?.price || 0) + (b.armor > 0 ? 650 : 0);
+    }
+    const avg = totalCost / squad.length;
+    if (avg < 1500) return 'ECO';
+    if (avg < 2900) return 'FORCE';
+    return 'FULL';
+}
+
+function makeDefaultRoles() {
+    return {
+        ENTRY: [
+            { id: 'R_ENT_1', role: 'ENTRY', commitBias: 0.78, swingBonus: 10, burstDelta: 1, smokePushBias: 0.72, utilLeadBias: 0.35, trials: 0, fitness: 0.52, lastUsedRound: -99, note: 'Seed: Space-Maker Entry' },
+            { id: 'R_ENT_2', role: 'ENTRY', commitBias: 0.55, swingBonus: 4, burstDelta: 0, smokePushBias: 0.48, utilLeadBias: 0.55, trials: 0, fitness: 0.50, lastUsedRound: -99, note: 'Seed: Measured Trade Entry' }
+        ],
+        SUPPORT: [
+            { id: 'R_SUP_1', role: 'SUPPORT', commitBias: 0.45, utilTimingShift: -0.9, utilLeadBias: 0.85, tradeDiscipline: 0.82, lurkBias: 0.25, trials: 0, fitness: 0.52, lastUsedRound: -99, note: 'Seed: Flash & Refrag Support' },
+            { id: 'R_SUP_2', role: 'SUPPORT', commitBias: 0.38, utilTimingShift: 0.4, utilLeadBias: 0.72, tradeDiscipline: 0.70, lurkBias: 0.55, trials: 0, fitness: 0.50, lastUsedRound: -99, note: 'Seed: Late-Utility Lurk Support' }
+        ],
+        ANCHOR: [
+            { id: 'R_ANC_1', role: 'ANCHOR', commitBias: 0.30, stallBias: 0.80, repositionDelta: 1.5, suppressVsKite: 0.45, lurkBias: 0.40, trials: 0, fitness: 0.52, lastUsedRound: -99, note: 'Seed: Patient Stall Anchor' },
+            { id: 'R_ANC_2', role: 'ANCHOR', commitBias: 0.42, stallBias: 0.60, repositionDelta: -1.2, suppressVsKite: 0.72, lurkBias: 0.25, trials: 0, fitness: 0.50, lastUsedRound: -99, note: 'Seed: Active Crossfire Anchor' }
+        ],
+        AWPER: [
+            {
+                id: 'R_AWP_1', role: 'AWPER',
+                holdPatience: 0.78, postKillShiftBias: 0.75, standoffAggro: 0.45, commitBias: 0.30,
+                unscopeCloseDist: 245, pistolSwitchDist: 145, preScopeRange: 145, scopeZoomPref: 1, cornerHoldSec: 1.25,
+                trials: 0, fitness: 0.52, lastUsedRound: -99, note: 'Seed: Pick & Reposition AWP'
+            },
+            {
+                id: 'R_AWP_2', role: 'AWPER',
+                holdPatience: 0.55, postKillShiftBias: 0.45, standoffAggro: 0.72, commitBias: 0.48,
+                unscopeCloseDist: 215, pistolSwitchDist: 0, preScopeRange: 130, scopeZoomPref: 2, cornerHoldSec: 0.85,
+                trials: 0, fitness: 0.50, lastUsedRound: -99, note: 'Seed: Aggressive Mid-Angle AWP'
+            }
+        ]
+    };
+}
+
+function makeDefaultEnemyMacroProfile() {
+    return {
+        T: { siteABias: 0.50, siteBBias: 0.50, rushRate: 0.35, splitRate: 0.35, fakeRate: 0.15, samples: 0 },
+        CT: { siteABias: 0.50, siteBBias: 0.50, stackRate: 0.25, fastRotateRate: 0.40, infoPushRate: 0.25, samples: 0 }
+    };
+}
+
+function makeDefaultCTDefuse() {
+    return [
+        {
+            id: 'CTD_1',
+            farEnemyMarginSec: 0.55,
+            minCoverAllies: 1,
+            coveredStickEnemyDist: 175,
+            fakeBaitRange: 340,
+            fakeCountCap: 1,
+            stickProgressThreshold: 0.65,
+            stickMinHp: 55,
+            trials: 0,
+            fitness: 0.52,
+            lastUsedRound: -99,
+            note: 'Seed: Balanced Cover-Stick / 1-Fake'
+        },
+        {
+            id: 'CTD_2',
+            farEnemyMarginSec: 0.25,
+            minCoverAllies: 1,
+            coveredStickEnemyDist: 145,
+            fakeBaitRange: 280,
+            fakeCountCap: 0,
+            stickProgressThreshold: 0.55,
+            stickMinHp: 45,
+            trials: 0,
+            fitness: 0.50,
+            lastUsedRound: -99,
+            note: 'Seed: Bold Stick on Cover/Far'
+        }
+    ];
+}
+
+function makeDefaultTPlant() {
+    return [
+        {
+            id: 'TPL_1',
+            minCoverAllies: 1,
+            safeEnemyDist: 255,
+            smokeBeforePlantBias: 0.80,
+            fakePlantChance: 0.35,
+            fakeBaitHoldSec: 1.75,
+            fakeTriggerRange: 540,
+            trials: 0,
+            fitness: 0.52,
+            lastUsedRound: -99,
+            note: 'Seed: Cover-Stick + 35% Fake-Plant'
+        },
+        {
+            id: 'TPL_2',
+            minCoverAllies: 2,
+            safeEnemyDist: 300,
+            smokeBeforePlantBias: 0.92,
+            fakePlantChance: 0.65,
+            fakeBaitHoldSec: 2.10,
+            fakeTriggerRange: 620,
+            trials: 0,
+            fitness: 0.50,
+            lastUsedRound: -99,
+            note: 'Seed: Cautious Fake-Plant Bait'
+        }
+    ];
+}
+
+function makeDefaultTAntiDefuse() {
+    return [
+        {
+            id: 'TAD_1',
+            peekDelaySec: 0.45,
+            scarePeekChance: 0.45,
+            scareHoldSec: 0.34,
+            smokeSweepRadius: 42,
+            smokeEdgeBias: 0.45,
+            smokeBurstShots: 5,
+            smokePauseSec: 0.65,
+            trials: 0,
+            fitness: 0.52,
+            lastUsedRound: -99,
+            note: 'Seed: Balanced Anti-Fake + Rim Sweep'
+        },
+        {
+            id: 'TAD_2',
+            peekDelaySec: 1.25,
+            scarePeekChance: 0.72,
+            scareHoldSec: 0.28,
+            smokeSweepRadius: 62,
+            smokeEdgeBias: 0.75,
+            smokeBurstShots: 6,
+            smokePauseSec: 0.50,
+            trials: 0,
+            fitness: 0.50,
+            lastUsedRound: -99,
+            note: 'Seed: Scare-Peek + Wide Smoke Sweep'
+        }
+    ];
+}
+
+function makeDefaultPrefireProbe() {
+    return [
+        {
+            id: 'PFP_1',
+            minHotCount: 2,
+            prefireChance: 0.48,
+            burstShots: 2,
+            probeCooldownSec: 2.0,
+            minClipRatio: 0.42,
+            probeRange: 470,
+            soundProbeBias: 0.45,
+            trials: 0,
+            fitness: 0.52,
+            lastUsedRound: -99,
+            note: 'Seed: Disciplined Hot-Angle 2-Tap'
+        },
+        {
+            id: 'PFP_2',
+            minHotCount: 1,
+            prefireChance: 0.72,
+            burstShots: 3,
+            probeCooldownSec: 1.5,
+            minClipRatio: 0.34,
+            probeRange: 530,
+            soundProbeBias: 0.68,
+            trials: 0,
+            fitness: 0.50,
+            lastUsedRound: -99,
+            note: 'Seed: Aggressive Suspect Pre-Fire'
+        }
+    ];
+}
+
+function makeDefaultMacroT() {
+    const tStrats = VALID_T_STRATS();
+    return [
+        { id: 'T_1', side: 'T', buyTier: 'FULL', callStyle: 'SYNC_PINCER', stratKey: tStrats.includes('SPLIT_A_LONG_GAP_SHORT') ? 'SPLIT_A_LONG_GAP_SHORT' : (tStrats[0] || 'DIRECT_A_LONG'), syncStageSec: 2.0, utilityTimingShift: -0.6, stalematePivotSec: 5.0, splitAggression: 0.62, trials: 0, wins: 0, fitness: 0.52, lastUsedRound: -99, note: 'Call: Sync A Split' },
+        { id: 'T_2', side: 'T', buyTier: 'FULL', callStyle: 'FLASH_FLOOD', stratKey: tStrats.includes('MAZE_MID_LANE_RUSH') ? 'MAZE_MID_LANE_RUSH' : (tStrats[1] || 'GARDEN_A_SHORT'), syncStageSec: 0.6, utilityTimingShift: -1.4, stalematePivotSec: 4.5, splitAggression: 0.85, trials: 0, wins: 0, fitness: 0.52, lastUsedRound: -99, note: 'Call: Flash Flood B' },
+        { id: 'T_3', side: 'T', buyTier: 'FULL', callStyle: 'FAKE_AND_HIT', stratKey: tStrats.includes('GARDEN_A_SHORT') ? 'GARDEN_A_SHORT' : (tStrats[0] || 'DIRECT_A_LONG'), syncStageSec: 1.4, utilityTimingShift: -1.0, stalematePivotSec: 4.8, splitAggression: 0.68, trials: 0, wins: 0, fitness: 0.51, lastUsedRound: -99, note: 'Call: Fake Opp -> Hit Site' },
+        { id: 'T_4', side: 'T', buyTier: 'ECO',  callStyle: 'FLASH_FLOOD', stratKey: tStrats.includes('MAZE_TOP_BOTTOM_PINCER') ? 'MAZE_TOP_BOTTOM_PINCER' : (tStrats[2] || 'MAZE_MID_LANE_RUSH'), syncStageSec: 0.7, utilityTimingShift: -1.5, stalematePivotSec: 4.0, splitAggression: 0.90, trials: 0, wins: 0, fitness: 0.50, lastUsedRound: -99, note: 'Call: Eco Fast Hit' }
+    ];
+}
+
+function makeDefaultMacroCT() {
+    const ctStrats = VALID_CT_STRATS();
+    return [
+        { id: 'CT_1', side: 'CT', buyTier: 'FULL', formation: 'BALANCED',   rotateDiscipline: 'STANDARD',    posture: 'PASSIVE_HOLD',  retakeTempo: 'SYNC_PINCER', stratKey: ctStrats[0] || 'PATROL_A', utilityTimingShift: 0.0,  stalematePivotSec: 5.0, splitAggression: 0.45, trials: 0, wins: 0, fitness: 0.52, lastUsedRound: -99, note: 'Call: 2-1-2 Standard Hold' },
+        { id: 'CT_2', side: 'CT', buyTier: 'FULL', formation: 'BALANCED',   rotateDiscipline: 'ANCHOR_LOCK', posture: 'EARLY_UTILITY', retakeTempo: 'SYNC_PINCER', stratKey: ctStrats[1] || 'PATROL_B', utilityTimingShift: -1.2, stalematePivotSec: 5.0, splitAggression: 0.60, trials: 0, wins: 0, fitness: 0.52, lastUsedRound: -99, note: 'Call: Anti-Fake + Early Util' },
+        { id: 'CT_3', side: 'CT', buyTier: 'FULL', formation: 'MID_CRUNCH', rotateDiscipline: 'FAST_ROTATE', posture: 'INFO_PUSH',     retakeTempo: 'FAST_FLOOD',  stratKey: ctStrats[0] || 'PATROL_A', utilityTimingShift: -0.6, stalematePivotSec: 5.0, splitAggression: 0.75, trials: 0, wins: 0, fitness: 0.51, lastUsedRound: -99, note: 'Call: Info Push + Fast Retake' },
+        { id: 'CT_4', side: 'CT', buyTier: 'ECO',  formation: 'STACK_A',    rotateDiscipline: 'FAST_ROTATE', posture: 'PASSIVE_HOLD',  retakeTempo: 'FAST_FLOOD',  stratKey: ctStrats[0] || 'PATROL_A', utilityTimingShift: 0.8,  stalematePivotSec: 5.0, splitAggression: 0.78, trials: 0, wins: 0, fitness: 0.50, lastUsedRound: -99, note: 'Call: Eco 3-Stack Gamble' }
+    ];
+}
+
+function makeDefaultBrain() {
+    return {
+        version: 2,
+        nextId: 120,
+        generation: 0,
+        totalMutations: 0,
+        roundsProcessed: 0,
+        hasReachedMaxMutations: false,
+        lastAdaptationNote: 'Observing playstyle...',
+        macro: {
+            T: makeDefaultMacroT(),
+            CT: makeDefaultMacroCT()
+        },
+        roles: makeDefaultRoles(),
+        situational: {
+            POST_PLANT_T: [
+                { id: 'PP_1', smokeBaitMode: 'DECOY_OUTSIDE', repositionSec: 7.5, trials: 0, fitness: 0.52, lastUsedRound: -99, note: 'Decoy Outside' },
+                { id: 'PP_2', smokeBaitMode: 'EVAC_ON_ALLY_DEATH', repositionSec: 6.0, trials: 0, fitness: 0.52, lastUsedRound: -99, note: 'Dynamic Shift' }
+            ],
+            RETAKE_CT: [
+                { id: 'RT_1', fakeDefuseCap: 1, smokeBeforeDefuse: true, trials: 0, fitness: 0.52, lastUsedRound: -99, note: '1-Fake + Smoke' },
+                { id: 'RT_2', fakeDefuseCap: 2, smokeBeforeDefuse: true, trials: 0, fitness: 0.50, lastUsedRound: -99, note: 'Double-Fake Bait' }
+            ],
+            SMOKE_SURVIVAL: [
+                { id: 'SM_1', evacOnBlindTag: true, evacOnEliminationRead: true, trials: 0, fitness: 0.55, lastUsedRound: -99, note: 'Smart Evac' },
+                { id: 'SM_2', evacOnBlindTag: true, evacOnEliminationRead: false, trials: 0, fitness: 0.48, lastUsedRound: -99, note: 'Hold Until Tagged' }
+            ]
+        },
+        micro: {
+            CLOSE: [
+                { id: 'MC_1', burstCap: 6, strafeWindow: 0.22, stopWindow: 0.18, crouchTapChance: 0.20, coverKiteBias: 0.45, peekStyle: 'WIDE_SWING', peekStepDist: 52, trials: 0, fitness: 0.50, note: 'Close Swing' },
+                { id: 'MC_2', burstCap: 7, strafeWindow: 0.20, stopWindow: 0.16, crouchTapChance: 0.30, coverKiteBias: 0.65, peekStyle: 'SLICE_BURST', peekStepDist: 34, trials: 0, fitness: 0.50, note: 'Close Tight' }
+            ],
+            MID: [
+                { id: 'MM_1', burstCap: 5, strafeWindow: 0.26, stopWindow: 0.20, crouchTapChance: 0.24, coverKiteBias: 0.70, peekStyle: 'SLICE_BURST', peekStepDist: 34, trials: 0, fitness: 0.50, note: 'Mid Burst' },
+                { id: 'MM_2', burstCap: 4, strafeWindow: 0.22, stopWindow: 0.18, crouchTapChance: 0.15, coverKiteBias: 0.85, peekStyle: 'SHOULDER_BAIT', peekStepDist: 24, trials: 0, fitness: 0.50, note: 'Mid Bait & Kite' }
+            ],
+            LONG: [
+                { id: 'ML_1', burstCap: 2, strafeWindow: 0.30, stopWindow: 0.24, crouchTapChance: 0.12, coverKiteBias: 0.88, peekStyle: 'JIGGLE_INFO', peekStepDist: 22, trials: 0, fitness: 0.50, note: 'Long 2-Tap' },
+                { id: 'ML_2', burstCap: 3, strafeWindow: 0.24, stopWindow: 0.20, crouchTapChance: 0.22, coverKiteBias: 0.75, peekStyle: 'SHOULDER_BAIT', peekStepDist: 26, trials: 0, fitness: 0.50, note: 'Long Shoulder' }
+            ]
+        },
+        emergentRules: [
+            { id: 'ER_1', conditions: ['BLIND_TAGGED', 'IN_SMOKE'], action: 'PUSH_SMOKE', trials: 0, fitness: 0.55, note: 'Seed: Break Smoke on Tag' },
+            { id: 'ER_2', conditions: ['LOW_HP', 'CLOSE_RANGE', 'SMG'], action: 'WIDE_SWING', trials: 0, fitness: 0.50, note: 'Seed: Low-HP SMG Swing' },
+            { id: 'ER_3', conditions: ['ALLY_DIED_RECENTLY', 'BOMB_PLANTED', 'IN_SMOKE'], action: 'PUSH_SMOKE', trials: 0, fitness: 0.55, note: 'Seed: Evac Elimination Read' }
+        ],
+        ctDefuse: makeDefaultCTDefuse(),
+        tPlant: makeDefaultTPlant(),
+        tAntiDefuse: makeDefaultTAntiDefuse(),
+        prefireProbe: makeDefaultPrefireProbe(),
+        reloadDiscipline: {
+            safeDist: 380,
+            lullTopOffRatio: 0.55,
+            cautiousClipRatio: 0.30,
+            preferCover: true,
+            caughtReloading: 0,
+            caughtDry: 0
+        },
+        enemyMacroProfile: makeDefaultEnemyMacroProfile(),
+        discoveredSpots: [],
+        playerTendencies: {
+            blindSmokeKills: 0,
+            preAimFastKills: 0,
+            probeThenSprayKills: 0,
+            eliminationReadKills: 0,
+            hotAngles: []
+        },
+        recentReflections: []
+    };
+}
+
+let brain = null;
+
+function isContradictoryRule(conditions) {
+    if (!Array.isArray(conditions) || conditions.length === 0) return true;
+    const seenGroups = new Set();
+    for (let i = 0; i < conditions.length; i++) {
+        const g = CONDITION_GROUP[conditions[i]];
+        if (g) {
+            if (seenGroups.has(g)) return true;
+            seenGroups.add(g);
+        }
+    }
+    return false;
+}
+
+function hydrateBrainUpgrade(parsed) {
+    parsed.emergentRules = (parsed.emergentRules || []).filter(r => !isContradictoryRule(r.conditions));
+
+    if (Array.isArray(parsed.macro?.T)) {
+        parsed.macro.T.forEach((m, idx) => {
+            if (!m.callStyle) m.callStyle = T_CALL_STYLES[idx % T_CALL_STYLES.length];
+            if (!Number.isFinite(m.syncStageSec)) m.syncStageSec = m.callStyle === 'SYNC_PINCER' ? 2.0 : (m.callStyle === 'FLASH_FLOOD' ? 0.6 : 1.3);
+        });
+        if (parsed.macro.T.length > MACRO_CAP) {
+            parsed.macro.T.sort((a, b) => (b.fitness || 0) - (a.fitness || 0));
+            parsed.macro.T.length = MACRO_CAP;
+        }
+    } else {
+        parsed.macro.T = makeDefaultMacroT();
+    }
+
+    if (Array.isArray(parsed.macro?.CT)) {
+        parsed.macro.CT.forEach((m, idx) => {
+            if (!m.formation) m.formation = CT_FORMATIONS[idx % CT_FORMATIONS.length];
+            if (!m.rotateDiscipline) m.rotateDiscipline = CT_ROTATE_MODES[idx % CT_ROTATE_MODES.length];
+            if (!m.posture) m.posture = CT_POSTURES[idx % CT_POSTURES.length];
+            if (!m.retakeTempo) m.retakeTempo = CT_RETAKE_TEMPOS[idx % CT_RETAKE_TEMPOS.length];
+        });
+        if (parsed.macro.CT.length > MACRO_CAP) {
+            parsed.macro.CT.sort((a, b) => (b.fitness || 0) - (a.fitness || 0));
+            parsed.macro.CT.length = MACRO_CAP;
+        }
+    } else {
+        parsed.macro.CT = makeDefaultMacroCT();
+    }
+
+    if (!parsed.roles || typeof parsed.roles !== 'object') {
+        parsed.roles = makeDefaultRoles();
+        parsed.hasReachedMaxMutations = false;
+    } else {
+        const defRoles = makeDefaultRoles();
+        for (const rk of ROLE_KEYS) {
+            if (!Array.isArray(parsed.roles[rk]) || parsed.roles[rk].length === 0) {
+                parsed.roles[rk] = defRoles[rk];
+                parsed.hasReachedMaxMutations = false;
+            }
+        }
+        // Hydrate new AWPER scope/unscope timing genes onto existing saved AWPER genomes
+        parsed.roles.AWPER.forEach((g, idx) => {
+            if (!Number.isFinite(g.unscopeCloseDist)) g.unscopeCloseDist = idx % 2 === 0 ? 245 : 215;
+            if (!Number.isFinite(g.pistolSwitchDist)) g.pistolSwitchDist = idx % 2 === 0 ? 145 : 0;
+            if (!Number.isFinite(g.preScopeRange)) g.preScopeRange = idx % 2 === 0 ? 145 : 130;
+            if (!Number.isFinite(g.scopeZoomPref)) g.scopeZoomPref = idx % 2 === 0 ? 1 : 2;
+            if (!Number.isFinite(g.cornerHoldSec)) g.cornerHoldSec = idx % 2 === 0 ? 1.25 : 0.85;
+        });
+    }
+
+    if (!Array.isArray(parsed.ctDefuse) || parsed.ctDefuse.length === 0) {
+        parsed.ctDefuse = makeDefaultCTDefuse();
+        parsed.hasReachedMaxMutations = false;
+    }
+
+    if (!Array.isArray(parsed.tPlant) || parsed.tPlant.length === 0) {
+        parsed.tPlant = makeDefaultTPlant();
+        parsed.hasReachedMaxMutations = false;
+    }
+
+    if (!Array.isArray(parsed.tAntiDefuse) || parsed.tAntiDefuse.length === 0) {
+        parsed.tAntiDefuse = makeDefaultTAntiDefuse();
+        parsed.hasReachedMaxMutations = false;
+    }
+
+    if (!Array.isArray(parsed.prefireProbe) || parsed.prefireProbe.length === 0) {
+        parsed.prefireProbe = makeDefaultPrefireProbe();
+        parsed.hasReachedMaxMutations = false;
+    }
+
+    if (!parsed.reloadDiscipline) {
+        parsed.reloadDiscipline = {
+            safeDist: 380,
+            lullTopOffRatio: 0.55,
+            cautiousClipRatio: 0.30,
+            preferCover: true,
+            caughtReloading: 0,
+            caughtDry: 0
+        };
+    }
+
+    if (!parsed.enemyMacroProfile || !parsed.enemyMacroProfile.T || !parsed.enemyMacroProfile.CT) {
+        parsed.enemyMacroProfile = makeDefaultEnemyMacroProfile();
+    }
+
+    return parsed;
+}
+
+function loadBrain() {
+    if (brain) return brain;
+    try {
+        if (typeof localStorage !== 'undefined') {
+            const raw = localStorage.getItem(STORAGE_KEY);
+            if (raw) {
+                const parsed = JSON.parse(raw);
+                if (parsed && parsed.version === 2 && parsed.macro && parsed.emergentRules) {
+                    brain = hydrateBrainUpgrade(parsed);
+                    return brain;
+                }
+            }
+        }
+    } catch (_) {}
+    brain = makeDefaultBrain();
+    return brain;
+}
+
+function saveBrain() {
+    if (!brain || !isEvolutionActive()) return;
+    try {
+        if (typeof localStorage !== 'undefined') {
+            localStorage.setItem(STORAGE_KEY, JSON.stringify(brain));
+        }
+    } catch (_) {}
+}
+
+function countActiveMutations(b) {
+    let roleCount = 0;
+    if (b.roles) {
+        for (const rk of ROLE_KEYS) roleCount += (b.roles[rk]?.length || 0);
+    }
+    return (b.macro?.T?.length || 0) +
+        (b.macro?.CT?.length || 0) +
+        (b.situational?.POST_PLANT_T?.length || 0) +
+        (b.situational?.RETAKE_CT?.length || 0) +
+        (b.situational?.SMOKE_SURVIVAL?.length || 0) +
+        (b.micro?.CLOSE?.length || 0) +
+        (b.micro?.MID?.length || 0) +
+        (b.micro?.LONG?.length || 0) +
+        (b.emergentRules?.length || 0) +
+        (b.ctDefuse?.length || 0) +
+        (b.tPlant?.length || 0) +
+        (b.tAntiDefuse?.length || 0) +
+        (b.prefireProbe?.length || 0) +
+        roleCount;
+}
+
+export function getEvolutionUIStatus() {
+    const b = loadBrain();
+    const rawActive = Math.max(0, Math.min(MAX_ACTIVE_MUTATIONS, countActiveMutations(b) - SEED_BASELINE));
+    if (rawActive >= MAX_ACTIVE_MUTATIONS) b.hasReachedMaxMutations = true;
+    const activeMutations = b.hasReachedMaxMutations ? MAX_ACTIVE_MUTATIONS : rawActive;
+    return {
+        generation: b.generation || 0,
+        activeMutations,
+        maxMutations: MAX_ACTIVE_MUTATIONS,
+        isMaxed: activeMutations >= MAX_ACTIVE_MUTATIONS,
+        totalMutations: b.totalMutations || 0,
+        reflectionsMade: getReflectionCount(),
+        roundsProcessed: b.roundsProcessed || 0,
+        emergentRulesCount: (b.emergentRules || []).length,
+        discoveredSpotsCount: (b.discoveredSpots || []).length,
+        lastAdaptationNote: b.lastAdaptationNote || 'Observing playstyle...'
+    };
+}
+
+export function resetDoomEvolution() {
+    brain = makeDefaultBrain();
+    try {
+        if (typeof localStorage !== 'undefined') {
+            localStorage.setItem(STORAGE_KEY, JSON.stringify(brain));
+        }
+    } catch (_) {}
+}
+
+function makeFreshRoundCTDefuse() {
+    return {
+        attempted: false,
+        stuckDecisions: 0,
+        fakeDecisions: 0,
+        lastFakeTime: -99,
+        baitKillAfterFake: false,
+        failureTags: []
+    };
+}
+
+function makeFreshRoundTPlant() {
+    return {
+        attempted: false,
+        plantCompleted: false,
+        fakeDecisions: 0,
+        lastFakeTime: -99,
+        baitKillAfterFake: false,
+        failureTags: []
+    };
+}
+
+function makeFreshRoundTAntiDefuse() {
+    return {
+        contested: false,
+        scarePeeks: 0,
+        smokeSprays: 0,
+        smokeHits: 0,
+        defuserKilled: false,
+        failureTags: []
+    };
+}
+
+function makeFreshRoundPrefireProbe() {
+    return {
+        probesMade: 0,
+        probeHits: 0,
+        probeKills: 0,
+        failureTags: []
+    };
+}
+
+function makeFreshEnemyObs() {
+    return {
+        T: { siteAContacts: 0, siteBContacts: 0, firstContactSec: null, sawSplit: false, sawFake: false },
+        CT: { siteAContacts: 0, siteBContacts: 0, fastRotates: 0, earlyInfoPush: false }
+    };
+}
+
+const roundCtx = {
+    roundKey: null,
+    finalizedKey: null,
+    startCtScore: 0,
+    startTScore: 0,
+    activeMacro: { T: null, CT: null },
+    activeSit: { POST_PLANT_T: null, RETAKE_CT: null, SMOKE_SURVIVAL: null },
+    activeCTDefuse: null,
+    activeTPlant: null,
+    activeTAntiDefuse: null,
+    activePrefireProbe: null,
+    ctDefuse: makeFreshRoundCTDefuse(),
+    tPlant: makeFreshRoundTPlant(),
+    tAntiDefuse: makeFreshRoundTAntiDefuse(),
+    prefireProbe: makeFreshRoundPrefireProbe(),
+    enemyObs: makeFreshEnemyObs(),
+    teamDamageDealt: { T: 0, CT: 0 },
+    teamDamageTaken: { T: 0, CT: 0 },
+    botStats: new Map(),
+    failureTags: { T: [], CT: [] },
+    awpFailureTags: [],
+    lastAllyDeathTime: { T: -99, CT: -99 },
+    lastAllyDeathPos: { T: null, CT: null }
+};
+
+function selectFromPool(pool, filterFn = null, currentRound = 0, probationLimit = PROBATION_TRIALS, bonusFn = null) {
+    if (!pool || pool.length === 0) return null;
+    const candidates = filterFn ? pool.filter(filterFn) : pool;
+    const list = candidates.length > 0 ? candidates : pool;
+
+    const probation = list.filter(s => (s.trials || 0) < probationLimit);
+    if (probation.length > 0 && rnd() < 0.42) {
+        probation.sort((a, b) => (a.trials || 0) - (b.trials || 0));
+        return probation[0];
+    }
+
+    let totalWeight = 0;
+    const weights = list.map(s => {
+        const recentPenalty = (currentRound - (s.lastUsedRound ?? -99)) <= 1 ? 0.42 : 1.0;
+        const counterBonus = bonusFn ? clamp(bonusFn(s), -0.25, 0.35) : 0;
+        const effFit = clamp((s.fitness ?? 0.5) + counterBonus, 0.05, 1.15);
+        const w = Math.exp(effFit * 3.2) * recentPenalty;
+        totalWeight += w;
+        return w;
+    });
+
+    let r = rnd() * totalWeight;
+    for (let i = 0; i < list.length; i++) {
+        r -= weights[i];
+        if (r <= 0) return list[i];
+    }
+    return list[0];
+}
+
+function getBotStat(bot) {
+    if (!roundCtx.botStats.has(bot.id)) {
+        roundCtx.botStats.set(bot.id, {
+            bot,
+            team: bot.team,
+            archetype: bot.archetype || 'ANCHOR',
+            dmgDealt: 0,
+            dmgTaken: 0,
+            kills: 0,
+            utilUsed: 0,
+            diedWithTradeAlly: false,
+            diedIsolated: false,
+            died: false,
+            deathElapsed: 0,
+            roleGene: null,
+            microByRange: {},
+            triggeredRules: new Set()
+        });
+    }
+    return roundCtx.botStats.get(bot.id);
+}
+
+function ensureRoundContextStarted() {
+    if (!isEvolutionActive()) return;
+    loadBrain();
+    const curKey = `${world.matchSeed || 0}_${matchState.roundNumber || 1}`;
+    if (roundCtx.roundKey === curKey) return;
+
+    if (roundCtx.roundKey && roundCtx.finalizedKey !== roundCtx.roundKey) {
+        roundCtx.finalizedKey = roundCtx.roundKey;
+        finalizeRoundReflection();
+    }
+
+    roundCtx.roundKey = curKey;
+    roundCtx.startCtScore = matchState.ctScore || 0;
+    roundCtx.startTScore = matchState.tScore || 0;
+    roundCtx.activeMacro = { T: null, CT: null };
+    roundCtx.activeSit = { POST_PLANT_T: null, RETAKE_CT: null, SMOKE_SURVIVAL: null };
+    roundCtx.activeCTDefuse = null;
+    roundCtx.activeTPlant = null;
+    roundCtx.activeTAntiDefuse = null;
+    roundCtx.activePrefireProbe = null;
+    roundCtx.ctDefuse = makeFreshRoundCTDefuse();
+    roundCtx.tPlant = makeFreshRoundTPlant();
+    roundCtx.tAntiDefuse = makeFreshRoundTAntiDefuse();
+    roundCtx.prefireProbe = makeFreshRoundPrefireProbe();
+    roundCtx.enemyObs = makeFreshEnemyObs();
+    roundCtx.teamDamageDealt = { T: 0, CT: 0 };
+    roundCtx.teamDamageTaken = { T: 0, CT: 0 };
+    roundCtx.botStats.clear();
+    roundCtx.failureTags = { T: [], CT: [] };
+    roundCtx.awpFailureTags = [];
+    roundCtx.lastAllyDeathTime = { T: -99, CT: -99 };
+    roundCtx.lastAllyDeathPos = { T: null, CT: null };
+
+    onReflectionNewRound();
+}
+
+/* ==========================================================================
+   ENEMY MACRO COUNTER-LEARNING PROFILE
+   ========================================================================== */
+export function getEnemyMacroProfile(myTeam) {
+    if (!isEvolutionActive()) return null;
+    const b = loadBrain();
+    const enemyTeam = myTeam === 'CT' ? 'T' : 'CT';
+    return b.enemyMacroProfile?.[enemyTeam] || null;
+}
+
+export function recordEnemyMacroObservation(observerTeam, eventType, siteKey = null) {
+    if (!isEvolutionActive()) return;
+    ensureRoundContextStarted();
+    const enemyTeam = observerTeam === 'CT' ? 'T' : 'CT';
+    const obs = roundCtx.enemyObs[enemyTeam];
+    if (!obs) return;
+
+    const elapsed = Math.max(0, 115 - (matchState.roundTimer || 0));
+
+    if (enemyTeam === 'T') {
+        if (siteKey === 'A') obs.siteAContacts++;
+        else if (siteKey === 'B') obs.siteBContacts++;
+        if (eventType === 'CONTACT' && obs.firstContactSec === null) {
+            obs.firstContactSec = elapsed;
+        }
+        if (obs.siteAContacts >= 1 && obs.siteBContacts >= 1) {
+            if (eventType === 'PLANT') obs.sawFake = true;
+            else obs.sawSplit = true;
+        }
+    } else {
+        if (siteKey === 'A') obs.siteAContacts++;
+        else if (siteKey === 'B') obs.siteBContacts++;
+        if (eventType === 'FAST_ROTATE') obs.fastRotates++;
+        if (eventType === 'INFO_PUSH' && elapsed <= 18.0) obs.earlyInfoPush = true;
+    }
+}
+
+function scoreMacroCounterFit(team, candidate) {
+    const enemyProfile = getEnemyMacroProfile(team);
+    if (!enemyProfile || (enemyProfile.samples || 0) < 2) return 0;
+    let bonus = 0;
+
+    if (team === 'CT') {
+        if (enemyProfile.siteABias >= 0.62 && candidate.formation === 'STACK_A') bonus += 0.22;
+        if (enemyProfile.siteBBias >= 0.62 && candidate.formation === 'STACK_B') bonus += 0.22;
+        if (enemyProfile.rushRate >= 0.55) {
+            if (candidate.rotateDiscipline === 'FAST_ROTATE') bonus += 0.14;
+            if (candidate.posture === 'EARLY_UTILITY') bonus += 0.14;
+        }
+        if (enemyProfile.fakeRate >= 0.35 && candidate.rotateDiscipline === 'ANCHOR_LOCK') {
+            bonus += 0.22;
+        }
+        if (enemyProfile.splitRate >= 0.45 && candidate.formation === 'MID_CRUNCH') {
+            bonus += 0.16;
+        }
+    } else {
+        const candSite = T_STRATEGIES[candidate.stratKey]?.targetSite || 'A';
+        if (enemyProfile.siteABias >= 0.62 && candSite === 'B') bonus += 0.20;
+        if (enemyProfile.siteBBias >= 0.62 && candSite === 'A') bonus += 0.20;
+        if (enemyProfile.fastRotateRate >= 0.50 && candidate.callStyle === 'FAKE_AND_HIT') bonus += 0.22;
+        if (enemyProfile.stackRate >= 0.40 && (candidate.callStyle === 'SYNC_PINCER' || candidate.callStyle === 'LURK_SPLIT')) bonus += 0.16;
+        if (enemyProfile.infoPushRate >= 0.40 && candidate.callStyle === 'FLASH_FLOOD') bonus += 0.12;
+    }
+
+    return bonus;
+}
+
+/* ==========================================================================
+   OPEN-ENDED CONTEXT TAGGING & EMERGENT RULE MATCHER
+   ========================================================================== */
+export function buildBotContextTags(bot, distToTarget = 320) {
+    const tags = new Set();
+    const now = world.gameTime;
+    const wep = bot.getWeapon ? bot.getWeapon() : null;
+    const myTeam = bot.team === 'CT' ? world.livingCT : world.livingT;
+    const enemyTeam = bot.team === 'CT' ? world.livingT : world.livingCT;
+
+    if ((bot.health || 100) <= 45) tags.add('LOW_HP');
+    else tags.add('HIGH_HP');
+
+    if (distToTarget < 200) tags.add('CLOSE_RANGE');
+    else if (distToTarget <= 450) tags.add('MID_RANGE');
+    else tags.add('LONG_RANGE');
+
+    if (wep) {
+        if (wep.category === 'smg') tags.add('SMG');
+        else if (wep.category === 'rifle') tags.add('RIFLE');
+        else if (wep.category === 'pistol') tags.add('PISTOL');
+        if ((bot.getCurrentClip?.() || 0) <= Math.max(4, Math.floor((wep.clip || 30) * 0.25))) {
+            tags.add('LOW_AMMO');
+        }
+    }
+
+    if (c4State.isPlanted) tags.add('BOMB_PLANTED');
+    if (isInsideSmoke(bot.x, bot.y, 12)) tags.add('IN_SMOKE');
+    else if (bot.activeBlockingSmoke) tags.add('NEAR_SMOKE');
+
+    if ((now - (roundCtx.lastAllyDeathTime[bot.team] || -99)) < 4.5) tags.add('ALLY_DIED_RECENTLY');
+    if (myTeam.length < enemyTeam.length) tags.add('OUTNUMBERED');
+    else if (myTeam.length > enemyTeam.length) tags.add('MAN_ADVANTAGE');
+
+    const elapsed = 115 - (matchState.roundTimer || 0);
+    if (elapsed < 22) tags.add('EARLY_CLOCK');
+    else if ((matchState.roundTimer || 0) < 35) tags.add('LATE_CLOCK');
+
+    if (bot._evoBlindTagTime && (now - bot._evoBlindTagTime) < 2.2) tags.add('BLIND_TAGGED');
+    if (bot.lastHeardSound && (now - bot.lastHeardSound.time) < 2.0 &&
+        Math.hypot(bot.lastHeardSound.x - bot.x, bot.lastHeardSound.y - bot.y) < 340) {
+        tags.add('HEARD_CLOSE_SOUND');
+    }
+
+    return tags;
+}
+
+export function evaluateEmergentAction(bot, distToTarget = 320) {
+    if (!isEvolutionActive() || !bot || !bot.isBot) return null;
+    loadBrain();
+    const ctxTags = buildBotContextTags(bot, distToTarget);
+    const rules = brain.emergentRules || [];
+
+    const tCall = (bot.team === 'T' && !c4State.isPlanted) ? world.tActiveTeamCall : null;
+    const isBreachSquadMember = Boolean(
+        tCall &&
+        (tCall.callStyle === 'FLASH_FLOOD' || tCall.callStyle === 'SYNC_PINCER') &&
+        bot.id !== tCall.lurkerBotId &&
+        bot.id !== tCall.fakeBotId
+    );
+
+    let bestRule = null;
+    let bestScore = -Infinity;
+    for (let i = 0; i < rules.length; i++) {
+        const rule = rules[i];
+        if (!rule.conditions || rule.conditions.length === 0) continue;
+        if (isBreachSquadMember && bot.archetype === 'ENTRY' &&
+            (rule.action === 'SILENT_HOLD' || rule.action === 'KITE_COVER')) {
+            continue;
+        }
+        let matches = true;
+        for (let c = 0; c < rule.conditions.length; c++) {
+            if (!ctxTags.has(rule.conditions[c])) {
+                matches = false;
+                break;
+            }
+        }
+        if (!matches) continue;
+
+        const explorationBoost = (rule.trials || 0) < MICRO_PROBATION_TRIALS ? 0.18 : 0;
+        const score = (rule.fitness || 0.5) + explorationBoost + rule.conditions.length * 0.03;
+        if (score > bestScore) {
+            bestScore = score;
+            bestRule = rule;
+        }
+    }
+
+    if (bestRule) {
+        const st = getBotStat(bot);
+        st.triggeredRules.add(bestRule.id);
+        bot._evoActiveRule = bestRule;
+        if (isEvolvedMutation(bestRule)) {
+            triggerBotMutationPopup(bot, 'GEN', 'ACTIVATED', `RULE_${bestRule.id}`);
+        }
+        return bestRule.action;
+    }
+    bot._evoActiveRule = null;
+    return null;
+}
+
+/* ==========================================================================
+   RUNTIME QUERIES (ZERO EFFECT OUTSIDE DOOM)
+   ========================================================================== */
+export function getActiveMacroPlaybook(team) {
+    if (!isEvolutionActive()) return null;
+    ensureRoundContextStarted();
+    loadBrain();
+    if (!roundCtx.activeMacro[team]) {
+        const tier = getBuyTier(team);
+        const chosen = selectFromPool(
+            brain.macro[team],
+            s => s.buyTier === tier,
+            brain.roundsProcessed,
+            PROBATION_TRIALS,
+            s => scoreMacroCounterFit(team, s)
+        );
+        roundCtx.activeMacro[team] = chosen;
+        if (chosen) {
+            chosen.lastUsedRound = brain.roundsProcessed;
+            if (isEvolvedMutation(chosen)) {
+                triggerTeamMutationPopup(team, team, 'ACTIVATED', `MACRO_${chosen.id}`);
+            }
+        }
+    }
+    return roundCtx.activeMacro[team];
+}
+
+export function getActiveTCall() {
+    return getActiveMacroPlaybook('T');
+}
+
+export function getActiveCTCall() {
+    return getActiveMacroPlaybook('CT');
+}
+
+export function getBotRoleGenes(bot) {
+    if (!isEvolutionActive() || !bot || !bot.isBot) return null;
+    ensureRoundContextStarted();
+    loadBrain();
+    const roleKey = ROLE_KEYS.includes(bot.archetype) ? bot.archetype : 'ANCHOR';
+    const st = getBotStat(bot);
+    st.archetype = roleKey;
+    if (!st.roleGene) {
+        const pool = brain.roles?.[roleKey];
+        const chosen = selectFromPool(pool, null, brain.roundsProcessed, PROBATION_TRIALS);
+        st.roleGene = chosen;
+        bot._evoRoleGene = chosen;
+        if (chosen) {
+            chosen.lastUsedRound = brain.roundsProcessed;
+            if (isEvolvedMutation(chosen)) {
+                triggerBotMutationPopup(bot, 'GEN', 'ACTIVATED', `ROLE_${chosen.id}`);
+            }
+        }
+    }
+    return st.roleGene;
+}
+
+export function getBotAWPScopeConfig(bot) {
+    if (!isEvolutionActive() || !bot || !bot.isBot) return null;
+    if (bot.getEquippedKey?.() !== 'AWP' && bot.archetype !== 'AWPER') return null;
+    const prevArch = bot.archetype;
+    let gene = null;
+    if (prevArch === 'AWPER') {
+        gene = getBotRoleGenes(bot);
+    } else {
+        loadBrain();
+        gene = selectFromPool(brain.roles?.AWPER, null, brain.roundsProcessed, PROBATION_TRIALS);
+    }
+    if (!gene) return null;
+    return {
+        unscopeCloseDist: clamp(gene.unscopeCloseDist ?? 240, 175, 315),
+        pistolSwitchDist: clamp(gene.pistolSwitchDist ?? 135, 0, 225),
+        preScopeRange: clamp(gene.preScopeRange ?? 140, 115, 240),
+        scopeZoomPref: gene.scopeZoomPref >= 2 ? 2 : 1,
+        cornerHoldSec: clamp(gene.cornerHoldSec ?? 1.15, 0.55, 1.85),
+        holdPatience: clamp(gene.holdPatience ?? 0.65, 0.25, 0.95),
+        postKillShiftBias: clamp(gene.postKillShiftBias ?? 0.65, 0.20, 0.95),
+        standoffAggro: clamp(gene.standoffAggro ?? 0.55, 0.20, 0.90)
+    };
+}
+
+export function getActiveSituationalTactic(phaseKey) {
+    if (!isEvolutionActive()) return null;
+    ensureRoundContextStarted();
+    loadBrain();
+    if (!roundCtx.activeSit[phaseKey]) {
+        const chosen = selectFromPool(brain.situational[phaseKey], null, brain.roundsProcessed, PROBATION_TRIALS);
+        roundCtx.activeSit[phaseKey] = chosen;
+        if (chosen) chosen.lastUsedRound = brain.roundsProcessed;
+    }
+    return roundCtx.activeSit[phaseKey];
+}
+
+export function getBotMicroGenes(bot, dist = 300) {
+    if (!isEvolutionActive()) return null;
+    const bucket = getRangeBucket(dist);
+    loadBrain();
+    if (!bot._evoMicro) bot._evoMicro = {};
+    if (!bot._evoMicro[bucket]) {
+        const gene = selectFromPool(brain.micro[bucket], null, brain.roundsProcessed, MICRO_PROBATION_TRIALS);
+        bot._evoMicro[bucket] = gene;
+        if (gene) {
+            const st = getBotStat(bot);
+            st.microByRange[bucket] = gene;
+        }
+    }
+    return bot._evoMicro[bucket];
+}
+
+export function getDiscoveredOffAngleForBot(bot, refX, refY, maxDist = 420) {
+    if (!isEvolutionActive()) return null;
+    if (bot.team === 'T' && !c4State.isPlanted && world.livingT.length >= 2) {
+        const tCall = world.tActiveTeamCall;
+        const isAllowedLurker = Boolean(tCall && (bot.id === tCall.lurkerBotId || bot.id === tCall.fakeBotId));
+        if (!isAllowedLurker) return null;
+    }
+    loadBrain();
+    const phase = c4State.isPlanted ? 'POST_PLANT' : 'PRE_PLANT';
+    const isAWP = bot.getEquippedKey?.() === 'AWP' || bot.archetype === 'AWPER';
+    const pool = (brain.discoveredSpots || []).filter(sp =>
+        sp.side === bot.team &&
+        sp.phase === phase &&
+        Math.hypot(sp.x - refX, sp.y - refY) <= maxDist &&
+        !checkWallCollision(sp.x, sp.y, (bot.radius || 18) + 4)
+    );
+    if (pool.length === 0) return null;
+    const sniperPool = isAWP ? pool.filter(sp => sp.isSniper || (sp.sightDist || 0) >= 340) : [];
+    const targetPool = sniperPool.length > 0 ? sniperPool : pool;
+    return selectFromPool(targetPool, null, brain.roundsProcessed, PROBATION_TRIALS);
+}
+
+export function getDiscoveredSniperSpotForBot(bot, refX, refY, maxDist = 640) {
+    if (!isEvolutionActive() || !bot) return null;
+    loadBrain();
+    const phase = c4State.isPlanted ? 'POST_PLANT' : 'PRE_PLANT';
+    const pool = (brain.discoveredSpots || []).filter(sp =>
+        sp.side === bot.team &&
+        sp.phase === phase &&
+        (sp.isSniper || (sp.sightDist || 0) >= 360) &&
+        Math.hypot(sp.x - refX, sp.y - refY) <= maxDist &&
+        !checkWallCollision(sp.x, sp.y, (bot.radius || 18) + 4)
+    );
+    if (pool.length === 0) return null;
+    return selectFromPool(pool, null, brain.roundsProcessed, PROBATION_TRIALS);
+}
+
+export function getDiscoveredZonePockets(bot, refX, refY, maxDist = 520, limit = 2) {
+    if (!isEvolutionActive() || !bot) return [];
+    loadBrain();
+    const phase = c4State.isPlanted ? 'POST_PLANT' : 'PRE_PLANT';
+    const isAWP = bot.getEquippedKey?.() === 'AWP' || bot.archetype === 'AWPER';
+    const matches = (brain.discoveredSpots || [])
+        .filter(sp =>
+            sp.side === bot.team &&
+            sp.phase === phase &&
+            Math.hypot(sp.x - refX, sp.y - refY) <= maxDist &&
+            !checkWallCollision(sp.x, sp.y, (bot.radius || 18) + 4)
+        )
+        .sort((a, b) => {
+            const aSniperBoost = isAWP && (a.isSniper || (a.sightDist || 0) >= 340) ? 0.25 : 0;
+            const bSniperBoost = isAWP && (b.isSniper || (b.sightDist || 0) >= 340) ? 0.25 : 0;
+            return ((b.fitness || 0) + bSniperBoost) - ((a.fitness || 0) + aSniperBoost);
+        })
+        .slice(0, limit);
+
+    return matches.map(sp => {
+        const watchX = Math.max(80, Math.min(2480, Math.round(sp.x + Math.cos(sp.angle || 0) * 260)));
+        const watchY = Math.max(80, Math.min(1920, Math.round(sp.y + Math.sin(sp.angle || 0) * 260)));
+        return {
+            id: sp.id,
+            x: sp.x,
+            y: sp.y,
+            peekX: sp.x,
+            peekY: sp.y,
+            watchX,
+            watchY,
+            laneGroup: 'EVO_DISCOVERED',
+            weight: 30 + Math.round((sp.fitness || 0.5) * 14)
+        };
+    });
+}
+
+export function getEffectivePostPlantConfig() {
+    if (!isEvolutionActive()) return null;
+    const base = getActiveSituationalTactic('POST_PLANT_T');
+    const dir = getReflectionDirectives();
+    if (!base && !dir) return null;
+    return {
+        smokeBaitMode: dir?.forceSmokeDecoyOutside ? 'DECOY_OUTSIDE' : (base?.smokeBaitMode || 'DECOY_OUTSIDE'),
+        repositionSec: dir?.repositionSecOverride ?? (base?.repositionSec || 7.5)
+    };
+}
+
+export function getEffectiveRetakeConfig() {
+    if (!isEvolutionActive()) return null;
+    const base = getActiveSituationalTactic('RETAKE_CT');
+    const dir = getReflectionDirectives();
+    if (!base && !dir) return null;
+    return {
+        fakeDefuseCap: dir?.fakeDefuseCapOverride ?? (base?.fakeDefuseCap ?? 1),
+        smokeBeforeDefuse: dir?.forceSmokeBeforeDefuse ?? (base?.smokeBeforeDefuse ?? true)
+    };
+}
+
+// CT-specific defuse decision genome (Fake vs. Insist-Stick on Teammate Cover or Far Enemy)
+export function getActiveCTDefuseTactic() {
+    if (!isEvolutionActive()) return null;
+    ensureRoundContextStarted();
+    loadBrain();
+    if (!roundCtx.activeCTDefuse) {
+        const chosen = selectFromPool(brain.ctDefuse, null, brain.roundsProcessed, PROBATION_TRIALS);
+        roundCtx.activeCTDefuse = chosen;
+        if (chosen) chosen.lastUsedRound = brain.roundsProcessed;
+    }
+    return roundCtx.activeCTDefuse;
+}
+
+export function onEvoCTDefuseDecision(bot, tactic, reason = '') {
+    if (!isEvolutionActive() || !bot || bot.team !== 'CT') return;
+    const ctdGene = getActiveCTDefuseTactic();
+    roundCtx.ctDefuse.attempted = true;
+    if (isEvolvedMutation(ctdGene)) {
+        triggerBotMutationPopup(bot, 'CT', 'ACTIVATED', `CTD_${ctdGene.id}`);
+    }
+
+    if (tactic === 'STICK_DEFUSE') {
+        roundCtx.ctDefuse.stuckDecisions += 1;
+        bot._evoLastStickTime = world.gameTime;
+        bot._evoLastStickReason = reason || 'PRESSURE';
+    } else if (tactic === 'FAKE_DEFUSE') {
+        roundCtx.ctDefuse.fakeDecisions += 1;
+        roundCtx.ctDefuse.lastFakeTime = world.gameTime;
+    }
+}
+
+// T-specific plant timing & fake-plant bait genome
+export function getActiveTPlantTactic() {
+    if (!isEvolutionActive()) return null;
+    ensureRoundContextStarted();
+    loadBrain();
+    if (!roundCtx.activeTPlant) {
+        const chosen = selectFromPool(brain.tPlant, null, brain.roundsProcessed, PROBATION_TRIALS);
+        roundCtx.activeTPlant = chosen;
+        if (chosen) chosen.lastUsedRound = brain.roundsProcessed;
+    }
+    return roundCtx.activeTPlant;
+}
+
+export function onEvoTPlantDecision(bot, tactic, reason = '') {
+    if (!isEvolutionActive() || !bot || bot.team !== 'T') return;
+    const tplGene = getActiveTPlantTactic();
+    roundCtx.tPlant.attempted = true;
+    if (isEvolvedMutation(tplGene) && tactic !== 'PLANT_COMPLETE') {
+        triggerBotMutationPopup(bot, 'T', 'ACTIVATED', `TPL_${tplGene.id}`);
+    }
+
+    if (tactic === 'STICK_PLANT') {
+        bot._evoLastPlantLockTime = world.gameTime;
+        bot._evoLastPlantReason = reason || 'SOLO_CLEAR';
+    } else if (tactic === 'FAKE_PLANT') {
+        roundCtx.tPlant.fakeDecisions += 1;
+        roundCtx.tPlant.lastFakeTime = world.gameTime;
+    } else if (tactic === 'PLANT_COMPLETE') {
+        roundCtx.tPlant.plantCompleted = true;
+    }
+}
+
+// T-specific anti-defuse genome (delay vs. scare-peek vs. commit + smoke-spray offset/sweep)
+export function getActiveTAntiDefuseTactic() {
+    if (!isEvolutionActive()) return null;
+    ensureRoundContextStarted();
+    loadBrain();
+    if (!roundCtx.activeTAntiDefuse) {
+        const chosen = selectFromPool(brain.tAntiDefuse, null, brain.roundsProcessed, PROBATION_TRIALS);
+        roundCtx.activeTAntiDefuse = chosen;
+        if (chosen) chosen.lastUsedRound = brain.roundsProcessed;
+    }
+    return roundCtx.activeTAntiDefuse;
+}
+
+export function onEvoTAntiDefuseAction(bot, actionType) {
+    if (!isEvolutionActive() || !bot || bot.team !== 'T') return;
+    const tadGene = getActiveTAntiDefuseTactic();
+    roundCtx.tAntiDefuse.contested = true;
+    if (isEvolvedMutation(tadGene)) {
+        triggerBotMutationPopup(bot, 'T', 'ACTIVATED', `TAD_${tadGene.id}`);
+    }
+    bot._evoLastAntiDefuseTime = world.gameTime;
+    bot._evoLastAntiDefuseMode = actionType || 'COMMIT_CONTEST';
+
+    if (actionType === 'SCARE_PEEK') {
+        roundCtx.tAntiDefuse.scarePeeks += 1;
+    } else if (actionType === 'SMOKE_SPRAY') {
+        roundCtx.tAntiDefuse.smokeSprays += 1;
+    }
+}
+
+// Suspicion Pre-Fire & Player Hot-Angle Probe genome
+export function getActivePrefireProbeTactic() {
+    if (!isEvolutionActive()) return null;
+    ensureRoundContextStarted();
+    loadBrain();
+    if (!roundCtx.activePrefireProbe) {
+        const chosen = selectFromPool(brain.prefireProbe, null, brain.roundsProcessed, PROBATION_TRIALS);
+        roundCtx.activePrefireProbe = chosen;
+        if (chosen) chosen.lastUsedRound = brain.roundsProcessed;
+    }
+    return roundCtx.activePrefireProbe;
+}
+
+export function getEvolvedHotAngleTarget(bot, maxRange = null, forwardAxis = null) {
+    if (!isEvolutionActive() || !bot || !bot.isBot) return null;
+    const gene = getActivePrefireProbeTactic();
+    if (!gene) return null;
+    loadBrain();
+    const hotAngles = brain.playerTendencies?.hotAngles || [];
+    if (hotAngles.length === 0) return null;
+
+    const minCount = gene.minHotCount ?? 2;
+    const rangeCap = maxRange ?? (gene.probeRange ?? 470);
+    let best = null;
+    let bestScore = -Infinity;
+
+    for (let i = 0; i < hotAngles.length; i++) {
+        const h = hotAngles[i];
+        if (!h || h.side === bot.team || (h.count || 0) < minCount) continue;
+        const d = Math.hypot(h.x - bot.x, h.y - bot.y);
+        if (d < 85 || d > rangeCap) continue;
+
+        if (forwardAxis !== null && forwardAxis !== undefined) {
+            const ang = Math.atan2(h.y - bot.y, h.x - bot.x);
+            let diff = ang - forwardAxis;
+            while (diff > Math.PI) diff -= Math.PI * 2;
+            while (diff < -Math.PI) diff += Math.PI * 2;
+            if (Math.abs(diff) > 1.35) continue;
+        }
+
+        const score = (h.count || 1) * 90 - d * 0.18;
+        if (score > bestScore) {
+            bestScore = score;
+            best = { x: h.x, y: h.y, count: h.count, side: h.side, dist: d, gene };
+        }
+    }
+    return best;
+}
+
+export function onEvoPrefireProbe(bot, sourceTag = 'HOT_ANGLE') {
+    if (!isEvolutionActive() || !bot || !bot.isBot) return;
+    const gene = getActivePrefireProbeTactic();
+    roundCtx.prefireProbe.probesMade += 1;
+    bot._evoLastProbeTime = world.gameTime;
+    bot._evoLastProbeSource = sourceTag;
+    if (isEvolvedMutation(gene)) {
+        triggerBotMutationPopup(bot, 'GEN', 'ACTIVATED', `PFP_${gene.id}_${sourceTag}`);
+    }
+}
+
+export function getEffectiveCTUtilityShift() {
+    if (!isEvolutionActive()) return 0;
+    const macroCT = getActiveMacroPlaybook('CT');
+    const dir = getReflectionDirectives();
+    const postureShift = macroCT?.posture === 'EARLY_UTILITY'
+        ? -1.0
+        : (macroCT?.posture === 'PASSIVE_HOLD' ? 0.8 : 0);
+    const raw = (macroCT?.utilityTimingShift || 0) + postureShift + (dir?.ctTempoShift || 0);
+    return clamp(raw, -2.5, 2.5);
+}
+
+export function getEffectiveReloadConfig() {
+    if (!isEvolutionActive()) {
+        return {
+            safeDist: 380,
+            lullTopOffRatio: 0.55,
+            cautiousClipRatio: 0.30,
+            preferCover: true
+        };
+    }
+    const b = loadBrain();
+    const rd = b.reloadDiscipline || {};
+    return {
+        safeDist: clamp(rd.safeDist ?? 380, 260, 540),
+        lullTopOffRatio: clamp(rd.lullTopOffRatio ?? 0.55, 0.38, 0.72),
+        cautiousClipRatio: clamp(rd.cautiousClipRatio ?? 0.30, 0.14, 0.44),
+        preferCover: rd.preferCover !== false
+    };
+}
+
+/* ==========================================================================
+   EXPOSURE, AUDIO LEAK & SMOKE EVACUATION TRACKING
+   ========================================================================== */
+export function trackBotExposureAndAudio(bot, priorityEnemy, closestEnemy, dt) {
+    if (!isEvolutionActive() || !bot || !bot.isBot || bot.isDead) return;
+    const now = world.gameTime;
+    const speed = Math.hypot(bot.vx || 0, bot.vy || 0);
+
+    if (speed > 45 && !bot.isSilentWalking) {
+        bot._evoLastLoudTime = now;
+    }
+
+    const player = world.player;
+    if (player && !player.isDead && player.team !== bot.team) {
+        const playerSeesBot = !isInsideSmoke(bot.x, bot.y, 10) &&
+            !isInsideSmoke(player.x, player.y, 10) &&
+            getMapLineOfSight(player.x, player.y, bot.x, bot.y) &&
+            Math.hypot(player.x - bot.x, player.y - bot.y) <= 780;
+
+        if (playerSeesBot) {
+            if (!bot._evoExposedSince) bot._evoExposedSince = now;
+        } else {
+            bot._evoExposedSince = 0;
+        }
+    } else {
+        bot._evoExposedSince = 0;
+    }
+}
+
+export function onEvoBotAction(char, actionType) {
+    if (!isEvolutionActive() || !char || !char.isBot) return;
+    const now = world.gameTime;
+    if (actionType === 'RELOAD' || actionType === 'DRY_FIRE') {
+        char._evoLastLoudTime = now;
+    } else if (actionType === 'SHOT' || actionType === 'UTILITY') {
+        char._evoLastLeakActionTime = now;
+        char._evoLastLeakActionType = actionType;
+        if (actionType === 'UTILITY') {
+            const st = getBotStat(char);
+            st.utilUsed += 1;
+        }
+    }
+}
+
+export function shouldEvacuateSmokeNow(bot, enclosingCluster) {
+    if (!isEvolutionActive() || !bot || !enclosingCluster) return false;
+    const emergent = evaluateEmergentAction(bot, 260);
+    if (emergent === 'PUSH_SMOKE') {
+        bot.smokePushCommitted = true;
+        bot.smokePushCommitUntil = Math.max(bot.smokePushCommitUntil || 0, world.gameTime + 1.8);
+        return true;
+    }
+
+    const roleGene = getBotRoleGenes(bot);
+    if (bot.team === 'T' && !c4State.isPlanted && bot.archetype === 'ENTRY' &&
+        world.tActiveTeamCall?.callStyle === 'FLASH_FLOOD' &&
+        (roleGene?.smokePushBias ?? 0.5) >= 0.60) {
+        bot.smokePushCommitted = true;
+        bot.smokePushCommitUntil = Math.max(bot.smokePushCommitUntil || 0, world.gameTime + 1.6);
+        return true;
+    }
+
+    const dir = getReflectionDirectives();
+    if (dir?.forceSmokeDecoyOutside && bot.team === 'T' && c4State.isPlanted && isInsideSmoke(bot.x, bot.y, 10)) {
+        return true;
+    }
+
+    const smokeTactic = getActiveSituationalTactic('SMOKE_SURVIVAL');
+    const postPlantTactic = (bot.team === 'T' && c4State.isPlanted)
+        ? getActiveSituationalTactic('POST_PLANT_T')
+        : null;
+    const now = world.gameTime;
+
+    if (smokeTactic?.evacOnBlindTag && bot._evoBlindTagTime && (now - bot._evoBlindTagTime) < 2.2) {
+        return true;
+    }
+
+    const wantsElimEvac = Boolean(
+        smokeTactic?.evacOnEliminationRead ||
+        postPlantTactic?.smokeBaitMode === 'EVAC_ON_ALLY_DEATH'
+    );
+    if (wantsElimEvac && c4State.isPlanted) {
+        const myTeam = bot.team === 'CT' ? world.livingCT : world.livingT;
+        const recentAllyDeath = (now - (roundCtx.lastAllyDeathTime[bot.team] || -99)) < 4.0;
+        const deathPos = roundCtx.lastAllyDeathPos[bot.team];
+        const diedElsewhere = deathPos && Math.hypot(deathPos.x - bot.x, deathPos.y - bot.y) > 180;
+        if (myTeam.length <= 2 && recentAllyDeath && diedElsewhere) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* ==========================================================================
+   COMBAT HIT, SPATIAL DISCOVERY & DEATH FORENSIC REFLECTION
+   ========================================================================== */
+function recordDiscoveredSpot(x, y, angle, side, successBoost, isSniper = false, sightDist = 0) {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+    if (checkWallCollision(x, y, 22)) return;
+    const phase = c4State.isPlanted ? 'POST_PLANT' : 'PRE_PLANT';
+    const spots = brain.discoveredSpots;
+    const existing = spots.find(s => s.side === side && s.phase === phase && Math.hypot(s.x - x, s.y - y) < 110);
+    if (existing) {
+        existing.trials = (existing.trials || 0) + 1;
+        existing.fitness = clamp(existing.fitness * 0.78 + successBoost * 0.22, 0.1, 0.98);
+        if (isSniper) existing.isSniper = true;
+        if (sightDist > (existing.sightDist || 0)) existing.sightDist = Math.round(sightDist);
+    } else {
+        spots.push({
+            id: `SP_${++brain.nextId}`,
+            x: Math.round(x),
+            y: Math.round(y),
+            angle: Number((angle || 0).toFixed(2)),
+            side,
+            phase,
+            isSniper: Boolean(isSniper),
+            sightDist: Math.round(sightDist || 0),
+            trials: 1,
+            fitness: clamp(successBoost, 0.45, 0.85),
+            lastUsedRound: brain.roundsProcessed
+        });
+        if (spots.length > SPATIAL_SPOT_CAP) {
+            spots.sort((a, b) => (b.fitness || 0) - (a.fitness || 0));
+            spots.length = SPATIAL_SPOT_CAP;
+        }
+    }
+}
+
+export function onEvoCombatHit(attacker, victim, damage, killed, isHeadshot, weaponKey) {
+    if (!isEvolutionActive() || !attacker || !victim || attacker.team === victim.team) return;
+    loadBrain();
+
+    const now = world.gameTime;
+    const involvesPlayer = attacker === world.player || victim === world.player;
+    const duelWeight = involvesPlayer ? 1.0 : 0.35;
+
+    const contactSite = attacker.y <= 680 ? 'A' : (attacker.y >= 1320 ? 'B' : null);
+    if (contactSite) {
+        recordEnemyMacroObservation(victim.team, 'CONTACT', contactSite);
+    }
+
+    if (attacker.isBot) {
+        const st = getBotStat(attacker);
+        st.dmgDealt += damage;
+
+        // T Anti-Defuse smoke-spray hit credit
+        if (attacker.team === 'T' && c4State.isPlanted &&
+            attacker._evoLastAntiDefuseMode === 'SMOKE_SPRAY' &&
+            (now - (attacker._evoLastAntiDefuseTime || -99)) <= 1.2) {
+            roundCtx.tAntiDefuse.smokeHits += 1;
+        }
+
+        // Speculative Pre-Fire / Hot-Angle Probe hit credit
+        const isProbeHit = Boolean(attacker.isPrefiringProbe || (now - (attacker._evoLastProbeTime || -99)) <= 0.45);
+        if (isProbeHit) {
+            roundCtx.prefireProbe.probeHits += 1;
+            if (killed) roundCtx.prefireProbe.probeKills += 1;
+        }
+
+        if (killed) {
+            st.kills++;
+            if (attacker.team === 'CT' && c4State.isPlanted && (now - (roundCtx.ctDefuse.lastFakeTime || -99)) <= 3.5) {
+                roundCtx.ctDefuse.baitKillAfterFake = true;
+            }
+            if (attacker.team === 'T' && !c4State.isPlanted && (now - (roundCtx.tPlant.lastFakeTime || -99)) <= 3.8) {
+                roundCtx.tPlant.baitKillAfterFake = true;
+            }
+            if (attacker.team === 'T' && c4State.isPlanted &&
+                (now - (attacker._evoLastAntiDefuseTime || -99)) <= 3.0 &&
+                (victim === c4State.designatedDefuser || victim.isDefusing ||
+                    Math.hypot(victim.x - c4State.plantX, victim.y - c4State.plantY) <= 185)) {
+                roundCtx.tAntiDefuse.defuserKilled = true;
+            }
+
+            const killDist = Math.hypot(victim.x - attacker.x, victim.y - attacker.y);
+            const isSniperKill = weaponKey === 'AWP' || attacker.getEquippedKey?.() === 'AWP';
+            recordDiscoveredSpot(attacker.x, attacker.y, attacker.angle, attacker.team, involvesPlayer ? 0.80 : 0.65, isSniperKill, killDist);
+            if (attacker._evoActiveRule) {
+                const r = attacker._evoActiveRule;
+                r.trials = (r.trials || 0) + duelWeight;
+                const lr = 0.25 * duelWeight;
+                r.fitness = clamp(r.fitness * (1 - lr) + 0.90 * lr, 0.05, 0.98);
+            }
+        }
+        roundCtx.teamDamageDealt[attacker.team] += damage;
+    } else if (attacker === world.player && killed) {
+        if (attacker.team === 'CT' || c4State.isPlanted) {
+            const killDist = Math.hypot(victim.x - attacker.x, victim.y - attacker.y);
+            const isSniperKill = weaponKey === 'AWP' || attacker.getEquippedKey?.() === 'AWP';
+            recordDiscoveredSpot(attacker.x, attacker.y, attacker.angle, attacker.team, 0.78, isSniperKill, killDist);
+        }
+    }
+
+    if (victim.isBot) {
+        const st = getBotStat(victim);
+        st.dmgTaken += damage;
+        roundCtx.teamDamageTaken[victim.team] += damage;
+
+        const blindHit = isInsideSmoke(victim.x, victim.y, 12) ||
+            isInsideSmoke(attacker.x, attacker.y, 12) ||
+            !getMapLineOfSight(attacker.x, attacker.y, victim.x, victim.y);
+        if (blindHit && !killed) {
+            victim._evoBlindTagTime = now;
+        }
+
+        if (killed) {
+            roundCtx.lastAllyDeathTime[victim.team] = now;
+            roundCtx.lastAllyDeathPos[victim.team] = { x: victim.x, y: victim.y };
+            reflectOnBotDeath(victim, attacker, weaponKey, duelWeight);
+        }
+    }
+}
+
+function reflectOnBotDeath(bot, killer, weaponKey, duelWeight = 1.0) {
+    const now = world.gameTime;
+    const dist = Math.hypot(killer.x - bot.x, killer.y - bot.y);
+    const bucket = getRangeBucket(dist);
+    const stat = getBotStat(bot);
+    const isPlayerKill = killer === world.player;
+
+    const inSmoke = isInsideSmoke(bot.x, bot.y, 14) || isInsideSmoke(killer.x, killer.y, 14);
+    const noWallLOS = !getMapLineOfSight(killer.x, killer.y, bot.x, bot.y);
+    const blindKill = inSmoke || noWallLOS;
+
+    const exposureSec = bot._evoExposedSince ? (now - bot._evoExposedSince) : 0;
+    const botReaction = bot.humanReactionDelay || 0.178;
+    const preAimedFastKill = !blindKill && exposureSec > 0 && exposureSec < (botReaction * 0.90);
+
+    const tags = [];
+    const hadAudioLeak = (now - (bot._evoLastLoudTime || -99)) <= 2.5;
+    const hadTracerOrUtilLeak = (now - (bot._evoLastLeakActionTime || -99)) <= 2.0;
+    const hadBlindTagBefore = (now - (bot._evoBlindTagTime || -99)) >= 0.22 && (now - (bot._evoBlindTagTime || -99)) <= 1.8;
+
+    if (blindKill) {
+        if (hadBlindTagBefore) {
+            tags.push('TAGGED_THEN_SPRAYED');
+            if (isPlayerKill) brain.playerTendencies.probeThenSprayKills++;
+        } else if (hadAudioLeak) {
+            tags.push('AUDIO_LEAK');
+        } else if (hadTracerOrUtilLeak) {
+            tags.push('TRACER_OR_UTIL_LEAK');
+        } else if (c4State.isPlanted && inSmoke && ((bot.team === 'CT' ? world.livingCT : world.livingT).length <= 2)) {
+            tags.push('ELIMINATION_READ');
+            if (isPlayerKill) brain.playerTendencies.eliminationReadKills++;
+        } else {
+            tags.push('PREDICTABILITY_READ');
+            if (isPlayerKill) brain.playerTendencies.blindSmokeKills++;
+        }
+    } else if (preAimedFastKill) {
+        tags.push('PREDICTABILITY_READ');
+        if (isPlayerKill) brain.playerTendencies.preAimFastKills++;
+    }
+
+    const mates = (bot.team === 'CT' ? world.livingCT : world.livingT) || [];
+    const allyNearby = mates.some(m => m && m !== bot && !m.isDead && Math.hypot(m.x - bot.x, m.y - bot.y) <= 360);
+    stat.died = true;
+    stat.deathElapsed = Math.max(0, 115 - (matchState.roundTimer || 0));
+    stat.diedWithTradeAlly = allyNearby;
+    stat.diedIsolated = !allyNearby && mates.length >= 1;
+    if (stat.diedIsolated) tags.push('ISOLATED_DEATH');
+
+    // Reload discipline learning
+    const rd = brain.reloadDiscipline;
+    if (rd) {
+        const diedReloading = Boolean(bot.isReloading || (bot._reloadStartedAt && (now - bot._reloadStartedAt) <= 1.2));
+        const curClip = bot.getCurrentClip ? bot.getCurrentClip() : 1;
+        if (diedReloading) {
+            tags.push('RELOAD_CAUGHT');
+            rd.caughtReloading = (rd.caughtReloading || 0) + 1;
+            const step = isPlayerKill ? 1.0 : 0.35;
+            if ((bot._reloadStartClip || 0) > 0) {
+                rd.safeDist = Math.round(clamp(rd.safeDist + 26 * step, 260, 540));
+                rd.cautiousClipRatio = Number(clamp(rd.cautiousClipRatio - 0.03 * step, 0.14, 0.44).toFixed(2));
+                rd.preferCover = true;
+            }
+        } else if (curClip <= 0) {
+            tags.push('DRY_FIRE_CAUGHT');
+            rd.caughtDry = (rd.caughtDry || 0) + 1;
+            const step = isPlayerKill ? 1.0 : 0.35;
+            rd.lullTopOffRatio = Number(clamp(rd.lullTopOffRatio + 0.04 * step, 0.38, 0.72).toFixed(2));
+            rd.cautiousClipRatio = Number(clamp(rd.cautiousClipRatio + 0.02 * step, 0.14, 0.44).toFixed(2));
+        }
+    }
+
+    // CT Defuse Forensics
+    if (bot.team === 'CT' && c4State.isPlanted &&
+        (bot.isDefusing || (now - (bot._evoLastStickTime || -99)) <= 0.85)) {
+        const stickReason = bot._evoLastStickReason || '';
+        if (stickReason === 'ENEMY_FAR') {
+            tags.push('MISJUDGED_FAR_STICK');
+            roundCtx.ctDefuse.failureTags.push('MISJUDGED_FAR_STICK');
+        } else if (stickReason === 'TEAMMATE_COVER' || allyNearby) {
+            tags.push('COVER_FAILED_STICK');
+            roundCtx.ctDefuse.failureTags.push('COVER_FAILED_STICK');
+        } else {
+            tags.push('UNCOVERED_STICK_DEATH');
+            roundCtx.ctDefuse.failureTags.push('UNCOVERED_STICK_DEATH');
+        }
+    }
+
+    // T Plant Forensics
+    if (bot.team === 'T' && !c4State.isPlanted &&
+        (bot.executePhase === 'PLANT_LOCK' || (now - (bot._evoLastPlantLockTime || -99)) <= 0.85)) {
+        const plantReason = bot._evoLastPlantReason || '';
+        if (plantReason === 'COVERED' || allyNearby) {
+            tags.push('COVER_FAILED_PLANT');
+            roundCtx.tPlant.failureTags.push('COVER_FAILED_PLANT');
+        } else {
+            tags.push('CAUGHT_PLANTING');
+            roundCtx.tPlant.failureTags.push('CAUGHT_PLANTING');
+        }
+    }
+
+    // T Anti-Defuse Forensics (detect getting baited by a CT fake-defuse vs. losing a normal contest duel)
+    if (bot.team === 'T' && c4State.isPlanted && (now - (c4State.lastDefuseSoundTime || -99)) <= 3.2) {
+        const sinceDefuseClick = now - (c4State.lastDefuseSoundTime || -99);
+        if (!c4State.isBeingDefused && sinceDefuseClick <= 2.6) {
+            tags.push('BAITED_BY_FAKE_DEFUSE');
+            roundCtx.tAntiDefuse.failureTags.push('BAITED_BY_FAKE_DEFUSE');
+        } else if ((now - (bot._evoLastAntiDefuseTime || -99)) <= 2.5) {
+            tags.push('LOST_DEFUSE_DUEL');
+            roundCtx.tAntiDefuse.failureTags.push('LOST_DEFUSE_DUEL');
+        }
+    }
+
+    // AWPer Scope / Unscope & Positioning Forensics (Expert accuracy stays untouched; only scope timing & position evolve)
+    const botIsAWP = bot.getEquippedKey?.() === 'AWP' || bot.archetype === 'AWPER';
+    if (botIsAWP) {
+        if (bot.isScoped && dist < 290) {
+            tags.push('AWP_CAUGHT_SCOPED_CLOSE');
+            roundCtx.awpFailureTags.push('AWP_CAUGHT_SCOPED_CLOSE');
+        } else if (bot.getEquippedKey?.() === 'AWP' && !bot.isScoped && dist >= 420 &&
+            (bot.awpBoltTimer || 0) <= 0 && !bot.isReloading) {
+            tags.push('AWP_CAUGHT_UNSCOPED_LONG');
+            roundCtx.awpFailureTags.push('AWP_CAUGHT_UNSCOPED_LONG');
+        }
+        if ((now - (bot.lastShotTime || -99)) <= 3.5 && Math.hypot(bot.vx || 0, bot.vy || 0) < 35) {
+            tags.push('AWP_REPEEKED_SAME_ANGLE');
+            roundCtx.awpFailureTags.push('AWP_REPEEKED_SAME_ANGLE');
+        }
+    }
+
+    // Pre-Fire / Suspicion Probe Forensics (self-corrects wasted spam vs. walking dry into known player hotAngles)
+    const probedRecently = (now - (bot._evoLastProbeTime || -99)) <= 2.4;
+    if (probedRecently && (tags.includes('TRACER_OR_UTIL_LEAK') || tags.includes('AUDIO_LEAK') || tags.includes('RELOAD_CAUGHT'))) {
+        tags.push('PREFIRE_LEAKED_POS');
+        roundCtx.prefireProbe.failureTags.push('PREFIRE_LEAKED_POS');
+    } else if (isPlayerKill && !probedRecently && (preAimedFastKill || tags.includes('PREDICTABILITY_READ'))) {
+        const knownHot = (brain.playerTendencies?.hotAngles || []).find(
+            h => h.side === killer.team && (h.count || 0) >= 2 && Math.hypot(h.x - killer.x, h.y - killer.y) < 140
+        );
+        if (knownHot) {
+            tags.push('PREFIRE_TOO_PASSIVE');
+            roundCtx.prefireProbe.failureTags.push('PREFIRE_TOO_PASSIVE');
+        }
+    }
+
+    // Feed System 2 (Reflection)
+    recordReflectionDeath(bot, killer, tags, isPlayerKill);
+
+    const wepCost = (bot.primaryKey ? WEAPONS[bot.primaryKey]?.price : 0) || 400;
+    const valueRatio = clamp((stat.dmgDealt + stat.kills * 60) / Math.max(80, wepCost * 0.045), 0, 1.5);
+    const stallScore = clamp(stat.deathElapsed / 45, 0, 1);
+
+    const duelFitness = clamp(
+        0.35 * clamp(stat.dmgDealt / 100, 0, 1) +
+        0.30 * clamp(valueRatio / 1.2, 0, 1) +
+        0.20 * stallScore +
+        (stat.kills > 0 ? 0.25 : 0) -
+        (tags.includes('PREDICTABILITY_READ') ? 0.15 : 0),
+        0.05, 1.0
+    );
+
+    const usedMicro = stat.microByRange[bucket] || bot._evoMicro?.[bucket];
+    if (usedMicro) {
+        usedMicro.trials = (usedMicro.trials || 0) + duelWeight;
+        const alpha = (usedMicro.trials <= 3 ? 0.35 : 0.18) * duelWeight;
+        usedMicro.fitness = usedMicro.fitness * (1 - alpha) + duelFitness * alpha;
+    }
+
+    stat.triggeredRules.forEach(ruleId => {
+        const r = (brain.emergentRules || []).find(item => item.id === ruleId);
+        if (r) {
+            r.trials = (r.trials || 0) + duelWeight;
+            const alpha = (r.trials <= 3 ? 0.35 : 0.20) * duelWeight;
+            r.fitness = clamp(r.fitness * (1 - alpha) + duelFitness * alpha, 0.05, 0.98);
+        }
+    });
+
+    if (isPlayerKill) {
+        const hot = brain.playerTendencies.hotAngles;
+        const existing = hot.find(h => Math.hypot(h.x - killer.x, h.y - killer.y) < 120);
+        if (existing) {
+            existing.x = Math.round(existing.x * 0.6 + killer.x * 0.4);
+            existing.y = Math.round(existing.y * 0.6 + killer.y * 0.4);
+            existing.count = Math.min(20, existing.count + 1);
+        } else {
+            hot.push({ x: Math.round(killer.x), y: Math.round(killer.y), count: 1, side: killer.team });
+            if (hot.length > 10) {
+                hot.sort((a, b) => b.count - a.count);
+                hot.length = 10;
+            }
+        }
+    }
+
+    if (tags.length > 0 && (isPlayerKill || rnd() < 0.35)) {
+        roundCtx.failureTags[bot.team].push(...tags);
+    }
+
+    brain.recentReflections.unshift({
+        round: brain.roundsProcessed + 1,
+        bot: bot.name,
+        team: bot.team,
+        range: bucket,
+        dmg: Math.round(stat.dmgDealt),
+        tags,
+        byPlayer: isPlayerKill
+    });
+    if (brain.recentReflections.length > 12) brain.recentReflections.length = 12;
+}
+
+/* ==========================================================================
+   ROUND-END EVALUATION, PRUNING & UNSCRIPTED MUTATION
+   ========================================================================== */
+function evolvePool(pool, maxCap, mutateFn, directedTags, probationLimit = PROBATION_TRIALS) {
+    if (!pool || pool.length === 0) return null;
+
+    for (let i = pool.length - 1; i >= 0; i--) {
+        const s = pool[i];
+        if ((s.trials || 0) < probationLimit &&
+            s.createdRound !== undefined &&
+            (brain.roundsProcessed - s.createdRound) >= 12 &&
+            pool.length > 2) {
+            pool.splice(i, 1);
+        }
+    }
+
+    pool.sort((a, b) => (b.fitness || 0) - (a.fitness || 0));
+    const elites = new Set(pool.filter(s => (s.trials || 0) >= probationLimit).slice(0, ELITE_COUNT));
+
+    const tierCounts = {};
+    for (let i = 0; i < pool.length; i++) {
+        if (pool[i].buyTier) tierCounts[pool[i].buyTier] = (tierCounts[pool[i].buyTier] || 0) + 1;
+    }
+
+    const activeProbation = pool.filter(s => (s.trials || 0) < probationLimit).length;
+    if (activeProbation >= 2) return null;
+
+    if (pool.length >= maxCap) {
+        let worstIdx = -1;
+        let worstFit = Infinity;
+        for (let i = 0; i < pool.length; i++) {
+            const s = pool[i];
+            if (elites.has(s) || (s.trials || 0) < probationLimit) continue;
+            if (s.buyTier && tierCounts[s.buyTier] <= 1) continue;
+            if (s.fitness < worstFit) {
+                worstFit = s.fitness;
+                worstIdx = i;
+            }
+        }
+        if (worstIdx === -1) return null;
+        pool.splice(worstIdx, 1);
+    }
+
+    const parentPool = pool.slice(0, Math.min(3, pool.length));
+    const parent = pick(parentPool);
+    const isDirected = directedTags.length > 0 && rnd() < 0.70;
+    const child = mutateFn(parent, isDirected ? directedTags : [], ++brain.nextId);
+    if (child) {
+        child.createdRound = brain.roundsProcessed;
+        pool.push(child);
+        brain.totalMutations++;
+        return child;
+    }
+    return null;
+}
+
+function mutateMacro(parent, tags, nextId) {
+    const child = {
+        ...parent,
+        id: `${parent.side}_${nextId}`,
+        trials: 0,
+        wins: 0,
+        fitness: 0.50,
+        lastUsedRound: -99,
+        parentId: parent.id
+    };
+
+    if (parent.side === 'T') {
+        const stratPool = VALID_T_STRATS();
+        if (tags.includes('PREDICTABILITY_READ') && stratPool.length > 1) {
+            const alts = stratPool.filter(k => k !== parent.stratKey);
+            child.stratKey = pick(alts);
+            child.callStyle = rnd() < 0.55 ? 'FAKE_AND_HIT' : 'SYNC_PINCER';
+            child.utilityTimingShift = Number(clamp((parent.utilityTimingShift || 0) + (rnd() < 0.5 ? -1.2 : 1.2), -2.5, 2.5).toFixed(2));
+            child.note = `T Call: Anti-Read ${child.callStyle}`;
+        } else if (tags.includes('ISOLATED_DEATH')) {
+            child.callStyle = rnd() < 0.65 ? 'FLASH_FLOOD' : 'SYNC_PINCER';
+            child.syncStageSec = Number(clamp((parent.syncStageSec ?? 1.5) + 0.5, 0.5, 3.2).toFixed(2));
+            child.stalematePivotSec = Number(clamp((parent.stalematePivotSec || 5.0) - 0.6, 3.5, 8.0).toFixed(2));
+            child.splitAggression = Number(clamp((parent.splitAggression || 0.6) + 0.15, 0.25, 0.95).toFixed(2));
+            child.note = `T Call: Tighter ${child.callStyle}`;
+        } else {
+            if (rnd() < 0.55 && stratPool.length > 1) child.stratKey = pick(stratPool);
+            if (rnd() < 0.55) child.callStyle = pick(T_CALL_STYLES);
+            child.syncStageSec = Number(clamp((parent.syncStageSec ?? 1.4) + (rnd() - 0.5) * 1.0, 0.5, 3.2).toFixed(2));
+            child.stalematePivotSec = Number(clamp((parent.stalematePivotSec || 5.0) + (rnd() - 0.5) * 1.8, 3.5, 8.0).toFixed(2));
+            child.utilityTimingShift = Number(clamp((parent.utilityTimingShift || 0) + (rnd() - 0.5) * 1.8, -2.5, 2.5).toFixed(2));
+            child.splitAggression = Number(clamp((parent.splitAggression || 0.6) + (rnd() - 0.5) * 0.25, 0.25, 0.95).toFixed(2));
+            child.note = `T Call: ${child.callStyle}`;
+        }
+        return child;
+    }
+
+    const ctObs = brain.enemyMacroProfile?.T;
+    if (tags.includes('PREDICTABILITY_READ')) {
+        child.formation = pick(CT_FORMATIONS);
+        child.posture = rnd() < 0.5 ? 'INFO_PUSH' : 'EARLY_UTILITY';
+        child.utilityTimingShift = Number(clamp((parent.utilityTimingShift || 0) + (rnd() < 0.5 ? -1.2 : 1.2), -2.5, 2.5).toFixed(2));
+        child.note = `CT Call: ${child.formation} / ${child.posture}`;
+    } else if (tags.includes('ISOLATED_DEATH')) {
+        child.formation = (ctObs && ctObs.siteABias > 0.58) ? 'STACK_A' : ((ctObs && ctObs.siteBBias > 0.58) ? 'STACK_B' : 'BALANCED');
+        child.rotateDiscipline = 'FAST_ROTATE';
+        child.retakeTempo = 'SYNC_PINCER';
+        child.note = `CT Call: ${child.formation} Fast-Help`;
+    } else {
+        if (rnd() < 0.5) child.formation = pick(CT_FORMATIONS);
+        if (rnd() < 0.45) child.rotateDiscipline = pick(CT_ROTATE_MODES);
+        if (rnd() < 0.45) child.posture = pick(CT_POSTURES);
+        if (rnd() < 0.45) child.retakeTempo = pick(CT_RETAKE_TEMPOS);
+        child.utilityTimingShift = Number(clamp((parent.utilityTimingShift || 0) + (rnd() - 0.5) * 1.8, -2.5, 2.5).toFixed(2));
+        child.note = `CT Call: ${child.formation} (${child.rotateDiscipline})`;
+    }
+    return child;
+}
+
+function mutateRole(roleKey) {
+    return (parent, tags, nextId) => {
+        const child = { ...parent, id: `R_${roleKey.slice(0, 3)}_${nextId}`, trials: 0, fitness: 0.50, lastUsedRound: -99, parentId: parent.id };
+        if (roleKey === 'ENTRY') {
+            child.commitBias = Number(clamp((parent.commitBias ?? 0.65) + (rnd() - 0.5) * 0.24, 0.25, 0.95).toFixed(2));
+            child.swingBonus = Math.round(clamp((parent.swingBonus ?? 6) + (rnd() - 0.5) * 8, 0, 16));
+            child.burstDelta = clamp((parent.burstDelta ?? 0) + (rnd() < 0.45 ? (rnd() < 0.5 ? 1 : -1) : 0), -1, 2);
+            child.smokePushBias = Number(clamp((parent.smokePushBias ?? 0.6) + (rnd() - 0.5) * 0.26, 0.20, 0.95).toFixed(2));
+            child.note = `Role Entry (Commit ${Math.round(child.commitBias * 100)}%)`;
+        } else if (roleKey === 'SUPPORT') {
+            child.utilTimingShift = Number(clamp((parent.utilTimingShift ?? -0.4) + (rnd() - 0.5) * 1.2, -2.0, 1.5).toFixed(2));
+            child.utilLeadBias = Number(clamp((parent.utilLeadBias ?? 0.78) + (rnd() - 0.5) * 0.22, 0.35, 0.98).toFixed(2));
+            child.tradeDiscipline = Number(clamp((parent.tradeDiscipline ?? 0.75) + (rnd() - 0.5) * 0.22, 0.35, 0.98).toFixed(2));
+            child.lurkBias = Number(clamp((parent.lurkBias ?? 0.35) + (rnd() - 0.5) * 0.24, 0.10, 0.80).toFixed(2));
+            child.note = `Role Support (Util ${child.utilTimingShift}s)`;
+        } else if (roleKey === 'ANCHOR') {
+            child.stallBias = Number(clamp((parent.stallBias ?? 0.70) + (rnd() - 0.5) * 0.24, 0.25, 0.95).toFixed(2));
+            child.repositionDelta = Number(clamp((parent.repositionDelta ?? 0) + (rnd() - 0.5) * 2.0, -2.5, 3.0).toFixed(1));
+            child.suppressVsKite = Number(clamp((parent.suppressVsKite ?? 0.55) + (rnd() - 0.5) * 0.26, 0.15, 0.90).toFixed(2));
+            child.commitBias = Number(clamp((parent.commitBias ?? 0.35) + (rnd() - 0.5) * 0.18, 0.15, 0.65).toFixed(2));
+            child.note = `Role Anchor (Stall ${Math.round(child.stallBias * 100)}%)`;
+        } else {
+            if (tags.includes('AWP_CAUGHT_SCOPED_CLOSE')) {
+                child.unscopeCloseDist = Math.round(clamp((parent.unscopeCloseDist ?? 240) + 28, 175, 315));
+                child.pistolSwitchDist = Math.round(clamp((parent.pistolSwitchDist ?? 135) + 35, 0, 225));
+                child.cornerHoldSec = Number(clamp((parent.cornerHoldSec ?? 1.15) - 0.22, 0.55, 1.85).toFixed(2));
+                child.scopeZoomPref = 1;
+                child.note = `Role AWPer: Faster Unscope (${child.unscopeCloseDist}px)`;
+            } else if (tags.includes('AWP_REPEEKED_SAME_ANGLE')) {
+                child.postKillShiftBias = Number(clamp((parent.postKillShiftBias ?? 0.60) + 0.18, 0.20, 0.95).toFixed(2));
+                child.holdPatience = Number(clamp((parent.holdPatience ?? 0.65) - 0.15, 0.25, 0.95).toFixed(2));
+                child.cornerHoldSec = Number(clamp((parent.cornerHoldSec ?? 1.15) - 0.18, 0.55, 1.85).toFixed(2));
+                child.note = `Role AWPer: Post-Shot Reposition (${Math.round(child.postKillShiftBias * 100)}%)`;
+            } else if (tags.includes('AWP_CAUGHT_UNSCOPED_LONG')) {
+                child.preScopeRange = Math.round(clamp((parent.preScopeRange ?? 140) - 18, 115, 240));
+                child.holdPatience = Number(clamp((parent.holdPatience ?? 0.65) + 0.14, 0.25, 0.95).toFixed(2));
+                child.scopeZoomPref = rnd() < 0.65 ? 2 : 1;
+                child.note = `Role AWPer: Earlier Pre-Scope (Z${child.scopeZoomPref})`;
+            } else {
+                child.holdPatience = Number(clamp((parent.holdPatience ?? 0.65) + (rnd() - 0.5) * 0.24, 0.25, 0.95).toFixed(2));
+                child.postKillShiftBias = Number(clamp((parent.postKillShiftBias ?? 0.60) + (rnd() - 0.5) * 0.26, 0.20, 0.95).toFixed(2));
+                child.standoffAggro = Number(clamp((parent.standoffAggro ?? 0.55) + (rnd() - 0.5) * 0.24, 0.20, 0.90).toFixed(2));
+                child.unscopeCloseDist = Math.round(clamp((parent.unscopeCloseDist ?? 240) + (rnd() - 0.5) * 50, 175, 315));
+                child.pistolSwitchDist = rnd() < 0.25
+                    ? 0
+                    : Math.round(clamp((parent.pistolSwitchDist ?? 135) + (rnd() - 0.5) * 65, 0, 225));
+                child.preScopeRange = Math.round(clamp((parent.preScopeRange ?? 140) + (rnd() - 0.5) * 40, 115, 240));
+                child.scopeZoomPref = rnd() < 0.40 ? (parent.scopeZoomPref === 2 ? 1 : 2) : (parent.scopeZoomPref || 1);
+                child.cornerHoldSec = Number(clamp((parent.cornerHoldSec ?? 1.15) + (rnd() - 0.5) * 0.45, 0.55, 1.85).toFixed(2));
+                child.note = `Role AWPer (Unscope ${child.unscopeCloseDist}px / Z${child.scopeZoomPref})`;
+            }
+        }
+        return child;
+    };
+}
+
+function mutateSituational(phaseKey) {
+    return (parent, tags, nextId) => {
+        const child = { ...parent, id: `${phaseKey.slice(0, 2)}_${nextId}`, trials: 0, fitness: 0.50, lastUsedRound: -99, parentId: parent.id };
+        if (phaseKey === 'SMOKE_SURVIVAL') {
+            if (tags.includes('TAGGED_THEN_SPRAYED')) child.evacOnBlindTag = true;
+            else if (tags.includes('ELIMINATION_READ')) child.evacOnEliminationRead = true;
+            else {
+                child.evacOnBlindTag = rnd() < 0.7 ? true : !parent.evacOnBlindTag;
+                child.evacOnEliminationRead = rnd() < 0.7 ? true : !parent.evacOnEliminationRead;
+            }
+            child.note = `Smoke Adapt`;
+        } else if (phaseKey === 'POST_PLANT_T') {
+            child.smokeBaitMode = tags.includes('ELIMINATION_READ') ? 'EVAC_ON_ALLY_DEATH' : pick(SMOKE_BAIT_MODES);
+            child.repositionSec = Number(clamp((parent.repositionSec || 7.5) + (rnd() - 0.5) * 3.0, 5.0, 12.0).toFixed(1));
+            child.note = `Post-Plant (${child.smokeBaitMode})`;
+        } else {
+            child.fakeDefuseCap = clamp((parent.fakeDefuseCap ?? 1) + (rnd() < 0.5 ? 1 : -1), 0, 2);
+            child.smokeBeforeDefuse = rnd() < 0.75 ? true : !parent.smokeBeforeDefuse;
+            child.note = `Retake (${child.fakeDefuseCap} Fakes)`;
+        }
+        return child;
+    };
+}
+
+function mutateMicro(bucket) {
+    return (parent, tags, nextId) => {
+        const child = { ...parent, id: `M${bucket[0]}_${nextId}`, trials: 0, fitness: 0.50, parentId: parent.id };
+        if (tags.includes('PREDICTABILITY_READ')) {
+            child.peekStyle = rnd() < 0.6 ? 'WIDE_SWING' : 'SHOULDER_BAIT';
+            child.peekStepDist = child.peekStyle === 'WIDE_SWING' ? clamp(parent.peekStepDist + 10, 44, 66) : 22;
+            child.note = `Anti-PreAim (${child.peekStyle})`;
+        } else if (tags.includes('TRACER_OR_UTIL_LEAK')) {
+            child.burstCap = clamp((parent.burstCap || 5) - 1, 2, 8);
+            child.coverKiteBias = Number(clamp((parent.coverKiteBias || 0.6) + 0.15, 0.15, 0.95).toFixed(2));
+            child.note = 'Short Burst + Reposition';
+        } else {
+            child.burstCap = clamp(Math.round((parent.burstCap || 5) + (rnd() < 0.5 ? 1 : -1)), 2, 8);
+            child.strafeWindow = Number(clamp((parent.strafeWindow || 0.24) + (rnd() - 0.5) * 0.08, 0.16, 0.42).toFixed(2));
+            child.stopWindow = Number(clamp((parent.stopWindow || 0.20) + (rnd() - 0.5) * 0.06, 0.14, 0.34).toFixed(2));
+            child.crouchTapChance = Number(clamp((parent.crouchTapChance || 0.22) + (rnd() - 0.5) * 0.14, 0.0, 0.45).toFixed(2));
+            child.coverKiteBias = Number(clamp((parent.coverKiteBias || 0.65) + (rnd() - 0.5) * 0.20, 0.15, 0.95).toFixed(2));
+            if (rnd() < 0.35) child.peekStyle = pick(PEEK_STYLES);
+            child.note = `Micro Trial #${nextId}`;
+        }
+        return child;
+    };
+}
+
+function mutateCTDefuse(parent, tags, nextId) {
+    const child = {
+        ...parent,
+        id: `CTD_${nextId}`,
+        trials: 0,
+        fitness: 0.50,
+        lastUsedRound: -99,
+        parentId: parent.id
+    };
+
+    if (tags.includes('MISJUDGED_FAR_STICK')) {
+        child.farEnemyMarginSec = Number(clamp((parent.farEnemyMarginSec ?? 0.5) + 0.35, -0.2, 1.6).toFixed(2));
+        child.fakeCountCap = clamp((parent.fakeCountCap ?? 1) + (rnd() < 0.6 ? 1 : 0), 0, 2);
+        child.note = 'CT Defuse: Safer Far-Stick Margin';
+    } else if (tags.includes('COVER_FAILED_STICK')) {
+        child.coveredStickEnemyDist = Math.round(clamp((parent.coveredStickEnemyDist ?? 175) + 35, 115, 260));
+        child.minCoverAllies = rnd() < 0.65 ? 2 : 1;
+        child.stickMinHp = Math.round(clamp((parent.stickMinHp ?? 55) + 10, 35, 80));
+        child.note = 'CT Defuse: Stricter Cover Trust';
+    } else if (tags.includes('UNCOVERED_STICK_DEATH')) {
+        child.fakeCountCap = clamp((parent.fakeCountCap ?? 1) + 1, 1, 2);
+        child.fakeBaitRange = Math.round(clamp((parent.fakeBaitRange ?? 340) + 45, 220, 480));
+        child.stickProgressThreshold = Number(clamp((parent.stickProgressThreshold ?? 0.65) + 0.08, 0.45, 0.85).toFixed(2));
+        child.note = 'CT Defuse: Fake-Bait Nearby Enemy';
+    } else if (tags.includes('OVERFAKED_TIMEOUT')) {
+        child.fakeCountCap = clamp((parent.fakeCountCap ?? 1) - 1, 0, 2);
+        child.farEnemyMarginSec = Number(clamp((parent.farEnemyMarginSec ?? 0.5) - 0.30, -0.2, 1.6).toFixed(2));
+        child.coveredStickEnemyDist = Math.round(clamp((parent.coveredStickEnemyDist ?? 175) - 25, 115, 260));
+        child.note = 'CT Defuse: Commit Faster (Less Fake)';
+    } else {
+        child.farEnemyMarginSec = Number(clamp((parent.farEnemyMarginSec ?? 0.5) + (rnd() - 0.5) * 0.5, -0.2, 1.6).toFixed(2));
+        child.minCoverAllies = rnd() < 0.35 ? (parent.minCoverAllies === 1 ? 2 : 1) : (parent.minCoverAllies || 1);
+        child.coveredStickEnemyDist = Math.round(clamp((parent.coveredStickEnemyDist ?? 175) + (rnd() - 0.5) * 50, 115, 260));
+        child.fakeBaitRange = Math.round(clamp((parent.fakeBaitRange ?? 340) + (rnd() - 0.5) * 80, 220, 480));
+        child.fakeCountCap = clamp((parent.fakeCountCap ?? 1) + (rnd() < 0.4 ? (rnd() < 0.5 ? 1 : -1) : 0), 0, 2);
+        child.stickProgressThreshold = Number(clamp((parent.stickProgressThreshold ?? 0.65) + (rnd() - 0.5) * 0.14, 0.45, 0.85).toFixed(2));
+        child.stickMinHp = Math.round(clamp((parent.stickMinHp ?? 55) + (rnd() - 0.5) * 18, 35, 80));
+        child.note = `CT Defuse Trial #${nextId}`;
+    }
+    return child;
+}
+
+function mutateTPlant(parent, tags, nextId) {
+    const child = {
+        ...parent,
+        id: `TPL_${nextId}`,
+        trials: 0,
+        fitness: 0.50,
+        lastUsedRound: -99,
+        parentId: parent.id
+    };
+
+    if (tags.includes('CAUGHT_PLANTING')) {
+        child.safeEnemyDist = Math.round(clamp((parent.safeEnemyDist ?? 255) + 35, 175, 340));
+        child.fakePlantChance = Number(clamp((parent.fakePlantChance ?? 0.35) + 0.18, 0.0, 0.88).toFixed(2));
+        child.smokeBeforePlantBias = Number(clamp((parent.smokeBeforePlantBias ?? 0.80) + 0.12, 0.20, 1.0).toFixed(2));
+        child.note = 'T Plant: Bait Before Sticking';
+    } else if (tags.includes('COVER_FAILED_PLANT')) {
+        child.minCoverAllies = rnd() < 0.70 ? 2 : 1;
+        child.safeEnemyDist = Math.round(clamp((parent.safeEnemyDist ?? 255) + 30, 175, 340));
+        child.fakePlantChance = Number(clamp((parent.fakePlantChance ?? 0.35) + 0.12, 0.0, 0.88).toFixed(2));
+        child.note = 'T Plant: Require Stronger Cover';
+    } else if (tags.includes('OVERBAITED_NO_PLANT')) {
+        child.fakePlantChance = Number(clamp((parent.fakePlantChance ?? 0.35) - 0.22, 0.0, 0.88).toFixed(2));
+        child.fakeBaitHoldSec = Number(clamp((parent.fakeBaitHoldSec ?? 1.75) - 0.35, 1.0, 2.6).toFixed(2));
+        child.safeEnemyDist = Math.round(clamp((parent.safeEnemyDist ?? 255) - 25, 175, 340));
+        child.note = 'T Plant: Commit Plant Earlier';
+    } else {
+        child.minCoverAllies = rnd() < 0.35 ? (parent.minCoverAllies === 1 ? 2 : 1) : (parent.minCoverAllies || 1);
+        child.safeEnemyDist = Math.round(clamp((parent.safeEnemyDist ?? 255) + (rnd() - 0.5) * 60, 175, 340));
+        child.smokeBeforePlantBias = Number(clamp((parent.smokeBeforePlantBias ?? 0.80) + (rnd() - 0.5) * 0.25, 0.20, 1.0).toFixed(2));
+        child.fakePlantChance = Number(clamp((parent.fakePlantChance ?? 0.35) + (rnd() - 0.5) * 0.28, 0.0, 0.88).toFixed(2));
+        child.fakeBaitHoldSec = Number(clamp((parent.fakeBaitHoldSec ?? 1.75) + (rnd() - 0.5) * 0.55, 1.0, 2.6).toFixed(2));
+        child.fakeTriggerRange = Math.round(clamp((parent.fakeTriggerRange ?? 540) + (rnd() - 0.5) * 120, 320, 700));
+        child.note = `T Plant Trial #${nextId}`;
+    }
+    return child;
+}
+
+function mutateTAntiDefuse(parent, tags, nextId) {
+    const child = {
+        ...parent,
+        id: `TAD_${nextId}`,
+        trials: 0,
+        fitness: 0.50,
+        lastUsedRound: -99,
+        parentId: parent.id
+    };
+
+    if (tags.includes('BAITED_BY_FAKE_DEFUSE')) {
+        child.peekDelaySec = Number(clamp((parent.peekDelaySec ?? 0.5) + 0.45, 0.05, 2.1).toFixed(2));
+        child.scarePeekChance = Number(clamp((parent.scarePeekChance ?? 0.45) + 0.20, 0.0, 0.92).toFixed(2));
+        child.scareHoldSec = Number(clamp((parent.scareHoldSec ?? 0.34) - 0.05, 0.20, 0.58).toFixed(2));
+        child.note = 'T Anti-Defuse: Anti-Fake Delay & Scare';
+    } else if (tags.includes('DEFUSED_UNDISTURBED')) {
+        child.peekDelaySec = Number(clamp((parent.peekDelaySec ?? 0.5) - 0.45, 0.05, 2.1).toFixed(2));
+        child.scarePeekChance = Number(clamp((parent.scarePeekChance ?? 0.45) - 0.22, 0.0, 0.92).toFixed(2));
+        child.note = 'T Anti-Defuse: Faster Commit Contest';
+    } else if (tags.includes('SMOKE_SPRAY_MISSED')) {
+        child.smokeSweepRadius = Math.round(clamp((parent.smokeSweepRadius ?? 42) + 14, 22, 74));
+        child.smokeEdgeBias = Number(clamp((parent.smokeEdgeBias ?? 0.45) + (rnd() < 0.7 ? 0.22 : -0.22), 0.0, 0.92).toFixed(2));
+        child.smokeBurstShots = clamp((parent.smokeBurstShots ?? 5) + 1, 3, 8);
+        child.smokePauseSec = Number(clamp((parent.smokePauseSec ?? 0.65) - 0.12, 0.35, 1.05).toFixed(2));
+        child.note = 'T Anti-Defuse: Wider Off-Center Smoke Sweep';
+    } else if (tags.includes('LOST_DEFUSE_DUEL')) {
+        child.scarePeekChance = Number(clamp((parent.scarePeekChance ?? 0.45) + 0.16, 0.0, 0.92).toFixed(2));
+        child.peekDelaySec = Number(clamp((parent.peekDelaySec ?? 0.5) + 0.25, 0.05, 2.1).toFixed(2));
+        child.note = 'T Anti-Defuse: Safer Scare-Jiggle';
+    } else {
+        child.peekDelaySec = Number(clamp((parent.peekDelaySec ?? 0.5) + (rnd() - 0.5) * 0.65, 0.05, 2.1).toFixed(2));
+        child.scarePeekChance = Number(clamp((parent.scarePeekChance ?? 0.45) + (rnd() - 0.5) * 0.28, 0.0, 0.92).toFixed(2));
+        child.scareHoldSec = Number(clamp((parent.scareHoldSec ?? 0.34) + (rnd() - 0.5) * 0.14, 0.20, 0.58).toFixed(2));
+        child.smokeSweepRadius = Math.round(clamp((parent.smokeSweepRadius ?? 42) + (rnd() - 0.5) * 20, 22, 74));
+        child.smokeEdgeBias = Number(clamp((parent.smokeEdgeBias ?? 0.45) + (rnd() - 0.5) * 0.30, 0.0, 0.92).toFixed(2));
+        child.smokeBurstShots = clamp((parent.smokeBurstShots ?? 5) + (rnd() < 0.45 ? (rnd() < 0.5 ? 1 : -1) : 0), 3, 8);
+        child.smokePauseSec = Number(clamp((parent.smokePauseSec ?? 0.65) + (rnd() - 0.5) * 0.24, 0.35, 1.05).toFixed(2));
+        child.note = `T Anti-Defuse Trial #${nextId}`;
+    }
+    return child;
+}
+
+function mutatePrefireProbe(parent, tags, nextId) {
+    const child = {
+        ...parent,
+        id: `PFP_${nextId}`,
+        trials: 0,
+        fitness: 0.50,
+        lastUsedRound: -99,
+        parentId: parent.id
+    };
+
+    if (tags.includes('PREFIRE_LEAKED_POS')) {
+        child.minHotCount = clamp((parent.minHotCount ?? 2) + (rnd() < 0.6 ? 1 : 0), 1, 3);
+        child.prefireChance = Number(clamp((parent.prefireChance ?? 0.50) - 0.16, 0.18, 0.92).toFixed(2));
+        child.burstShots = clamp((parent.burstShots ?? 2) - 1, 1, 4);
+        child.minClipRatio = Number(clamp((parent.minClipRatio ?? 0.40) + 0.08, 0.28, 0.65).toFixed(2));
+        child.probeCooldownSec = Number(clamp((parent.probeCooldownSec ?? 2.0) + 0.40, 1.1, 3.5).toFixed(2));
+        child.note = 'Pre-Fire: Stricter Stealth Discipline';
+    } else if (tags.includes('PREFIRE_TOO_PASSIVE')) {
+        child.minHotCount = clamp((parent.minHotCount ?? 2) - 1, 1, 3);
+        child.prefireChance = Number(clamp((parent.prefireChance ?? 0.50) + 0.18, 0.18, 0.92).toFixed(2));
+        child.burstShots = clamp((parent.burstShots ?? 2) + 1, 1, 4);
+        child.probeRange = Math.round(clamp((parent.probeRange ?? 470) + 45, 340, 580));
+        child.soundProbeBias = Number(clamp((parent.soundProbeBias ?? 0.50) + 0.14, 0.18, 0.88).toFixed(2));
+        child.note = 'Pre-Fire: Punish Repeated Hot-Angles';
+    } else {
+        child.minHotCount = rnd() < 0.35 ? clamp((parent.minHotCount ?? 2) + (rnd() < 0.5 ? 1 : -1), 1, 3) : (parent.minHotCount ?? 2);
+        child.prefireChance = Number(clamp((parent.prefireChance ?? 0.50) + (rnd() - 0.5) * 0.26, 0.18, 0.92).toFixed(2));
+        child.burstShots = clamp((parent.burstShots ?? 2) + (rnd() < 0.45 ? (rnd() < 0.5 ? 1 : -1) : 0), 1, 4);
+        child.probeCooldownSec = Number(clamp((parent.probeCooldownSec ?? 2.0) + (rnd() - 0.5) * 0.70, 1.1, 3.5).toFixed(2));
+        child.minClipRatio = Number(clamp((parent.minClipRatio ?? 0.40) + (rnd() - 0.5) * 0.14, 0.28, 0.65).toFixed(2));
+        child.probeRange = Math.round(clamp((parent.probeRange ?? 470) + (rnd() - 0.5) * 85, 340, 580));
+        child.soundProbeBias = Number(clamp((parent.soundProbeBias ?? 0.50) + (rnd() - 0.5) * 0.26, 0.18, 0.88).toFixed(2));
+        child.note = `Pre-Fire Probe Trial #${nextId}`;
+    }
+    return child;
+}
+
+function mutateEmergentRule(parent, tags, nextId) {
+    const pickCompatibleConds = (seedList) => {
+        const chosen = [];
+        const usedGroups = new Set();
+        const tryAdd = (c) => {
+            if (!c || chosen.includes(c)) return false;
+            const grp = CONDITION_GROUP[c];
+            if (grp && usedGroups.has(grp)) return false;
+            chosen.push(c);
+            if (grp) usedGroups.add(grp);
+            return true;
+        };
+
+        for (let i = 0; i < seedList.length; i++) tryAdd(seedList[i]);
+        const targetCount = rnd() < 0.65 ? 2 : 3;
+        let guard = 0;
+        while (chosen.length < targetCount && guard++ < 25) {
+            tryAdd(pick(CONDITION_VOCAB));
+        }
+        return chosen;
+    };
+
+    const seed = (rnd() < 0.45 || !parent?.conditions?.length)
+        ? []
+        : parent.conditions.slice(0, Math.max(1, parent.conditions.length - 1));
+    const condArr = pickCompatibleConds(seed);
+    const action = (rnd() < 0.65 || !parent?.action) ? pick(ACTION_VOCAB) : parent.action;
+
+    const sig = `${condArr.slice().sort().join('+')}=>${action}`;
+    const exists = (brain.emergentRules || []).some(r =>
+        `${(r.conditions || []).slice().sort().join('+')}=>${r.action}` === sig
+    );
+    if (exists) return null;
+
+    return {
+        id: `ER_${nextId}`,
+        conditions: condArr,
+        action,
+        trials: 0,
+        fitness: 0.50,
+        note: `IF ${condArr.join('+')} -> ${action}`
+    };
+}
+
+function promoteReflectedRule(ruleSpec) {
+    if (!ruleSpec || !Array.isArray(ruleSpec.conditions) || !ruleSpec.action) return;
+    const pool = brain.emergentRules;
+    const sig = `${ruleSpec.conditions.slice().sort().join('+')}=>${ruleSpec.action}`;
+    const existing = pool.find(r => `${(r.conditions || []).slice().sort().join('+')}=>${r.action}` === sig);
+    if (existing) {
+        existing.fitness = clamp((existing.fitness || 0.5) + 0.10, 0.1, 0.98);
+        return;
+    }
+    if (pool.length >= EMERGENT_RULE_CAP) {
+        pool.sort((a, b) => (b.fitness || 0) - (a.fitness || 0));
+        pool.pop();
+    }
+    pool.push({
+        id: `ER_${++brain.nextId}`,
+        conditions: ruleSpec.conditions.slice(),
+        action: ruleSpec.action,
+        trials: 1,
+        fitness: 0.66,
+        createdRound: brain.roundsProcessed,
+        note: ruleSpec.note || 'System-2 Promoted Rule'
+    });
+    brain.totalMutations++;
+    triggerTeamMutationPopup('BOTH', 'GEN', 'GENERATED', `GEN_PROM_${brain.nextId}`);
+}
+
+function updateEnemyMacroProfileAtRoundEnd() {
+    const prof = brain.enemyMacroProfile;
+    if (!prof) return;
+    const lr = 0.22;
+
+    const tObs = roundCtx.enemyObs.T;
+    const tSiteTotal = tObs.siteAContacts + tObs.siteBContacts;
+    const plantedSite = c4State.plantSite;
+    if (tSiteTotal > 0 || plantedSite) {
+        const hitA = plantedSite === 'A' ? 1 : (plantedSite === 'B' ? 0 : (tObs.siteAContacts / Math.max(1, tSiteTotal)));
+        const hitB = 1 - hitA;
+        prof.T.siteABias = Number((prof.T.siteABias * (1 - lr) + hitA * lr).toFixed(3));
+        prof.T.siteBBias = Number((prof.T.siteBBias * (1 - lr) + hitB * lr).toFixed(3));
+        const wasRush = tObs.firstContactSec !== null && tObs.firstContactSec <= 13.0 ? 1 : 0;
+        prof.T.rushRate = Number((prof.T.rushRate * (1 - lr) + wasRush * lr).toFixed(3));
+        prof.T.splitRate = Number((prof.T.splitRate * (1 - lr) + (tObs.sawSplit ? 1 : 0) * lr).toFixed(3));
+        prof.T.fakeRate = Number((prof.T.fakeRate * (1 - lr) + (tObs.sawFake ? 1 : 0) * lr).toFixed(3));
+        prof.T.samples = (prof.T.samples || 0) + 1;
+    }
+
+    const ctObs = roundCtx.enemyObs.CT;
+    const ctTotal = ctObs.siteAContacts + ctObs.siteBContacts;
+    if (ctTotal > 0 || ctObs.fastRotates > 0 || ctObs.earlyInfoPush) {
+        if (ctTotal > 0) {
+            const ctA = ctObs.siteAContacts / ctTotal;
+            const ctB = ctObs.siteBContacts / ctTotal;
+            prof.CT.siteABias = Number((prof.CT.siteABias * (1 - lr) + ctA * lr).toFixed(3));
+            prof.CT.siteBBias = Number((prof.CT.siteBBias * (1 - lr) + ctB * lr).toFixed(3));
+            const stacked = Math.abs(ctObs.siteAContacts - ctObs.siteBContacts) >= 2 ? 1 : 0;
+            prof.CT.stackRate = Number((prof.CT.stackRate * (1 - lr) + stacked * lr).toFixed(3));
+        }
+        prof.CT.fastRotateRate = Number((prof.CT.fastRotateRate * (1 - lr) + (ctObs.fastRotates > 0 ? 1 : 0) * lr).toFixed(3));
+        prof.CT.infoPushRate = Number((prof.CT.infoPushRate * (1 - lr) + (ctObs.earlyInfoPush ? 1 : 0) * lr).toFixed(3));
+        prof.CT.samples = (prof.CT.samples || 0) + 1;
+    }
+}
+
+function scoreAndEvolveRoles(tWon, ctWon, allTags) {
+    let newestNote = null;
+    const roundElapsed = Math.max(1, 115 - (matchState.roundTimer || 0));
+
+    roundCtx.botStats.forEach(st => {
+        if (!st || !st.roleGene) return;
+        const won = st.team === 'T' ? tWon : ctWon;
+        const survived = !st.died;
+        const aliveTime = survived ? roundElapsed : st.deathElapsed;
+        const dmgNorm = clamp(st.dmgDealt / 110, 0, 1);
+        const killScore = clamp(st.kills / 2, 0, 1);
+        let roleFit = 0.5;
+
+        if (st.archetype === 'ENTRY') {
+            const tradeScore = survived ? 0.85 : (st.diedWithTradeAlly ? 0.80 : 0.15);
+            roleFit = 0.35 * dmgNorm + 0.30 * killScore + 0.20 * tradeScore + 0.15 * (won ? 1 : 0);
+        } else if (st.archetype === 'SUPPORT') {
+            const utilScore = clamp(st.utilUsed / 2, 0, 1);
+            const liveScore = survived ? 1.0 : clamp(aliveTime / 35, 0, 0.8);
+            roleFit = 0.32 * utilScore + 0.25 * liveScore + 0.23 * dmgNorm + 0.20 * (won ? 1 : 0);
+        } else if (st.archetype === 'ANCHOR') {
+            const stallScore = survived ? 1.0 : clamp(aliveTime / 42, 0, 1);
+            roleFit = 0.40 * stallScore + 0.25 * dmgNorm + 0.15 * killScore + 0.20 * (won ? 1 : 0);
+        } else {
+            const survScore = survived ? 1.0 : (st.diedIsolated ? 0.10 : 0.45);
+            roleFit = 0.35 * killScore + 0.30 * survScore + 0.20 * dmgNorm + 0.15 * (won ? 1 : 0);
+        }
+
+        roleFit = clamp(roleFit, 0.05, 0.98);
+        const isBotOnlyTeam = st.team !== world.playerTeam;
+        const weight = isBotOnlyTeam ? 1.0 : 0.65;
+        const g = st.roleGene;
+        g.trials = (g.trials || 0) + weight;
+        const alpha = (g.trials <= 3 ? 0.34 : 0.18) * weight;
+        g.fitness = clamp(g.fitness * (1 - alpha) + roleFit * alpha, 0.05, 0.98);
+    });
+
+    for (const rk of ROLE_KEYS) {
+        const rkTags = rk === 'AWPER' ? [...(roundCtx.awpFailureTags || []), ...allTags] : allTags;
+        const m = evolvePool(brain.roles[rk], ROLE_CAP, mutateRole(rk), rkTags, PROBATION_TRIALS);
+        if (m) {
+            newestNote = m.note;
+            triggerRoleMutationPopup(rk, 'GENERATED', `GEN_${m.id}`);
+        }
+    }
+    return newestNote;
+}
+
+function finalizeRoundReflection() {
+    if (!isEvolutionActive()) return;
+    loadBrain();
+    brain.roundsProcessed++;
+    brain.generation++;
+
+    const tAlive = (world.livingT || []).length;
+    const ctScored = (matchState.ctScore || 0) > (roundCtx.startCtScore || 0);
+    const tScored = (matchState.tScore || 0) > (roundCtx.startTScore || 0);
+    const ctWon = ctScored
+        ? true
+        : (tScored ? false : ((tAlive === 0 && !c4State.isPlanted) || (!c4State.isPlanted && (matchState.roundTimer || 0) <= 0.1)));
+    const tWon = !ctWon;
+    const timeUsed = clamp((115 - (matchState.roundTimer || 0)) / 90, 0, 1);
+
+    updateEnemyMacroProfileAtRoundEnd();
+
+    const sys2 = runRoundSelfReflection(tWon, ctWon);
+    if (sys2.promotedRules?.length) {
+        sys2.promotedRules.forEach(promoteReflectedRule);
+    }
+
+    let newestNote = null;
+
+    for (const side of ['T', 'CT']) {
+        const won = side === 'T' ? tWon : ctWon;
+        const objScore = side === 'T'
+            ? (c4State.isPlanted ? 1.0 : (won ? 0.8 : 0.1))
+            : (ctWon && c4State.plantSite ? 1.0 : (!c4State.isPlanted && won ? 0.9 : 0.2));
+        const dmgDealt = roundCtx.teamDamageDealt[side] || 0;
+        const dmgTaken = Math.max(100, roundCtx.teamDamageTaken[side] || 100);
+        const dmgRatio = clamp(dmgDealt / (dmgDealt + dmgTaken), 0, 1);
+
+        const roundFitness = clamp(
+            0.45 * (won ? 1.0 : 0.0) +
+            0.25 * objScore +
+            0.15 * timeUsed +
+            0.15 * dmgRatio,
+            0.05, 1.0
+        );
+
+        const humanTeamScale = side === world.playerTeam ? 0.35 : 1.0;
+        const blameScale = (!won && sys2.blame[side] === 'MICRO_FAIL') ? 0.35 : 1.0;
+
+        const activeMacro = roundCtx.activeMacro[side];
+        if (activeMacro) {
+            activeMacro.trials = (activeMacro.trials || 0) + humanTeamScale;
+            if (won) activeMacro.wins = (activeMacro.wins || 0) + humanTeamScale;
+            const alpha = (activeMacro.trials <= 3 ? 0.36 : 0.20) * blameScale * humanTeamScale;
+            activeMacro.fitness = activeMacro.fitness * (1 - alpha) + roundFitness * alpha;
+        }
+
+        const tags = roundCtx.failureTags[side] || [];
+        const mutated = evolvePool(brain.macro[side], MACRO_CAP, mutateMacro, tags, PROBATION_TRIALS);
+        if (mutated) {
+            newestNote = mutated.note;
+            triggerTeamMutationPopup(side, side, 'GENERATED', `GEN_${mutated.id}`);
+        }
+    }
+
+    const allTags = [...roundCtx.failureTags.T, ...roundCtx.failureTags.CT];
+    const roleNote = scoreAndEvolveRoles(tWon, ctWon, allTags);
+    if (roleNote) newestNote = roleNote;
+
+    if (c4State.isPlanted || c4State.plantSite) {
+        const pp = roundCtx.activeSit.POST_PLANT_T;
+        if (pp) {
+            pp.trials = (pp.trials || 0) + 1;
+            pp.fitness = pp.fitness * 0.78 + (tWon ? 0.95 : 0.15) * 0.22;
+            const m = evolvePool(brain.situational.POST_PLANT_T, SITUATIONAL_CAP, mutateSituational('POST_PLANT_T'), roundCtx.failureTags.T, PROBATION_TRIALS);
+            if (m) {
+                newestNote = m.note;
+                triggerTeamMutationPopup('T', 'T', 'GENERATED', `GEN_${m.id}`);
+            }
+        }
+        const rt = roundCtx.activeSit.RETAKE_CT;
+        if (rt) {
+            rt.trials = (rt.trials || 0) + 1;
+            rt.fitness = rt.fitness * 0.78 + (ctWon ? 0.95 : 0.15) * 0.22;
+            const m = evolvePool(brain.situational.RETAKE_CT, SITUATIONAL_CAP, mutateSituational('RETAKE_CT'), roundCtx.failureTags.CT, PROBATION_TRIALS);
+            if (m) {
+                newestNote = m.note;
+                triggerTeamMutationPopup('CT', 'CT', 'GENERATED', `GEN_${m.id}`);
+            }
+        }
+    }
+
+    if (roundCtx.ctDefuse?.attempted && roundCtx.activeCTDefuse) {
+        const ctd = roundCtx.activeCTDefuse;
+        const dTags = roundCtx.ctDefuse.failureTags.slice();
+        if (!ctWon && roundCtx.ctDefuse.fakeDecisions > 0 && dTags.length === 0) {
+            dTags.push('OVERFAKED_TIMEOUT');
+        }
+        const defuseFit = clamp(
+            (ctWon ? 0.92 : 0.14) +
+            (roundCtx.ctDefuse.baitKillAfterFake ? 0.12 : 0) -
+            (dTags.length > 0 ? 0.12 : 0),
+            0.05, 0.98
+        );
+        ctd.trials = (ctd.trials || 0) + 1;
+        const alpha = ctd.trials <= 3 ? 0.34 : 0.20;
+        ctd.fitness = ctd.fitness * (1 - alpha) + defuseFit * alpha;
+        const m = evolvePool(brain.ctDefuse, CT_DEFUSE_CAP, mutateCTDefuse, dTags, PROBATION_TRIALS);
+        if (m) {
+            newestNote = m.note;
+            triggerTeamMutationPopup('CT', 'CT', 'GENERATED', `GEN_${m.id}`);
+        }
+    }
+
+    if (roundCtx.tPlant?.attempted && roundCtx.activeTPlant) {
+        const tpl = roundCtx.activeTPlant;
+        const pTags = roundCtx.tPlant.failureTags.slice();
+        if (!roundCtx.tPlant.plantCompleted && !tWon && roundCtx.tPlant.fakeDecisions > 0 && pTags.length === 0) {
+            pTags.push('OVERBAITED_NO_PLANT');
+        }
+        const plantFit = clamp(
+            (roundCtx.tPlant.plantCompleted ? 0.58 : 0.12) +
+            (tWon ? 0.30 : 0.0) +
+            (roundCtx.tPlant.baitKillAfterFake ? 0.18 : 0.0) -
+            (pTags.length > 0 ? 0.16 : 0.0),
+            0.05, 0.98
+        );
+        tpl.trials = (tpl.trials || 0) + 1;
+        const alpha = tpl.trials <= 3 ? 0.34 : 0.20;
+        tpl.fitness = tpl.fitness * (1 - alpha) + plantFit * alpha;
+        const m = evolvePool(brain.tPlant, T_PLANT_CAP, mutateTPlant, pTags, PROBATION_TRIALS);
+        if (m) {
+            newestNote = m.note;
+            triggerTeamMutationPopup('T', 'T', 'GENERATED', `GEN_${m.id}`);
+        }
+    }
+
+    if (roundCtx.tAntiDefuse?.contested && roundCtx.activeTAntiDefuse) {
+        const tad = roundCtx.activeTAntiDefuse;
+        const adTags = roundCtx.tAntiDefuse.failureTags.slice();
+        if (ctWon && tAlive > 0) {
+            if (roundCtx.tAntiDefuse.smokeSprays > 0 && roundCtx.tAntiDefuse.smokeHits === 0) {
+                adTags.push('SMOKE_SPRAY_MISSED');
+            } else if (adTags.length === 0) {
+                adTags.push('DEFUSED_UNDISTURBED');
+            }
+        }
+        const adFit = clamp(
+            (tWon ? 0.86 : 0.14) +
+            (roundCtx.tAntiDefuse.defuserKilled ? 0.14 : 0.0) +
+            (roundCtx.tAntiDefuse.smokeHits > 0 ? 0.10 : 0.0) -
+            (adTags.length > 0 ? 0.14 : 0.0),
+            0.05, 0.98
+        );
+        tad.trials = (tad.trials || 0) + 1;
+        const alpha = tad.trials <= 3 ? 0.34 : 0.20;
+        tad.fitness = tad.fitness * (1 - alpha) + adFit * alpha;
+        const m = evolvePool(brain.tAntiDefuse, T_ANTIDEFUSE_CAP, mutateTAntiDefuse, adTags, PROBATION_TRIALS);
+        if (m) {
+            newestNote = m.note;
+            triggerTeamMutationPopup('T', 'T', 'GENERATED', `GEN_${m.id}`);
+        }
+    }
+
+    if (roundCtx.activePrefireProbe &&
+        ((roundCtx.prefireProbe?.probesMade || 0) > 0 || (roundCtx.prefireProbe?.failureTags?.length || 0) > 0)) {
+        const pfp = roundCtx.activePrefireProbe;
+        const pfTags = (roundCtx.prefireProbe.failureTags || []).slice();
+        const probes = Math.max(1, roundCtx.prefireProbe.probesMade || 0);
+        const hitRate = clamp((roundCtx.prefireProbe.probeHits || 0) / probes, 0, 1);
+        const pfFit = clamp(
+            0.46 +
+            0.30 * hitRate +
+            (roundCtx.prefireProbe.probeKills > 0 ? 0.24 : 0) -
+            (pfTags.includes('PREFIRE_LEAKED_POS') ? 0.24 : 0) -
+            (pfTags.includes('PREFIRE_TOO_PASSIVE') ? 0.16 : 0),
+            0.05, 0.98
+        );
+        pfp.trials = (pfp.trials || 0) + 1;
+        const alpha = pfp.trials <= 3 ? 0.34 : 0.20;
+        pfp.fitness = pfp.fitness * (1 - alpha) + pfFit * alpha;
+        const m = evolvePool(brain.prefireProbe, PREFIRE_PROBE_CAP, mutatePrefireProbe, pfTags, PROBATION_TRIALS);
+        if (m) {
+            newestNote = m.note;
+            triggerTeamMutationPopup('BOTH', 'GEN', 'GENERATED', `GEN_${m.id}`);
+        }
+    }
+
+    const sm = roundCtx.activeSit.SMOKE_SURVIVAL;
+    if (sm) {
+        const hadSmokeFail = allTags.includes('TAGGED_THEN_SPRAYED') || allTags.includes('ELIMINATION_READ');
+        sm.trials = (sm.trials || 0) + 1;
+        sm.fitness = sm.fitness * 0.80 + (hadSmokeFail ? 0.15 : 0.80) * 0.20;
+        const m = evolvePool(brain.situational.SMOKE_SURVIVAL, SITUATIONAL_CAP, mutateSituational('SMOKE_SURVIVAL'), allTags, PROBATION_TRIALS);
+        if (m) {
+            newestNote = m.note;
+            triggerTeamMutationPopup('BOTH', 'GEN', 'GENERATED', `GEN_${m.id}`);
+        }
+    }
+
+    for (const bucket of ['CLOSE', 'MID', 'LONG']) {
+        const m = evolvePool(brain.micro[bucket], MICRO_CAP, mutateMicro(bucket), allTags, MICRO_PROBATION_TRIALS);
+        if (m) {
+            newestNote = m.note;
+            triggerTeamMutationPopup('BOTH', 'GEN', 'GENERATED', `GEN_${m.id}`);
+        }
+    }
+
+    const newRule = evolvePool(brain.emergentRules, EMERGENT_RULE_CAP, mutateEmergentRule, allTags, MICRO_PROBATION_TRIALS);
+    if (newRule) {
+        newestNote = newRule.note;
+        triggerTeamMutationPopup('BOTH', 'GEN', 'GENERATED', `GEN_${newRule.id}`);
+    }
+
+    if (newestNote) {
+        brain.lastAdaptationNote = newestNote;
+    } else if (allTags.length > 0) {
+        brain.lastAdaptationNote = `Reflected: ${allTags[0]}`;
+    }
+
+    saveBrain();
+}
+
+export function syncEvolutionRoundState() {
+    if (!isEvolutionActive()) return;
+    loadBrain();
+
+    const curKey = `${world.matchSeed || 0}_${matchState.roundNumber || 1}`;
+
+    if (matchState.roundPhase === 'ROUND_END' && roundCtx.roundKey && roundCtx.finalizedKey !== roundCtx.roundKey) {
+        roundCtx.finalizedKey = roundCtx.roundKey;
+        finalizeRoundReflection();
+        return;
+    }
+
+    if (roundCtx.roundKey !== curKey && (matchState.roundPhase === 'COMBAT' || matchState.roundPhase === 'BUY_TIME')) {
+        ensureRoundContextStarted();
+        getActiveMacroPlaybook('T');
+        getActiveMacroPlaybook('CT');
+        getActiveSituationalTactic('SMOKE_SURVIVAL');
+        getActiveSituationalTactic('POST_PLANT_T');
+        getActiveSituationalTactic('RETAKE_CT');
+        getActiveCTDefuseTactic();
+        getActiveTPlantTactic();
+        getActiveTAntiDefuseTactic();
+        getActivePrefireProbeTactic();
+    }
+}
+
+if (typeof window !== 'undefined') {
+    window.getBotEvolutionReport = () => {
+        const b = loadBrain();
+        console.log('=== DOOM BOT EVOLUTION REPORT ===', {
+            uiStatus: getEvolutionUIStatus(),
+            enemyMacroProfile: b.enemyMacroProfile,
+            topTCalls: b.macro.T.slice(0, 5),
+            topCTCalls: b.macro.CT.slice(0, 5),
+            roles: b.roles,
+            topCTDefuse: (b.ctDefuse || []).slice(0, 5),
+            topTPlant: (b.tPlant || []).slice(0, 5),
+            topTAntiDefuse: (b.tAntiDefuse || []).slice(0, 5),
+            topPrefireProbe: (b.prefireProbe || []).slice(0, 5),
+            reloadDiscipline: b.reloadDiscipline,
+            emergentRules: b.emergentRules,
+            discoveredSpots: b.discoveredSpots,
+            recentReflections: b.recentReflections
+        });
+        return b;
+    };
+}
