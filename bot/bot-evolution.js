@@ -1,3 +1,4 @@
+
 /* ==========================================================================
    DOOM-ONLY CROSS-GAME EVOLUTIONARY BOT BRAIN (SYSTEM 1)
    3-Layer Symmetric Architecture (Supplements Base Third-System AI):
@@ -580,18 +581,7 @@ function makeDefaultBrain() {
             caughtPinPulled: 0,
             teamFlashes: 0,
             highImpactThrows: 0,
-            disengageStalls: 0,
-            wastedThrows: 0,
-            utilIntent: {
-                MOLOTOV:   { engageBias: 0.65, disengageBias: 0.74 },
-                HEGRENADE: { engageBias: 0.65, disengageBias: 0.70 },
-                FLASH:     { engageBias: 0.72, disengageBias: 0.62 },
-                SMOKE:     { engageBias: 0.60, disengageBias: 0.76 }
-            }
-        },
-        contactTimings: {
-            CT: [],
-            T: []
+            wastedThrows: 0
         },
         rearDiscipline: {
             rearCheckIntervalSec: 5.5,
@@ -728,29 +718,8 @@ function hydrateBrainUpgrade(parsed) {
             caughtPinPulled: 0,
             teamFlashes: 0,
             highImpactThrows: 0,
-            disengageStalls: 0,
-            wastedThrows: 0,
-            utilIntent: {
-                MOLOTOV:   { engageBias: 0.65, disengageBias: 0.74 },
-                HEGRENADE: { engageBias: 0.65, disengageBias: 0.70 },
-                FLASH:     { engageBias: 0.72, disengageBias: 0.62 },
-                SMOKE:     { engageBias: 0.60, disengageBias: 0.76 }
-            }
+            wastedThrows: 0
         };
-    } else {
-        if (!Number.isFinite(parsed.utilityDiscipline.disengageStalls)) parsed.utilityDiscipline.disengageStalls = 0;
-        if (!parsed.utilityDiscipline.utilIntent) {
-            parsed.utilityDiscipline.utilIntent = {
-                MOLOTOV:   { engageBias: 0.65, disengageBias: 0.74 },
-                HEGRENADE: { engageBias: 0.65, disengageBias: 0.70 },
-                FLASH:     { engageBias: 0.72, disengageBias: 0.62 },
-                SMOKE:     { engageBias: 0.60, disengageBias: 0.76 }
-            };
-        }
-    }
-
-    if (!parsed.contactTimings || !Array.isArray(parsed.contactTimings.CT) || !Array.isArray(parsed.contactTimings.T)) {
-        parsed.contactTimings = { CT: [], T: [] };
     }
 
     if (!parsed.rearDiscipline) {
@@ -1080,8 +1049,6 @@ const roundCtx = {
     failureTagsByRole: { ENTRY: [], SUPPORT: [], ANCHOR: [], AWPER: [] },
     awpFailureTags: [],
     pendingUtilityThrows: [],
-    recordedContactEnemies: { CT: new Set(), T: new Set() },
-    proactiveCounterClaimed: { CT: new Set(), T: new Set() },
     smokeWaitsT: 0,
     lastAllyDeathTime: { T: -99, CT: -99 },
     lastAllyDeathPos: { T: null, CT: null }
@@ -1172,8 +1139,6 @@ function ensureRoundContextStarted() {
     roundCtx.failureTagsByRole = { ENTRY: [], SUPPORT: [], ANCHOR: [], AWPER: [] };
     roundCtx.awpFailureTags = [];
     roundCtx.pendingUtilityThrows = [];
-    roundCtx.recordedContactEnemies = { CT: new Set(), T: new Set() };
-    roundCtx.proactiveCounterClaimed = { CT: new Set(), T: new Set() };
     roundCtx.smokeWaitsT = 0;
     roundCtx.lastAllyDeathTime = { T: -99, CT: -99 };
     roundCtx.lastAllyDeathPos = { T: null, CT: null };
@@ -1742,13 +1707,6 @@ export function getEffectiveReloadConfig() {
     };
 }
 
-const DEFAULT_UTIL_INTENT = {
-    MOLOTOV:   { engageBias: 0.65, disengageBias: 0.74 },
-    HEGRENADE: { engageBias: 0.65, disengageBias: 0.70 },
-    FLASH:     { engageBias: 0.72, disengageBias: 0.62 },
-    SMOKE:     { engageBias: 0.60, disengageBias: 0.76 }
-};
-
 export function getEffectiveUtilityConfig(bot = null) {
     if (!isEvolutionActive()) {
         return {
@@ -1757,8 +1715,7 @@ export function getEffectiveUtilityConfig(bot = null) {
             flashAllyBuffer: 340,
             requireCoverUnderFire: true,
             utilLeadBias: 0.65,
-            utilTimingShift: 0,
-            utilIntent: DEFAULT_UTIL_INTENT
+            utilTimingShift: 0
         };
     }
     const b = loadBrain();
@@ -1772,111 +1729,8 @@ export function getEffectiveUtilityConfig(bot = null) {
         flashAllyBuffer: Math.round(clamp(ud.flashAllyBuffer ?? 340, 300, 440)),
         requireCoverUnderFire: ud.requireCoverUnderFire !== false,
         utilLeadBias: clamp(roleLead, 0.25, 0.98),
-        utilTimingShift: clamp(roleShift, -2.0, 1.5),
-        utilIntent: ud.utilIntent || DEFAULT_UTIL_INTENT
+        utilTimingShift: clamp(roleShift, -2.0, 1.5)
     };
-}
-
-// Variance-Aware Enemy Contact Timing Memory: learns repeatable early/mid-round timings WITHOUT cheating on tempo delays
-export function recordContactTimingObservation(observerTeam, enemy, x, y) {
-    if (!isEvolutionActive() || !observerTeam || !enemy || c4State.isPlanted) return;
-    if (matchState.roundPhase !== 'COMBAT') return;
-    ensureRoundContextStarted();
-    loadBrain();
-
-    const elapsed = Math.max(0, 115 - (matchState.roundTimer || 0));
-    if (elapsed < 2.0 || elapsed > 65.0) return;
-
-    const seenSet = roundCtx.recordedContactEnemies?.[observerTeam];
-    const enemyKey = enemy.id ?? (enemy === world.player ? 'PLAYER' : `${Math.round(x / 80)}_${Math.round(y / 80)}`);
-    if (seenSet) {
-        if (seenSet.has(enemyKey)) return;
-        seenSet.add(enemyKey);
-    }
-
-    const list = brain.contactTimings?.[observerTeam];
-    if (!Array.isArray(list)) return;
-
-    const isPlayer = enemy === world.player;
-    const weight = isPlayer ? 1.0 : 0.35;
-    const existing = list.find(sp => Math.hypot(sp.x - x, sp.y - y) < 175);
-
-    if (existing) {
-        const timeDelta = Math.abs(elapsed - existing.avgTime);
-        const lr = isPlayer ? 0.38 : 0.16;
-        existing.x = Math.round(existing.x * (1 - lr * 0.6) + x * (lr * 0.6));
-        existing.y = Math.round(existing.y * (1 - lr * 0.6) + y * (lr * 0.6));
-        existing.avgDev = Number(clamp((existing.avgDev ?? 1.5) * (1 - lr) + timeDelta * lr, 0.4, 14.0).toFixed(2));
-        existing.avgTime = Number((existing.avgTime * (1 - lr) + elapsed * lr).toFixed(2));
-        existing.samples = Number(Math.min(12, (existing.samples || 1) + weight).toFixed(2));
-        existing.lastRound = brain.roundsProcessed + 1;
-        existing.wastedPreThrows = 0;
-    } else {
-        list.push({
-            id: `CTM_${++brain.nextId}`,
-            x: Math.round(x),
-            y: Math.round(y),
-            avgTime: Number(elapsed.toFixed(2)),
-            avgDev: 1.6,
-            samples: weight,
-            lastRound: brain.roundsProcessed + 1,
-            wastedPreThrows: 0
-        });
-        if (list.length > 8) {
-            list.sort((a, b) => (b.samples || 0) - (a.samples || 0));
-            list.length = 8;
-        }
-    }
-}
-
-export function getProactiveCounterContactTarget(bot, roundElapsed) {
-    if (!isEvolutionActive() || !bot || !bot.isBot || c4State.isPlanted) return null;
-    ensureRoundContextStarted();
-    loadBrain();
-
-    const list = brain.contactTimings?.[bot.team];
-    if (!Array.isArray(list) || list.length === 0) return null;
-
-    const claimed = roundCtx.proactiveCounterClaimed?.[bot.team];
-    const teamAllies = (bot.team === 'CT' ? world.livingCT : world.livingT) || [];
-    let best = null;
-    let bestScore = -Infinity;
-
-    for (let i = 0; i < list.length; i++) {
-        const sp = list[i];
-        if (!sp || (claimed && claimed.has(sp.id))) continue;
-        // Only pre-throw when enemy timing is genuinely repeatable (samples >= 1.8 & low timing variance <= 3.0s)
-        if ((sp.samples || 0) < 1.8 || (sp.avgDev ?? 9) > 3.0 || (sp.wastedPreThrows || 0) >= 2) continue;
-
-        const winStart = Math.max(2.0, sp.avgTime - 2.2);
-        const winEnd = sp.avgTime + 0.65;
-        if (roundElapsed < winStart || roundElapsed > winEnd) continue;
-
-        const dist = Math.hypot(sp.x - bot.x, sp.y - bot.y);
-        if (dist < 165 || dist > 760) continue;
-
-        // If a closer non-AWP SUPPORT ally with disengage utility is nearby, let them take the 1 proactive pre-throw
-        const hasCloserSupport = bot.archetype !== 'SUPPORT' && teamAllies.some(a =>
-            a && a !== bot && a.isBot && !a.isDead &&
-            a.archetype === 'SUPPORT' &&
-            (a.hasMolotov || a.hasHE || a.hasSmoke) &&
-            Math.hypot(sp.x - a.x, sp.y - a.y) < dist - 40
-        );
-        if (hasCloserSupport) continue;
-
-        const score = (sp.samples * 35) - (sp.avgDev * 18) - dist * 0.08;
-        if (score > bestScore) {
-            bestScore = score;
-            best = sp;
-        }
-    }
-
-    return best;
-}
-
-export function claimProactiveCounterContactTarget(team, spotId) {
-    if (!team || !spotId) return;
-    roundCtx.proactiveCounterClaimed?.[team]?.add(spotId);
 }
 
 function doesSmokeScreenLine(sx, sy, ax, ay, bx, by, maxPerpDist = 155) {
@@ -1891,7 +1745,7 @@ function doesSmokeScreenLine(sx, sy, ax, ay, bx, by, maxPerpDist = 155) {
     return Math.hypot(sx - projX, sy - projY) <= maxPerpDist;
 }
 
-export function onEvoUtilityThrow(bot, utilType, landingSpot, contextTag = 'GENERAL', intentTag = 'ENGAGE', counterSpotId = null) {
+export function onEvoUtilityThrow(bot, utilType, landingSpot, contextTag = 'GENERAL') {
     if (!isEvolutionActive() || !bot || !bot.isBot) return;
     ensureRoundContextStarted();
     const now = world.gameTime;
@@ -1905,33 +1759,21 @@ export function onEvoUtilityThrow(bot, utilType, landingSpot, contextTag = 'GENE
 
     const lx = landingSpot?.x ?? bot.x;
     const ly = landingSpot?.y ?? bot.y;
-    const isDisengage = intentTag === 'DISENGAGE';
-    const evalDelay = isDisengage
-        ? (utilType === 'SMOKE' ? 3.8 : (utilType === 'MOLOTOV' ? 3.4 : (utilType === 'FLASH' ? 2.6 : 2.5)))
-        : (utilType === 'SMOKE' ? 2.6 : (utilType === 'MOLOTOV' ? 2.5 : 1.85));
-
+    const evalDelay = utilType === 'SMOKE' ? 2.4 : (utilType === 'MOLOTOV' ? 2.2 : 1.75);
     roundCtx.pendingUtilityThrows.push({
         bot,
         team: bot.team,
         role: ROLE_KEYS.includes(bot.archetype) ? bot.archetype : 'SUPPORT',
         type: utilType,
         context: contextTag,
-        intent: isDisengage ? 'DISENGAGE' : 'ENGAGE',
-        counterSpotId: counterSpotId || null,
-        throwerX: bot.x,
-        throwerY: bot.y,
         x: lx,
         y: ly,
         thrownAt: now,
         evalAt: now + evalDelay,
-        lastTickAt: now,
-        trackedEnemies: new Map(),
         enemyBlinded: false,
         allyBlinded: false,
         dmgDealt: 0,
         flushedOrScreened: false,
-        forcedRetreat: false,
-        stalledEnemy: false,
         resolved: false
     });
     if (roundCtx.pendingUtilityThrows.length > 24) {
@@ -1944,14 +1786,6 @@ function evaluatePendingUtilityImpacts(forceFlush = false) {
     loadBrain();
     const ud = brain.utilityDiscipline;
     if (!ud) return;
-    if (!ud.utilIntent) {
-        ud.utilIntent = {
-            MOLOTOV:   { engageBias: 0.65, disengageBias: 0.74 },
-            HEGRENADE: { engageBias: 0.65, disengageBias: 0.70 },
-            FLASH:     { engageBias: 0.72, disengageBias: 0.62 },
-            SMOKE:     { engageBias: 0.60, disengageBias: 0.76 }
-        };
-    }
 
     const now = world.gameTime;
     for (let i = roundCtx.pendingUtilityThrows.length - 1; i >= 0; i--) {
@@ -1961,46 +1795,10 @@ function evaluatePendingUtilityImpacts(forceFlush = false) {
             continue;
         }
         const age = now - u.thrownAt;
-        const tickDt = Math.min(0.25, Math.max(0.0, now - (u.lastTickAt || u.thrownAt)));
-        u.lastTickAt = now;
         if (age < 0.25) continue;
 
         const enemies = u.team === 'CT' ? (world.livingT || []) : (world.livingCT || []);
         const allies = u.team === 'CT' ? (world.livingCT || []) : (world.livingT || []);
-
-        // Track nearby enemies to measure real Disengage impact (time wasted / stalled advance / forced retreat)
-        if (age >= 0.45 && u.trackedEnemies) {
-            const trackRadius = u.type === 'SMOKE' ? 340 : (u.type === 'MOLOTOV' ? 290 : 280);
-            for (let eIdx = 0; eIdx < enemies.length; eIdx++) {
-                const e = enemies[eIdx];
-                if (!e || e.isDead) continue;
-                const dLand = Math.hypot(e.x - u.x, e.y - u.y);
-                const dRef = Math.hypot(e.x - u.throwerX, e.y - u.throwerY);
-                const eKey = e.id ?? eIdx;
-                let rec = u.trackedEnemies.get(eKey);
-                if (!rec) {
-                    if (dLand <= trackRadius) {
-                        u.trackedEnemies.set(eKey, {
-                            initLandDist: dLand,
-                            initRefDist: dRef,
-                            stallSec: 0
-                        });
-                    }
-                } else {
-                    // Forced retreat or route pivot away from the denied area / defender
-                    if ((dLand - rec.initLandDist) >= 65 || (dRef - rec.initRefDist) >= 70) {
-                        u.forcedRetreat = true;
-                    }
-                    // Stalled outside choke (did not push past the utility toward the defender)
-                    if (dRef >= rec.initRefDist - 35 && dLand <= trackRadius + 90) {
-                        rec.stallSec += tickDt;
-                        if (rec.stallSec >= 2.1) {
-                            u.stalledEnemy = true;
-                        }
-                    }
-                }
-            }
-        }
 
         if (u.type === 'FLASH') {
             if (!u.enemyBlinded && enemies.some(e => e && !e.isDead && (e.blindTimer || 0) > 0.30 && Math.hypot(e.x - u.x, e.y - u.y) <= 520)) {
@@ -2033,10 +1831,7 @@ function evaluatePendingUtilityImpacts(forceFlush = false) {
             u.resolved = true;
             const st = u.bot ? getBotStat(u.bot) : null;
             const roleKey = ROLE_KEYS.includes(u.role) ? u.role : 'SUPPORT';
-            const stallSuccess = Boolean(u.forcedRetreat || u.stalledEnemy);
-            const hadPositiveImpact = Boolean(u.enemyBlinded || u.dmgDealt >= 15 || u.flushedOrScreened || stallSuccess);
-            const intentEntry = ud.utilIntent[u.type];
-            const intentField = u.intent === 'DISENGAGE' ? 'disengageBias' : 'engageBias';
+            const hadPositiveImpact = Boolean(u.enemyBlinded || u.dmgDealt >= 15 || u.flushedOrScreened);
 
             if (u.allyBlinded) {
                 ud.teamFlashes = (ud.teamFlashes || 0) + 1;
@@ -2048,11 +1843,7 @@ function evaluatePendingUtilityImpacts(forceFlush = false) {
 
             if (hadPositiveImpact) {
                 ud.highImpactThrows = (ud.highImpactThrows || 0) + 1;
-                if (stallSuccess) ud.disengageStalls = (ud.disengageStalls || 0) + 1;
                 if (st) st.utilImpact = (st.utilImpact || 0) + 1.0;
-                if (intentEntry) {
-                    intentEntry[intentField] = Number(clamp((intentEntry[intentField] ?? 0.65) + 0.035, 0.25, 0.96).toFixed(2));
-                }
                 if (u.context === 'SITE_ATTACK') {
                     ud.siteAttackUtilBias = Number(clamp((ud.siteAttackUtilBias ?? 0.74) + 0.03, 0.35, 0.96).toFixed(2));
                 } else if (u.context === 'SITE_RETAKE') {
@@ -2060,18 +1851,6 @@ function evaluatePendingUtilityImpacts(forceFlush = false) {
                 }
             } else if (!u.allyBlinded) {
                 ud.wastedThrows = (ud.wastedThrows || 0) + 1;
-                if (intentEntry) {
-                    intentEntry[intentField] = Number(clamp((intentEntry[intentField] ?? 0.65) - 0.02, 0.25, 0.96).toFixed(2));
-                }
-                // If a proactive timing counter-throw hit an empty lane (e.g. player delayed to 19s!), widen variance so bots stop blind-throwing
-                if (u.counterSpotId) {
-                    const cList = brain.contactTimings?.[u.team] || [];
-                    const sp = cList.find(s => s.id === u.counterSpotId);
-                    if (sp) {
-                        sp.wastedPreThrows = (sp.wastedPreThrows || 0) + 1;
-                        sp.avgDev = Number(clamp((sp.avgDev ?? 1.5) + 1.45, 0.4, 14.0).toFixed(2));
-                    }
-                }
                 if (u.context === 'SITE_ATTACK') {
                     ud.siteAttackUtilBias = Number(clamp((ud.siteAttackUtilBias ?? 0.74) - 0.015, 0.35, 0.96).toFixed(2));
                 } else if (u.context === 'SITE_RETAKE') {
@@ -2183,11 +1962,6 @@ export function trackBotExposureAndAudio(bot, priorityEnemy, closestEnemy, dt) {
 
     if (speed > 45 && !bot.isSilentWalking) {
         bot._evoLastLoudTime = now;
-    }
-
-    // Record first visual contact timing for variance-aware early/mid-round counter utility
-    if (!c4State.isPlanted && closestEnemy && !closestEnemy.isDead && closestEnemy.team !== bot.team) {
-        recordContactTimingObservation(bot.team, closestEnemy, closestEnemy.x, closestEnemy.y);
     }
 
     const player = world.player;
@@ -2319,9 +2093,6 @@ export function onEvoCombatHit(attacker, victim, damage, killed, isHeadshot, wea
     if (contactSite) {
         recordEnemyMacroObservation(victim.team, 'CONTACT', contactSite);
     }
-    if (!c4State.isPlanted) {
-        recordContactTimingObservation(victim.team, attacker, attacker.x, attacker.y);
-    }
 
     if (attacker.isBot) {
         const st = getBotStat(attacker);
@@ -2367,6 +2138,15 @@ export function onEvoCombatHit(attacker, victim, damage, killed, isHeadshot, wea
             const killDist = Math.hypot(victim.x - attacker.x, victim.y - attacker.y);
             const isSniperKill = weaponKey === 'AWP' || attacker.getEquippedKey?.() === 'AWP';
             recordDiscoveredSpot(attacker.x, attacker.y, attacker.angle, attacker.team, involvesPlayer ? 0.80 : 0.65, isSniperKill, killDist);
+
+            const killBucket = getRangeBucket(killDist);
+            const killMicro = st.microByRange[killBucket] || attacker._evoMicro?.[killBucket] || getBotMicroGenes(attacker, killDist);
+            if (killMicro) {
+                const microWeight = involvesPlayer ? 1.0 : 0.55;
+                killMicro.trials = (killMicro.trials || 0) + microWeight;
+                const lr = (killMicro.trials <= 3 ? 0.32 : 0.18) * microWeight;
+                killMicro.fitness = clamp(killMicro.fitness * (1 - lr) + 0.88 * lr, 0.05, 0.98);
+            }
             if (attacker._evoActiveRule) {
                 const r = attacker._evoActiveRule;
                 r.trials = (r.trials || 0) + duelWeight;
@@ -2608,10 +2388,11 @@ function reflectOnBotDeath(bot, killer, weaponKey, duelWeight = 1.0) {
         0.05, 1.0
     );
 
-    const usedMicro = stat.microByRange[bucket] || bot._evoMicro?.[bucket];
+    const usedMicro = stat.microByRange[bucket] || bot._evoMicro?.[bucket] || getBotMicroGenes(bot, dist);
     if (usedMicro) {
-        usedMicro.trials = (usedMicro.trials || 0) + duelWeight;
-        const alpha = (usedMicro.trials <= 3 ? 0.35 : 0.18) * duelWeight;
+        const microWeight = isPlayerKill ? 1.0 : 0.55;
+        usedMicro.trials = (usedMicro.trials || 0) + microWeight;
+        const alpha = (usedMicro.trials <= 3 ? 0.35 : 0.18) * microWeight;
         usedMicro.fitness = usedMicro.fitness * (1 - alpha) + duelFitness * alpha;
     }
 
@@ -2670,7 +2451,7 @@ function evolvePool(pool, maxCap, mutateFn, directedTags, probationLimit = PROBA
         const s = pool[i];
         if ((s.trials || 0) < probationLimit &&
             s.createdRound !== undefined &&
-            (brain.roundsProcessed - s.createdRound) >= 8 &&
+            (brain.roundsProcessed - s.createdRound) >= 12 &&
             pool.length > 2) {
             pool.splice(i, 1);
         }
@@ -2684,13 +2465,8 @@ function evolvePool(pool, maxCap, mutateFn, directedTags, probationLimit = PROBA
         if (pool[i].buyTier) tierCounts[pool[i].buyTier] = (tierCounts[pool[i].buyTier] || 0) + 1;
     }
 
-    // Never let untested starting seeds (like unused ECO seeds) block new mutations;
-    // allow up to 3 probation children while a pool is still filling toward maxCap
-    const activeProbation = pool.filter(s =>
-        (s.trials || 0) < probationLimit && (s.parentId || s.createdRound !== undefined)
-    ).length;
-    const maxProbationAllowed = pool.length < maxCap ? 3 : 2;
-    if (activeProbation >= maxProbationAllowed) return null;
+    const activeProbation = pool.filter(s => (s.trials || 0) < probationLimit).length;
+    if (activeProbation >= 2) return null;
 
     if (pool.length >= maxCap) {
         let worstIdx = -1;
@@ -3248,20 +3024,6 @@ function finalizeRoundReflection() {
         consolidateAllPools(brain, false);
     }
 
-    // Decay untouched enemy contact-timing spots every 3 rounds so abandoned rush lanes reset cleanly
-    if (brain.roundsProcessed % 3 === 0 && brain.contactTimings) {
-        for (const side of ['CT', 'T']) {
-            if (!Array.isArray(brain.contactTimings[side])) continue;
-            brain.contactTimings[side] = brain.contactTimings[side]
-                .map(sp => {
-                    const staleRounds = brain.roundsProcessed - (sp.lastRound || 0);
-                    if (staleRounds < 3) return sp;
-                    return { ...sp, samples: Number(((sp.samples || 1) * 0.84).toFixed(2)) };
-                })
-                .filter(sp => (sp.samples || 0) >= 0.75);
-        }
-    }
-
     // Gentle decay on stale player hotAngles every 5 rounds so bots forget abandoned positions
     if (brain.roundsProcessed % 5 === 0 && Array.isArray(brain.playerTendencies?.hotAngles)) {
         brain.playerTendencies.hotAngles = brain.playerTendencies.hotAngles
@@ -3450,43 +3212,6 @@ function finalizeRoundReflection() {
         }
     }
 
-    // Background rehearsal for niche objective pools still below cap (prevents stalling at ~116/132 in fast gunfight matches)
-    if (brain.roundsProcessed % 2 === 0) {
-        const rehearsePoolIfUnderCap = (pool, cap, mutateFn, activeRef, tags, popupTeam, popupAccent) => {
-            if (!Array.isArray(pool) || pool.length >= cap) return;
-            // Credit partial rehearsal trial to probation children so unused objective slots don't deadlock
-            const prob = pool.find(s => (s.trials || 0) < PROBATION_TRIALS && (s.parentId || s.createdRound !== undefined));
-            if (prob) {
-                prob.trials = Number(((prob.trials || 0) + 1.0).toFixed(2));
-                prob.fitness = Number((prob.fitness * 0.85 + 0.50 * 0.15).toFixed(3));
-            } else if (activeRef && (activeRef.trials || 0) < PROBATION_TRIALS) {
-                activeRef.trials = Number(((activeRef.trials || 0) + 1.0).toFixed(2));
-            }
-            const m = evolvePool(pool, cap, mutateFn, tags, PROBATION_TRIALS);
-            if (m) {
-                newestNote = m.note;
-                triggerTeamMutationPopup(popupTeam, popupAccent, 'GENERATED', `GEN_${m.id}`);
-            }
-        };
-
-        if (!(c4State.isPlanted || c4State.plantSite)) {
-            rehearsePoolIfUnderCap(brain.situational.POST_PLANT_T, SITUATIONAL_CAP, mutateSituational('POST_PLANT_T'), roundCtx.activeSit.POST_PLANT_T, roundCtx.failureTags.T, 'T', 'T');
-            rehearsePoolIfUnderCap(brain.situational.RETAKE_CT, SITUATIONAL_CAP, mutateSituational('RETAKE_CT'), roundCtx.activeSit.RETAKE_CT, roundCtx.failureTags.CT, 'CT', 'CT');
-        }
-        if (!roundCtx.ctDefuse?.attempted) {
-            rehearsePoolIfUnderCap(brain.ctDefuse, CT_DEFUSE_CAP, mutateCTDefuse, roundCtx.activeCTDefuse, roundCtx.failureTags.CT, 'CT', 'CT');
-        }
-        if (!roundCtx.tPlant?.attempted) {
-            rehearsePoolIfUnderCap(brain.tPlant, T_PLANT_CAP, mutateTPlant, roundCtx.activeTPlant, roundCtx.failureTags.T, 'T', 'T');
-        }
-        if (!roundCtx.tAntiDefuse?.contested) {
-            rehearsePoolIfUnderCap(brain.tAntiDefuse, T_ANTIDEFUSE_CAP, mutateTAntiDefuse, roundCtx.activeTAntiDefuse, roundCtx.failureTags.T, 'T', 'T');
-        }
-        if ((roundCtx.prefireProbe?.probesMade || 0) === 0) {
-            rehearsePoolIfUnderCap(brain.prefireProbe, PREFIRE_PROBE_CAP, mutatePrefireProbe, roundCtx.activePrefireProbe, allTags, 'BOTH', 'GEN');
-        }
-    }
-
     if (!tWon && !c4State.isPlanted && (matchState.roundTimer || 0) <= 1.0 && (roundCtx.smokeWaitsT || 0) > 0) {
         allTags.push('SMOKE_TIMED_OUT');
     }
@@ -3505,6 +3230,20 @@ function finalizeRoundReflection() {
             triggerTeamMutationPopup('BOTH', 'GEN', 'GENERATED', `GEN_${m.id}`);
         }
     }
+
+    // Credit surviving bots that dealt damage so winning/chip-damage Close & Long micro genes don't get ignored
+    roundCtx.botStats.forEach(st => {
+        if (!st || st.died || st.dmgDealt <= 0) return;
+        const won = st.team === 'T' ? tWon : ctWon;
+        const survFit = clamp(0.45 + 0.25 * clamp(st.dmgDealt / 100, 0, 1) + (won ? 0.20 : 0.0), 0.25, 0.92);
+        for (const bucket of ['CLOSE', 'MID', 'LONG']) {
+            const g = st.microByRange?.[bucket];
+            if (!g) continue;
+            g.trials = (g.trials || 0) + 0.5;
+            const alpha = (g.trials <= 3 ? 0.28 : 0.14) * 0.5;
+            g.fitness = clamp(g.fitness * (1 - alpha) + survFit * alpha, 0.05, 0.98);
+        }
+    });
 
     for (const bucket of ['CLOSE', 'MID', 'LONG']) {
         const rangeTags = roundCtx.failureTagsByRange?.[bucket] || [];
@@ -3572,7 +3311,6 @@ if (typeof window !== 'undefined') {
             topPrefireProbe: (b.prefireProbe || []).slice(0, 5),
             reloadDiscipline: b.reloadDiscipline,
             utilityDiscipline: b.utilityDiscipline,
-            contactTimings: b.contactTimings,
             rearDiscipline: b.rearDiscipline,
             smokeSurvival: (b.situational?.SMOKE_SURVIVAL || []).slice(0, 5),
             emergentRules: b.emergentRules,
