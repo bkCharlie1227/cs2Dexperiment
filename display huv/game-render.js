@@ -1499,6 +1499,7 @@ function renderEntitiesLayer(ctx, activeFocus, viewerTeam, player) {
     }
 
     // Living Characters — Layer Order: Head > Gun > Arms/Hands/Shoulders > Body
+    const visibleMutationPopups = [];
     for (const char of world.allCharacters) {
         if (!char) continue;
         if (char.isDead) {
@@ -1516,9 +1517,10 @@ function renderEntitiesLayer(ctx, activeFocus, viewerTeam, player) {
         if (!isVisible) continue;
 
         const isEnemyChar = char.team !== viewerTeam && !(player && player.isDead);
-        ctx.globalAlpha = (isEnemyChar && world.smokeVisionFactor > 0.01)
+        const charAlpha = (isEnemyChar && world.smokeVisionFactor > 0.01)
             ? Math.max(0.0, 1.0 - world.smokeVisionFactor)
             : 1.0;
+        ctx.globalAlpha = charAlpha;
 
         // Track movement & 3.0s shooting stance lock
         const prevX = char._prevRenderX !== undefined ? char._prevRenderX : char.x;
@@ -1698,7 +1700,6 @@ function renderEntitiesLayer(ctx, activeFocus, viewerTeam, player) {
         renderSoulPossessionLayer(ctx, char, true);
         renderPurifyPossessionLayer(ctx, char, true);
         renderCaughtPossessionLayer(ctx, char, true);
-        renderBotMutationPopup(ctx, char);
 
         // Health Bar
         if (char.health < 100) {
@@ -1747,6 +1748,19 @@ function renderEntitiesLayer(ctx, activeFocus, viewerTeam, player) {
         if (world.gameMode === "PRACTICE" && practiceState.showDamageMeter) {
             drawPracticeDamageMeter(ctx, char, activeFocus);
         }
+
+        if (char._mutationPopup && charAlpha > 0.01) {
+            visibleMutationPopups.push({ char, alpha: charAlpha });
+        }
+    }
+
+    // Outermost Entity Layer: DNA Mutation Pop-Ups (always above all name tags & health bars)
+    for (let i = 0; i < visibleMutationPopups.length; i++) {
+        const entry = visibleMutationPopups[i];
+        ctx.save();
+        ctx.globalAlpha = entry.alpha;
+        renderBotMutationPopup(ctx, entry.char);
+        ctx.restore();
     }
 
     ctx.globalAlpha = 1.0;
