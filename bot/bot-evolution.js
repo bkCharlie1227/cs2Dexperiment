@@ -187,10 +187,10 @@ export function renderBotMutationPopup(ctx, char) {
     const scale = el < 0.28
         ? (0.45 + 0.55 * easeOutBackSoft(enterT))
         : (1.0 - 0.08 * exitT);
-    const lift = easeOutCubic(enterT) * 16;
+    const lift = easeOutCubic(enterT) * 18;
     const hover = el >= 0.28 ? Math.sin((el - 0.28) * 4.2) * 1.6 : 0;
     const cx = char.x;
-    const cy = char.y - (22 + lift) + hover - exitT * 8;
+    const cy = char.y - (42 + lift) + hover - exitT * 8;
 
     // Color palette matched to DOOM fuchsia + T/CT side accent
     const isT = pop.accent === 'T';
@@ -204,7 +204,7 @@ export function renderBotMutationPopup(ctx, char) {
     const barEndCol = isT ? '#fbbf24' : (isCT ? '#38bdf8' : '#f0abfc');
 
     ctx.save();
-    ctx.globalAlpha = alpha;
+    ctx.globalAlpha = (ctx.globalAlpha ?? 1) * alpha;
 
     // 1. Expanding arrival ring pulse (0.00s -> 0.45s, banner-style pop cue)
     if (el < 0.45) {
