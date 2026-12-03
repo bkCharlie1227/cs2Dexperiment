@@ -1546,31 +1546,14 @@ function renderEntitiesLayer(ctx, activeFocus, viewerTeam, player) {
     for (const char of world.allCharacters) {
         if (!char) continue;
 
-        const visDt = Math.min(0.05, Math.max(0.001, nowVisSec - (char._lastVisTick || nowVisSec)));
-        char._lastVisTick = nowVisSec;
         const isEnemyChar = char.team !== viewerTeam && !(player && player.isDead);
         const rawVisible = !isEnemyChar ||
             (isPointVisibleToTeam(char.x, char.y, viewerTeam) && canViewerSeePointAcrossSmoke(activeFocus, char.x, char.y, char));
         const smokeFade = (isEnemyChar && world.smokeVisionFactor > 0.01)
             ? Math.max(0.0, 1.0 - world.smokeVisionFactor)
             : 1.0;
-        const targetVis = rawVisible ? smokeFade : 0.0;
-
-        if (char._visAlpha === undefined) {
-            char._visAlpha = targetVis;
-        } else {
-            const fadeRate = targetVis > char._visAlpha ? 18.0 : 7.5;
-            char._visAlpha += (targetVis - char._visAlpha) * (1 - Math.exp(-fadeRate * visDt));
-            if (Math.abs(targetVis - char._visAlpha) < 0.008) char._visAlpha = targetVis;
-        }
-
-        if (rawVisible) {
-            char._lastSeenX = char.x;
-            char._lastSeenY = char.y;
-            char._lastSeenAngle = char.angle;
-        }
-
-        const charAlpha = char._visAlpha;
+        const charAlpha = rawVisible ? smokeFade : 0.0;
+        char._visAlpha = charAlpha;
 
         if (char.isDead) {
             if (charAlpha > 0.01) {
@@ -1584,11 +1567,11 @@ function renderEntitiesLayer(ctx, activeFocus, viewerTeam, player) {
             continue;
         }
 
-        if (charAlpha <= 0.01) continue;
-        const drawX = rawVisible ? char.x : (char._lastSeenX ?? char.x);
-        const drawY = rawVisible ? char.y : (char._lastSeenY ?? char.y);
-        const fadeShiftX = drawX - char.x;
-        const fadeShiftY = drawY - char.y;
+        if (!rawVisible || charAlpha <= 0.01) continue;
+        const drawX = char.x;
+        const drawY = char.y;
+        const fadeShiftX = 0;
+        const fadeShiftY = 0;
         ctx.globalAlpha = charAlpha;
 
         // Track movement & 3.0s shooting stance lock
@@ -2490,18 +2473,9 @@ function renderKillFinishers(ctx, screenWidth, screenHeight, activeFocus = null,
             continue;
         }
 
-        const fDt = Math.min(0.05, Math.max(0.001, now - (f._lastVisTick || now)));
-        f._lastVisTick = now;
-        const targetFVis = (!f.isBotFinisher && (!f.killer || f.killer === player))
+        f._visAlpha = (!f.isBotFinisher && (!f.killer || f.killer === player))
             ? 1.0
             : getPointVisTarget(f.x, f.y, null);
-        if (f._visAlpha === undefined) {
-            f._visAlpha = targetFVis;
-        } else {
-            const rate = targetFVis > f._visAlpha ? 18.0 : 7.5;
-            f._visAlpha += (targetFVis - f._visAlpha) * (1 - Math.exp(-rate * fDt));
-            if (Math.abs(targetFVis - f._visAlpha) < 0.008) f._visAlpha = targetFVis;
-        }
 
         if (f.themeKey === "EXPERT" && f.expertSoulHarvest) {
             renderExpertSoulFinisher(ctx, f, now, f._visAlpha);
