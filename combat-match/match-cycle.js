@@ -924,7 +924,7 @@ export function handleKill(killer, victim, isHeadshot, weaponName) {
     const killfeedEl = document.getElementById('killfeed');
     if (killfeedEl) {
         const item = document.createElement('div');
-        item.className = 'cs-box-bg px-3 py-1 rounded text-xs font-bold flex items-center gap-2 border border-amber-500/30 animate-pulse';
+        item.className = 'cs-box-bg px-3 py-1 rounded text-xs font-bold flex flex-nowrap items-center gap-2 whitespace-nowrap w-max border border-amber-500/30 animate-pulse';
 
         const killerName = killer ? killer.name : "WORLD";
         const killerTeam = killer ? killer.team : "CT";
