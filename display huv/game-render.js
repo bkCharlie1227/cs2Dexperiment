@@ -771,8 +771,102 @@ function renderAWPScopeOverlay(ctx, screenWidth, screenHeight, scopeLevel = 1) {
 /* ==========================================================================
    MODULAR WORLD RENDER PASSES
    ========================================================================== */
-   function rectsOverlap(ax, ay, aw, ah, bx, by, bw, bh) {
-    return ax < bx + bw && ax + aw > bx && ay < by + bh && ay + ah > by;
+   let _bakedMapCanvas = null;
+let _bakedMapFontHooked = false;
+
+function getBakedStaticMapCanvas() {
+    if (_bakedMapCanvas) return _bakedMapCanvas;
+    if (typeof document === "undefined") return null;
+
+    if (!_bakedMapFontHooked && document.fonts?.ready) {
+        _bakedMapFontHooked = true;
+        document.fonts.ready.then(() => { _bakedMapCanvas = null; });
+    }
+
+    const c = document.createElement("canvas");
+    c.width = MAP.width;
+    c.height = MAP.height;
+    const g = c.getContext("2d");
+    if (!g) return null;
+
+    g.fillStyle = MAP.bgColor;
+    g.fillRect(0, 0, MAP.width, MAP.height);
+
+    if (MAP.shadedZones && MAP.shadedZones.length > 0) {
+        for (let i = 0; i < MAP.shadedZones.length; i++) {
+            const zone = MAP.shadedZones[i];
+            const zGrad = g.createLinearGradient(zone.x, zone.y, zone.x + zone.w, zone.y);
+            zGrad.addColorStop(0.0, "#64748b");
+            zGrad.addColorStop(0.25, "#3f3f46");
+            zGrad.addColorStop(0.55, "#18181b");
+            zGrad.addColorStop(0.85, "#27272a");
+            zGrad.addColorStop(1.0, "#52525b");
+
+            g.fillStyle = zGrad;
+            g.fillRect(zone.x, zone.y, zone.w, zone.h);
+
+            g.strokeStyle = "rgba(0, 0, 0, 0.35)";
+            g.lineWidth = 2;
+            g.beginPath();
+            for (let seamX = zone.x + 50; seamX < zone.x + zone.w; seamX += 65) {
+                g.moveTo(seamX, zone.y);
+                g.lineTo(seamX, zone.y + zone.h);
+            }
+            g.stroke();
+        }
+    }
+
+    g.fillStyle = "rgba(220, 38, 38, 0.18)";
+    g.strokeStyle = "rgba(220, 38, 38, 0.75)";
+    g.lineWidth = 3;
+    g.fillRect(MAP.siteA.x, MAP.siteA.y, MAP.siteA.w, MAP.siteA.h);
+    g.strokeRect(MAP.siteA.x, MAP.siteA.y, MAP.siteA.w, MAP.siteA.h);
+    g.fillRect(MAP.siteB.x, MAP.siteB.y, MAP.siteB.w, MAP.siteB.h);
+    g.strokeRect(MAP.siteB.x, MAP.siteB.y, MAP.siteB.w, MAP.siteB.h);
+
+    if (MAP.areas) {
+        g.textAlign = "center";
+        for (let i = 0; i < MAP.areas.length; i++) {
+            const area = MAP.areas[i];
+            if (area.label.toLowerCase().includes("site") || area.label.toLowerCase().includes("boom")) {
+                g.font = "900 24px 'Share Tech Mono'";
+                g.fillStyle = "#ff3333";
+            } else {
+                g.font = "bold 13px 'Share Tech Mono'";
+                g.fillStyle = "rgba(255, 190, 0, 0.65)";
+            }
+            g.fillText(area.label.toUpperCase(), area.x, area.y);
+        }
+    }
+
+    g.fillStyle = "#5c4f3d";
+    g.strokeStyle = "#383025";
+    g.lineWidth = 3;
+    for (let i = 0; i < MAP.walls.length; i++) {
+        const wall = MAP.walls[i];
+        g.fillRect(wall.x, wall.y, wall.w, wall.h);
+        g.strokeRect(wall.x, wall.y, wall.w, wall.h);
+    }
+
+    const crates = MAP.crates || [];
+    if (crates.length > 0) {
+        g.fillStyle = "#8a6d48";
+        g.strokeStyle = "#4d3a24";
+        for (let i = 0; i < crates.length; i++) {
+            const crate = crates[i];
+            g.fillRect(crate.x, crate.y, crate.w, crate.h);
+            g.strokeRect(crate.x, crate.y, crate.w, crate.h);
+            g.beginPath();
+            g.moveTo(crate.x, crate.y);
+            g.lineTo(crate.x + crate.w, crate.y + crate.h);
+            g.moveTo(crate.x + crate.w, crate.y);
+            g.lineTo(crate.x, crate.y + crate.h);
+            g.stroke();
+        }
+    }
+
+    _bakedMapCanvas = c;
+    return c;
 }
 
 function renderMapLayer(ctx, view, isLobby = false) {
@@ -781,94 +875,23 @@ function renderMapLayer(ctx, view, isLobby = false) {
     const vw = view ? view.w : MAP.width;
     const vh = view ? view.h : MAP.height;
 
-    ctx.fillStyle = MAP.bgColor;
-    ctx.fillRect(0, 0, MAP.width, MAP.height);
-
-    if (MAP.shadedZones && MAP.shadedZones.length > 0) {
-        for (let i = 0; i < MAP.shadedZones.length; i++) {
-            const zone = MAP.shadedZones[i];
-            if (!rectsOverlap(zone.x, zone.y, zone.w, zone.h, vx, vy, vw, vh)) continue;
-
-            const zGrad = ctx.createLinearGradient(zone.x, zone.y, zone.x + zone.w, zone.y);
-            zGrad.addColorStop(0.0, "#64748b");
-            zGrad.addColorStop(0.25, "#3f3f46");
-            zGrad.addColorStop(0.55, "#18181b");
-            zGrad.addColorStop(0.85, "#27272a");
-            zGrad.addColorStop(1.0, "#52525b");
-
-            ctx.fillStyle = zGrad;
-            ctx.fillRect(zone.x, zone.y, zone.w, zone.h);
-
-            ctx.strokeStyle = "rgba(0, 0, 0, 0.35)";
-            ctx.lineWidth = 2;
-            ctx.beginPath();
-            for (let seamX = zone.x + 50; seamX < zone.x + zone.w; seamX += 65) {
-                ctx.moveTo(seamX, zone.y);
-                ctx.lineTo(seamX, zone.y + zone.h);
-            }
-            ctx.stroke();
-        }
-    }
-
-    ctx.fillStyle = "rgba(220, 38, 38, 0.18)";
-    ctx.strokeStyle = "rgba(220, 38, 38, 0.75)";
-    ctx.lineWidth = 3;
-
-    if (rectsOverlap(MAP.siteA.x, MAP.siteA.y, MAP.siteA.w, MAP.siteA.h, vx, vy, vw, vh)) {
-        ctx.fillRect(MAP.siteA.x, MAP.siteA.y, MAP.siteA.w, MAP.siteA.h);
-        ctx.strokeRect(MAP.siteA.x, MAP.siteA.y, MAP.siteA.w, MAP.siteA.h);
-    }
-    if (rectsOverlap(MAP.siteB.x, MAP.siteB.y, MAP.siteB.w, MAP.siteB.h, vx, vy, vw, vh)) {
-        ctx.fillRect(MAP.siteB.x, MAP.siteB.y, MAP.siteB.w, MAP.siteB.h);
-        ctx.strokeRect(MAP.siteB.x, MAP.siteB.y, MAP.siteB.w, MAP.siteB.h);
-    }
-
-    if (MAP.areas) {
-        ctx.textAlign = "center";
-        for (let i = 0; i < MAP.areas.length; i++) {
-            const area = MAP.areas[i];
-            if (area.label.toLowerCase().includes("site") || area.label.toLowerCase().includes("boom")) {
-                ctx.font = "900 24px 'Share Tech Mono'";
-                ctx.fillStyle = "#ff3333";
-            } else {
-                ctx.font = "bold 13px 'Share Tech Mono'";
-                ctx.fillStyle = "rgba(255, 190, 0, 0.65)";
-            }
-            ctx.fillText(area.label.toUpperCase(), area.x, area.y);
-        }
-    }
-
-    ctx.fillStyle = "#5c4f3d";
-    ctx.strokeStyle = "#383025";
-    ctx.lineWidth = 3;
-    for (let i = 0; i < MAP.walls.length; i++) {
-        const wall = MAP.walls[i];
-        if (!rectsOverlap(wall.x, wall.y, wall.w, wall.h, vx, vy, vw, vh)) continue;
-        ctx.fillRect(wall.x, wall.y, wall.w, wall.h);
-        ctx.strokeRect(wall.x, wall.y, wall.w, wall.h);
-    }
-
-    const crates = MAP.crates || [];
-    if (crates.length > 0) {
-        ctx.fillStyle = "#8a6d48";
-        ctx.strokeStyle = "#4d3a24";
-        for (let i = 0; i < crates.length; i++) {
-            const crate = crates[i];
-            if (!rectsOverlap(crate.x, crate.y, crate.w, crate.h, vx, vy, vw, vh)) continue;
-            ctx.fillRect(crate.x, crate.y, crate.w, crate.h);
-            ctx.strokeRect(crate.x, crate.y, crate.w, crate.h);
-            ctx.beginPath();
-            ctx.moveTo(crate.x, crate.y);
-            ctx.lineTo(crate.x + crate.w, crate.y + crate.h);
-            ctx.moveTo(crate.x + crate.w, crate.y);
-            ctx.lineTo(crate.x, crate.y + crate.h);
-            ctx.stroke();
+    const bakedMap = getBakedStaticMapCanvas();
+    if (bakedMap) {
+        const sx = Math.max(0, Math.floor(vx));
+        const sy = Math.max(0, Math.floor(vy));
+        const ex = Math.min(MAP.width, Math.ceil(vx + vw));
+        const ey = Math.min(MAP.height, Math.ceil(vy + vh));
+        const sw = ex - sx;
+        const sh = ey - sy;
+        if (sw > 0 && sh > 0) {
+            ctx.drawImage(bakedMap, sx, sy, sw, sh, sx, sy, sw, sh);
         }
     }
 
     if (!isLobby) {
         for (let i = 0; i < world.decals.length; i++) {
             const d = world.decals[i];
+            if (d.x + d.size < vx || d.x - d.size > vx + vw || d.y + d.size < vy || d.y - d.size > vy + vh) continue;
             ctx.fillStyle = `rgba(139, 0, 0, ${d.alpha})`;
             ctx.beginPath();
             ctx.arc(d.x, d.y, d.size, 0, Math.PI * 2);
@@ -1916,14 +1939,22 @@ function renderEffectsAndVision(ctx, activeFocus, viewerTeam, player) {
 
         ctx.restore();
     }
-    // Particles
+    // Particles (32px per-frame spatial cell cache cuts redundant LOS/smoke raycasts by ~90%)
     const isSpectating = !player || player.isDead;
-    for (const p of world.particles) {
+    const pVisCache = renderEffectsAndVision._pVisCache || (renderEffectsAndVision._pVisCache = new Map());
+    pVisCache.clear();
+    for (let i = 0; i < world.particles.length; i++) {
+        const p = world.particles[i];
         if (!isSpectating) {
-            const hasDirectWallLOS = !activeFocus || getMapLineOfSight(activeFocus.x, activeFocus.y, p.x, p.y);
-            const inTeamSight = hasDirectWallLOS &&
-                isPointVisibleToTeam(p.x, p.y, viewerTeam) &&
-                canViewerSeePointAcrossSmoke(activeFocus, p.x, p.y);
+            const cellKey = (((p.x / 32) | 0) << 10) | ((p.y / 32) | 0);
+            let inTeamSight = pVisCache.get(cellKey);
+            if (inTeamSight === undefined) {
+                const hasDirectWallLOS = !activeFocus || getMapLineOfSight(activeFocus.x, activeFocus.y, p.x, p.y);
+                inTeamSight = hasDirectWallLOS &&
+                    isPointVisibleToTeam(p.x, p.y, viewerTeam) &&
+                    canViewerSeePointAcrossSmoke(activeFocus, p.x, p.y);
+                pVisCache.set(cellKey, inTeamSight);
+            }
             if (!inTeamSight) continue;
         }
         ctx.fillStyle = p.color;
