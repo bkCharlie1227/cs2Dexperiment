@@ -491,27 +491,27 @@ function renderDoomEvolutionStatsUI() {
     const evo = getEvolutionUIStatus();
     if (actEl) {
         actEl.innerText = evo.isMaxed
-            ? `MUTATIONS ACTIVATED: MAX (${evo.maxMutations}/${evo.maxMutations}) • ${evo.isGoldAscended ? 'APEX ACTIVE' : 'READY TO EVOLVE'}`
-            : `MUTATIONS ACTIVATED: ${evo.activeMutations} / ${evo.maxMutations} • BEWARE`;
+            ? `已啟動變異: MAX (${evo.maxMutations}/${evo.maxMutations}) • ${evo.isGoldAscended ? '覺醒完成' : '可觸發進化'}`
+            : `已啟動變異: ${evo.activeMutations} / ${evo.maxMutations} • 注意`;
     }
-    if (genEl) genEl.innerText = `MUTATIONS GENERATED: ${evo.totalMutations.toLocaleString()}`;
-    if (refEl) refEl.innerText = `REFLECTIONS MADE: ${evo.reflectionsMade.toLocaleString()}`;
+    if (genEl) genEl.innerText = `已產生變異: ${evo.totalMutations.toLocaleString()}`;
+    if (refEl) refEl.innerText = `修正次數: ${evo.reflectionsMade.toLocaleString()}`;
 
     if (evolveBtn) {
         if (evo.isGoldAscended) {
             evolveBtn.disabled = true;
-            evolveBtn.innerText = "✨ EVOLVED";
-            evolveBtn.title = "Apex Gold Enemies unlocked — automatic evolution active";
+            evolveBtn.innerText = "✨ 已蛻變";
+            evolveBtn.title = "黃金覺醒敵人已解鎖 — 自動進化運作中";
             evolveBtn.className = "shrink-0 px-2.5 py-1 rounded-md border text-[9px] font-black tracking-wider uppercase cursor-default doom-evolved-gold";
         } else if (evo.canEvolveNow) {
             evolveBtn.disabled = false;
-            evolveBtn.innerText = `EVOLVE ${evo.evolutionCleans}/${evo.maxCleans}`;
-            evolveBtn.title = "Consolidate redundant mutations and evolve DOOM AI";
+            evolveBtn.innerText = `進化 ${evo.evolutionCleans}/${evo.maxCleans}`;
+            evolveBtn.title = "整合冗餘變異並進化覺醒 AI";
             evolveBtn.className = "shrink-0 px-2.5 py-1 rounded-md border border-zinc-300/85 bg-zinc-700/95 hover:bg-zinc-600 text-zinc-100 text-[9px] font-black tracking-wider uppercase transition-all cursor-pointer shadow-[0_0_8px_rgba(228,228,231,0.32)]";
         } else {
             evolveBtn.disabled = true;
-            evolveBtn.innerText = `EVOLVE ${evo.evolutionCleans}/${evo.maxCleans}`;
-            evolveBtn.title = `Reach ${evo.maxMutations}/${evo.maxMutations} mutations to unlock Evolve`;
+            evolveBtn.innerText = `進化 ${evo.evolutionCleans}/${evo.maxCleans}`;
+            evolveBtn.title = `達到 ${evo.maxMutations}/${evo.maxMutations} 變異後解鎖進化`;
             evolveBtn.className = "shrink-0 px-2.5 py-1 rounded-md border border-zinc-600/60 bg-zinc-800/80 text-zinc-400 text-[9px] font-black tracking-wider uppercase transition-all cursor-not-allowed";
         }
     }
