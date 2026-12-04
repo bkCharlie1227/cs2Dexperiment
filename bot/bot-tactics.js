@@ -1717,8 +1717,9 @@ export function updateCTRetakeMacro(dt) {
         b.retakeAssignment && isRetakePortalBlockedByFire(b, b.retakeAssignment)
     );
 
+    const replanInterval = ctPincerState.breachInitiated ? 3.5 : 0.9;
     const needsPortalReplan = anyAssignedPortalBlockedByFire ||
-        (world.gameTime - lastRetakeReplanTime >= 0.45) ||
+        (!ctPincerState.breachInitiated && (world.gameTime - lastRetakeReplanTime >= replanInterval)) ||
         (ctBots.length !== lastRetakeCTCount) ||
         ctBots.some(b => !b.retakeAssignment || !b.retakeAssignment.stagePos);
 
@@ -1969,7 +1970,7 @@ export function getCTMultiAngleApproachPlan(bot, targetPos, dt = 0.016) {
     const existing = bot.ctApproachCorridor;
     const keepExisting = existing &&
         world.gameTime < existing.until &&
-        Math.hypot(existing.targetX - targetPos.x, existing.targetY - targetPos.y) < 140;
+        Math.hypot(existing.targetX - targetPos.x, existing.targetY - targetPos.y) < (c4State.isPlanted ? 380 : 140);
 
     let chosenCorridor = keepExisting ? existing.corridor : null;
 
