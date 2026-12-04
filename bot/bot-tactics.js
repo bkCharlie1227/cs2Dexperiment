@@ -153,9 +153,8 @@ const SITE_RETAKE_PORTALS = {
         {
             name: "A_LONG_RAMP",
             doorGroup: "A_LONG",
-            viaPos: { x: 1410, y: 180 },
             entryPos: { x: 1860, y: 180 },
-            preferredStagePos: { x: 1410, y: 180 },
+            preferredStagePos: { x: 1620, y: 180 },
             watchPos: { x: 2050, y: 220 },
             cutoffSmoke: { x: 2225, y: 420 },
             isFlankRoute: true,
@@ -198,17 +197,6 @@ const SITE_RETAKE_PORTALS = {
             watchPos: { x: 2280, y: 1780 },
             cutoffSmoke: { x: 1955, y: 1712 },
             isFlankRoute: true
-        },
-        {
-            name: "B_TUNNELS_NORTH_MAZE_FLANK",
-            doorGroup: "MAZE_TUNNELS",
-            viaPos: { x: 1350, y: 1520 },
-            entryPos: { x: 2040, y: 1561 },
-            preferredStagePos: { x: 1915, y: 1561 },
-            watchPos: { x: 2280, y: 1720 },
-            cutoffSmoke: { x: 2310, y: 1435 },
-            isFlankRoute: true,
-            isDeepFlank: true
         }
     ]
 };
@@ -1613,23 +1601,22 @@ function isRetakePortalBlockedByFire(bot, portal) {
 function scoreRetakePortal(bot, portal, stagingData, claimedPortals) {
     const defuser = c4State.designatedDefuser;
     const defuseTime = (defuser && defuser.hasDefuseKit) ? 5.0 : 10.0;
-    const isLowTimeRetake = c4State.timer <= (defuseTime + 13.5);
+    const isLowTimeRetake = c4State.timer <= (defuseTime + 16.0);
     const isDefuser = bot === defuser;
     const isSoloCT = world.livingCT.length <= 1;
-    const distToEntry = Math.hypot(portal.entryPos.x - bot.x, portal.entryPos.y - bot.y);
+    const pathDist = stagingData.pathDist;
 
-    // Only disqualify deep flanks if low on time/solo/defuser AND not already near the flank entry
-    if ((isLowTimeRetake || isSoloCT || isDefuser) && portal.isDeepFlank && distToEntry > 520) {
+    // Never send a CT on a long cross-map T-side wrap; allow deep flanks only when already close with plenty of clock
+    if (portal.isDeepFlank && (isLowTimeRetake || isSoloCT || isDefuser || world.livingCT.length <= 2 || pathDist > 850)) {
         return -9999;
     }
 
-    // Use actual A* path distance around walls; lower weight on flanks so non-defusers split angles
-    const distWeight = (!isLowTimeRetake && !isDefuser && !isSoloCT && portal.isFlankRoute) ? 0.16 : 0.42;
-    const pathDist = stagingData.pathDist;
+    // Respect real A* travel distance so CTs pick fast nearby multi-angle entries instead of looping through T Spawn
+    const distWeight = (!isLowTimeRetake && !isDefuser && !isSoloCT && portal.isFlankRoute && !portal.isDeepFlank) ? 0.30 : 0.45;
     let score = -pathDist * distWeight;
 
-    if (!isLowTimeRetake && !isDefuser && !isSoloCT && portal.isFlankRoute) {
-        score += portal.isDeepFlank ? 200 : 235;
+    if (!isLowTimeRetake && !isDefuser && !isSoloCT && portal.isFlankRoute && !portal.isDeepFlank) {
+        score += 120;
     }
 
     // Strong hysteresis prevents mid-route portal switching
@@ -1661,7 +1648,7 @@ function scoreRetakePortal(bot, portal, stagingData, claimedPortals) {
             }
         }
     }
-    score -= sameDoorGroupClaims * 420;
+    score -= sameDoorGroupClaims * 240;
 
     // Penalize active Molotov fire anywhere along the portal's corridor, staging spot, or doorway
     if (isRetakePortalBlockedByFire(bot, portal)) {
@@ -1799,7 +1786,7 @@ export function updateCTRetakeMacro(dt) {
     const defuseDuration = (defuser && defuser.hasDefuseKit) ? 5.0 : 10.0;
     const etas = ctBots
         .map(b => b.retakeAssignment?.eta ?? 0)
-        .filter(eta => eta <= 14.0);
+        .filter(eta => eta <= 7.0);
     const slowestEta = etas.length > 0 ? Math.max(...etas) : 0;
     const minRequiredClock = Math.min(24.0, defuseDuration + slowestEta + 3.2);
     ctPincerState.minRequiredClock = minRequiredClock;
@@ -1853,7 +1840,7 @@ export function updateCTRetakeMacro(dt) {
 
     if (stagedCount >= 1) {
         ctPincerState.stagingTimer += dt;
-        const maxStageWait = isFastFloodRetake ? 3.2 : 11.5;
+        const maxStageWait = isFastFloodRetake ? 2.4 : 4.5;
         if (ctPincerState.stagingTimer >= maxStageWait) {
             ctPincerState.breachInitiated = true;
         }
@@ -2248,16 +2235,19 @@ export function evaluateCTDefuseTactic(bot, closestEnemy, priorityEnemy) {
     const canTouchBomb = bot.isDefusing ||
         (distToBombNow <= C4_DEFUSE_RANGE && getMapLineOfSight(bot.x, bot.y, c4State.plantX, c4State.plantY));
 
-    const activeDefuser = c4State.designatedDefuser;
-    const activeTimeNeeded = (activeDefuser && activeDefuser.hasDefuseKit) ? 5.0 : 10.0;
-    const remainingActiveDefuse = c4State.isBeingDefused
-        ? (1.0 - (c4State.defuseProgress || 0)) * activeTimeNeeded
-        : timeNeeded;
-
-    // 1. Unwinnable timer with Terrorists still alive -> save gear
-    if (aliveEnemies > 0 && c4State.timer < (remainingActiveDefuse - 0.15)) {
-        return "SAVE_GEAR";
-    }
+        const activeDefuser = c4State.designatedDefuser;
+        const anyLivingCTHasKit = world.livingCT.some(c => c && !c.isDead && c.hasDefuseKit);
+        const activeTimeNeeded = (activeDefuser && !activeDefuser.isDead && activeDefuser.hasDefuseKit)
+            ? 5.0
+            : (anyLivingCTHasKit ? 5.0 : 10.0);
+        const remainingActiveDefuse = c4State.isBeingDefused
+            ? (1.0 - (c4State.defuseProgress || 0)) * ((activeDefuser && activeDefuser.hasDefuseKit) ? 5.0 : 10.0)
+            : activeTimeNeeded;
+    
+        // 1. Unwinnable timer even for the team's fastest kit defuser -> save gear
+        if (aliveEnemies > 0 && c4State.timer < (remainingActiveDefuse - 0.15)) {
+            return "SAVE_GEAR";
+        }
 
     const postPlantAWP = getKnownPostPlantEnemyAWP();
     const minHuntAWPClock = timeNeeded + 4.8;
