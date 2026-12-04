@@ -2518,10 +2518,12 @@ export class AudioSynthesizer {
             this._unbindLobbyUnlock();
             this._cancelLobbyFade();
             if (this.lobbyTrack) {
+                this.lobbyTrack.muted = true;
                 this.lobbyTrack.volume = 0;
                 this.lobbyTrack.pause();
             }
         } else if (this.lobbyActive || world.gameState === "START") {
+            if (this.lobbyTrack) this.lobbyTrack.muted = false;
             this.startLobbyMusic(350);
         }
         return this.lobbyMusicMuted;
@@ -2592,6 +2594,7 @@ export class AudioSynthesizer {
             return;
         }
         const track = this._ensureLobbyTrack();
+        track.muted = false;
         const targetVol = this._getLobbyTargetVolume();
 
         const attemptPlay = () => {
@@ -2637,15 +2640,28 @@ export class AudioSynthesizer {
         const track = this.lobbyTrack;
         if (!track || track.paused) {
             this._cancelLobbyFade();
-            return;
-        }
-
-        this._rampLobbyVolume(0, fadeOutMs, () => {
-            if (!this.lobbyActive) {
+            if (track) {
+                track.muted = true;
+                track.volume = 0;
                 track.pause();
                 track.currentTime = 0;
             }
-        });
+            return;
+        }
+
+        const hardStop = () => {
+            if (!this.lobbyActive) {
+                this._cancelLobbyFade();
+                track.muted = true;
+                track.volume = 0;
+                track.pause();
+                track.currentTime = 0;
+            }
+        };
+
+        this._rampLobbyVolume(0, fadeOutMs, hardStop);
+        // Fallback timeout guarantees pause even if requestAnimationFrame is throttled
+        setTimeout(hardStop, fadeOutMs + 150);
     }
 }
 
