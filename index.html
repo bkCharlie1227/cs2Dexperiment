@@ -373,17 +373,13 @@
 
                 <!-- Top Navigation Tabs -->
                 <nav class="flex items-center gap-2">
-                    <button type="button"
-                        class="px-4 py-1.5 rounded-lg bg-amber-500/20 border-b-2 border-amber-400 text-amber-300 text-xs font-black tracking-widest uppercase cursor-default">
-                        PLAY
-                    </button>
-                    <button id="btn-open-arsenal" type="button"
+                                <button id="btn-open-arsenal" type="button"
                         class="px-4 py-1.5 rounded-lg bg-black/50 hover:bg-amber-500/15 border border-amber-500/35 hover:border-amber-400 text-amber-200 text-xs font-black tracking-widest uppercase transition-all cursor-pointer">
-                        ⚔️ WEAPON ARSENAL
+                        ⚔️ 武器庫
                     </button>
                     <button id="btn-open-achievements" type="button"
                         class="px-4 py-1.5 rounded-lg bg-black/50 hover:bg-cyan-500/15 border border-cyan-500/35 hover:border-cyan-400 text-cyan-200 text-xs font-black tracking-widest uppercase transition-all cursor-pointer">
-                        🏆 ACHIEVEMENT HALL
+                        🏆 遊戲成就
                     </button>
                 </nav>
 
@@ -397,7 +393,7 @@
 
                     <!-- Live Player Tag Badge -->
                     <div class="flex items-center gap-2 bg-black/65 px-3.5 py-1.5 rounded-lg border border-amber-500/35">
-                        <span class="text-[9px] text-gray-400 font-bold tracking-wider">OPERATIVE</span>
+                        <span class="text-[9px] text-gray-400 font-bold tracking-wider">ID</span>
                         <span id="start-profile-preview" class="text-xs font-black text-amber-300">Alex ⭐</span>
                     </div>
                 </div>
@@ -416,12 +412,12 @@
                             </div>
                             <div class="space-y-2.5">
                                 <div>
-                                    <label for="player-name-input" class="block text-[9px] text-amber-300/80 font-bold mb-1 tracking-wider">PLAYER NAME</label>
+                                    <label for="player-name-input" class="block text-[9px] text-amber-300/80 font-bold mb-1 tracking-wider">角色名稱</label>
                                     <input type="text" id="player-name-input" value="Alex" maxlength="14" placeholder="Enter name..."
                                         class="w-full bg-black/75 border border-amber-500/45 rounded-lg px-3 py-1.5 text-amber-200 font-bold text-xs focus:outline-none focus:border-amber-400">
                                 </div>
                                 <div>
-                                    <label for="start-title-select" class="block text-[9px] text-amber-300/80 font-bold mb-1 tracking-wider">EQUIPPED TITLE</label>
+                                    <label for="start-title-select" class="block text-[9px] text-amber-300/80 font-bold mb-1 tracking-wider">稱號</label>
                                     <select id="start-title-select"
                                         class="w-full bg-black/75 border border-amber-500/45 rounded-lg px-3 py-1.5 text-amber-200 font-bold text-xs focus:outline-none focus:border-amber-400 cursor-pointer">
                                         <option value="">None</option>
@@ -433,21 +429,21 @@
                         <!-- 3-Win Streak Tracer & Kill FX -->
                         <div class="bg-black/60 backdrop-blur-sm rounded-xl p-3.5 border border-cyan-500/30">
                             <div class="flex items-center justify-between mb-1.5">
-                                <span class="text-[10px] text-cyan-300 font-black tracking-wider uppercase">STREAK KILL FX</span>
+                                <span class="text-[10px] text-cyan-300 font-black tracking-wider uppercase">設置擊殺特效</span>
                             </div>
-                            <div id="streak-theme-status" class="text-[9px] text-gray-400 font-bold mb-2 truncate">STANDARD</div>
+                            <div id="streak-theme-status" class="text-[9px] text-gray-400 font-bold mb-2 truncate">標準</div>
                             <div id="streak-theme-selector" class="grid grid-cols-2 gap-1.5">
                                 <button data-streak-theme="" class="py-1.5 px-1.5 rounded-lg border-2 border-amber-400 bg-amber-500/20 text-amber-200 font-black text-[11px] cursor-pointer transition-all">
-                                    OFF <span class="block text-[8px] font-bold text-gray-300">DEFAULT</span>
+                                    OFF <span class="block text-[8px] font-bold text-gray-300">預設</span>
                                 </button>
                                 <button data-streak-theme="EASY" class="py-1.5 px-1.5 rounded-lg border border-sky-500/30 bg-black/70 text-gray-300 font-black text-[11px] hover:border-sky-400 cursor-pointer transition-all">
-                                    蔚藍星空 <span data-theme-sub="EASY" class="block text-[8px] font-bold text-sky-400">🔒 3-WIN (PRAC)</span>
+                                    蔚藍星空 <span data-theme-sub="EASY" class="block text-[8px] font-bold text-sky-400">🔒 連勝解鎖</span>
                                 </button>
                                 <button data-streak-theme="HARD" class="py-1.5 px-1.5 rounded-lg border border-slate-400/35 bg-black/70 text-gray-300 font-black text-[11px] hover:border-slate-200 cursor-pointer transition-all">
-                                    鎮暴獵手 <span data-theme-sub="HARD" class="block text-[8px] font-bold text-slate-300">🔒 3-WIN (PRAC)</span>
+                                    鎮暴獵手 <span data-theme-sub="HARD" class="block text-[8px] font-bold text-slate-300">🔒 連勝解鎖</span>
                                 </button>
                                 <button data-streak-theme="EXPERT" class="py-1.5 px-1.5 rounded-lg border border-teal-500/30 bg-black/70 text-gray-300 font-black text-[11px] hover:border-teal-300 cursor-pointer transition-all">
-                                    靈魂收割 <span data-theme-sub="EXPERT" class="block text-[8px] font-bold text-teal-300">🔒 3-WIN (PRAC)</span>
+                                    靈魂收割 <span data-theme-sub="EXPERT" class="block text-[8px] font-bold text-teal-300">🔒 連勝解鎖</span>
                                 </button>
                             </div>
                         </div>
@@ -456,7 +452,7 @@
                     <!-- Controls / Memo anchored bottom-left -->
                     <div class="bg-black/55 backdrop-blur-sm rounded-xl p-3 border border-amber-500/20 text-left text-[11px] space-y-1 text-amber-200/85">
                         <div class="text-[10px] text-amber-400 font-black tracking-wider border-b border-amber-500/25 pb-1 mb-1">備忘錄</div>
-                        <p>• <span class="text-green-400 font-bold">行動:</span> WASD 移動; Shift 靜步; E 設置/拆除C4</p>
+                        <p>• <span class="text-green-400 font-bold">行動:</span> B購買武器; WASD 移動; Shift 靜步; E 設置/拆除C4</p>
                         <p>• <span class="text-cyan-400 font-bold">武器:</span> AWP 3段鏡; 拋擲物左鍵近/右鍵遠</p>
                         <p>• <span class="text-amber-400 font-bold">交流:</span> 小心被秒! Threads @bk_charlie1227</p>
                     </div>
@@ -473,13 +469,13 @@
                         <div class="grid grid-cols-3 gap-2">
                             <button id="btn-mode-match" type="button" data-lobby-mode="MATCH"
                                 class="py-2 px-3 rounded-lg border-2 border-amber-400 bg-amber-500/20 text-amber-200 text-left transition-all cursor-pointer">
-                                <div class="text-xs font-black tracking-wider">💣 5v5 DEFUSAL</div>
-                                <div class="text-[9px] text-amber-100/75 font-bold">Competitive Match</div>
+                                <div class="text-xs font-black tracking-wider">💣 5v5 經典爆破</div>
+                                <div class="text-[9px] text-amber-100/75 font-bold">競技模式</div>
                             </button>
                             <button id="btn-mode-practice" type="button" data-lobby-mode="PRACTICE"
                                 class="py-2 px-3 rounded-lg border border-emerald-500/35 bg-black/60 hover:border-emerald-400 text-gray-300 text-left transition-all cursor-pointer">
-                                <div class="text-xs font-black tracking-wider">🎯 PRACTICE TDM</div>
-                                <div class="text-[9px] text-emerald-300/75 font-bold">30:00 • Sandbox</div>
+                                <div class="text-xs font-black tracking-wider">🎯 練習模式</div>
+                                <div class="text-[9px] text-emerald-300/75 font-bold">無限復活 • 無敵 • 全特效解鎖</div>
                             </button>
                             <button type="button" disabled
                                 class="py-2 px-3 rounded-lg border border-dashed border-gray-700 bg-black/30 text-gray-500 text-left cursor-not-allowed">
@@ -511,7 +507,7 @@
                     <!-- Map Selector Grid (Ready for Future Maps) -->
                     <div class="bg-black/55 backdrop-blur-sm rounded-xl p-2.5 border border-amber-500/30">
                         <div class="flex items-center justify-between mb-2 px-1">
-                            <span class="text-[10px] text-amber-400 font-black tracking-widest uppercase">MAP SELECTION</span>
+                            <span class="text-[10px] text-amber-400 font-black tracking-widest uppercase">地圖選擇</span>
                             <span class="text-[9px] text-gray-400 font-mono">1 / 4 MAPS AVAILABLE</span>
                         </div>
                         <div class="grid grid-cols-4 gap-2">
@@ -547,7 +543,7 @@
                     <!-- Top-Right: Bot Difficulty & DOOM Evolution Telemetry -->
                     <div class="bg-black/60 backdrop-blur-sm rounded-xl p-3.5 border border-amber-500/30 overflow-y-auto">
                         <div class="text-[10px] text-amber-400 font-black tracking-widest uppercase border-b border-amber-500/20 pb-1.5 mb-2.5">
-                            AI DIFFICULTY & EXP
+                            難度選擇
                         </div>
                         <div class="grid grid-cols-2 gap-2">
                             <button id="btn-diff-easy" data-diff="EASY" class="py-2 px-2 rounded-lg border border-amber-500/30 bg-black/70 text-gray-300 font-black text-xs hover:border-emerald-400 transition-all cursor-pointer">
@@ -566,41 +562,42 @@
                         <!-- EASY Briefing Box -->
                         <div id="easy-mode-notice" class="hidden mt-2.5 p-2.5 rounded-lg bg-emerald-950/60 border border-emerald-500/50 text-left">
                             <div class="text-[10px] leading-snug text-emerald-100/90">
-                                <span class="font-black text-emerald-300 tracking-wider">🟢 EASY — TACTICAL WARM-UP:</span>
-                                <div class="mt-0.5">Expect slower bot reactions and looser aim, ideal for learning map angles, recoil, and C4 timing. Stay aware when bots push together—standing exposed in the open can still get you traded.</div>
+                                <span class="font-black text-emerald-300 tracking-wider">🟢 入門 — 戰術熱身：</span>
+                                <div class="mt-0.5">電腦反應較慢、槍法較為鬆散，適合用來熟悉地圖點位、控槍壓槍與 C4 節奏。不過當敵人集體推進時仍要保持警覺——暴露在空曠處依然可能被集火補槍。</div>
                             </div>
                         </div>
 
                         <!-- HARD Briefing Box -->
                         <div id="hard-mode-notice" class="hidden mt-2.5 p-2.5 rounded-lg bg-amber-950/60 border border-amber-500/50 text-left">
                             <div class="text-[10px] leading-snug text-amber-100/90">
-                                <span class="font-black text-amber-300 tracking-wider">🟠 HARD — COORDINATED SQUAD:</span>
-                                <div class="mt-0.5">Expect sharper aim, active utility usage, and disciplined site rotations across both bombsites. Watch out for crossfires and fast refrags if you over-extend without flash or smoke cover.</div>
+                                <span class="font-black text-amber-300 tracking-wider">🟠 進階 — 團隊協同：</span>
+                                <div class="mt-0.5">電腦槍法更加銳利、會主動運用投擲道具，並在兩個炸彈點間進行嚴謹的轉點與協防。若在沒有閃光彈或煙霧彈掩護下貿然前壓，請小心敵方的交叉火力與快速補槍。</div>
                             </div>
                         </div>
 
                         <!-- EXPERT Briefing Box -->
                         <div id="expert-mode-notice" class="mt-2.5 p-2.5 rounded-lg bg-red-950/60 border border-red-500/50 text-left">
                             <div class="text-[10px] leading-snug text-red-100/90">
-                                <span class="font-black text-red-300 tracking-wider">🔴 EXPERT — LETHAL PRECISION:</span>
-                                <div class="mt-0.5">Expect lightning reactions, corner pre-fires, spray transfers, and instant rear snaps on close shots. Never dry-peek an AWP or re-peek the same angle twice—hesitate for a split second and you will get deleted.</div>
+                                <span class="font-black text-red-300 tracking-wider">🔴 專家 — 致命精準：</span>
+                                <div class="mt-0.5">電腦具備閃電般的反應速度、轉角提前槍、掃射轉移，以及近距離遇襲時的瞬間回頭反打。切勿乾拉挑戰 AWP，也別在同一角度重複對槍——哪怕猶豫一瞬間都會遭到瞬秒。</div>
                             </div>
                         </div>
 
                         <!-- DOOM Briefing Box -->
                         <div id="doom-evolution-notice" class="hidden mt-2.5 p-2.5 rounded-lg bg-fuchsia-950/60 border border-fuchsia-500/50 text-left">
                             <div class="text-[10px] leading-snug text-fuchsia-200">
-                                <span class="font-black text-fuchsia-300 tracking-wider">🧬 DOOM — ADAPTIVE MUTATION:</span>
-                                <div class="mt-0.5">The cycle of life and deaths continues, we will live, you will die.. Bots evolve team calls, role habits, and direct counters to your playstyle across matches—never rely on the same routine twice.</div>
+                                <div class="mt-0.5 italic text-fuchsia-300">生死輪迴不止，我們將生，你將滅亡……</div>
+                                <div class="mt-1">電腦會跨場次不斷進化戰術指揮、角色習慣，並針對你的打法演化專屬反制——永遠別指望同一套路能奏效兩次。</div>
+                                <div class="mt-1">變異達到上限後可會觸發基因進化——歷經三次進化後，電腦將徹底蛻變。</div>
                                 <div class="flex items-end justify-between gap-2 mt-1.5">
                                     <div id="doom-evolution-stats" class="text-[9px] text-fuchsia-300/90 font-mono font-bold space-y-0.5">
-                                        <div id="doom-stat-activated">MUTATIONS ACTIVATED: 0 / 122 • BEWARE</div>
-                                        <div id="doom-stat-generated">MUTATIONS GENERATED: 0</div>
-                                        <div id="doom-stat-reflections">REFLECTIONS MADE: 0</div>
+                                        <div id="doom-stat-activated">已啟動變異: 0 / 122 • BEWARE</div>
+                                        <div id="doom-stat-generated">已產生變異: 0</div>
+                                        <div id="doom-stat-reflections">修正次數: 0</div>
                                     </div>
                                     <button id="btn-doom-evolve" type="button" disabled
                                         class="shrink-0 px-2.5 py-1 rounded-md border border-zinc-600/70 bg-zinc-800/85 text-zinc-400 text-[9px] font-black tracking-wider uppercase transition-all cursor-not-allowed">
-                                        EVOLVE 0/3
+                                        進化 0/3
                                     </button>
                                 </div>
                             </div>
@@ -610,7 +607,7 @@
                     <!-- Bottom-Right: Team Choice (Color-Highlighted) + Start Button Below -->
                     <div class="bg-black/65 backdrop-blur-sm rounded-xl p-3.5 border border-amber-500/40 flex flex-col gap-2.5 shadow-2xl">
                         <div class="flex items-center justify-between">
-                            <span class="text-[10px] text-amber-400 font-black tracking-widest uppercase">SELECT TEAM</span>
+                            <span class="text-[10px] text-amber-400 font-black tracking-widest uppercase">選擇起始隊伍</span>
                             <span id="lobby-selected-team-label" class="text-[10px] font-mono font-black text-blue-300">CT SELECTED</span>
                         </div>
 
@@ -630,7 +627,7 @@
 
                         <button id="btn-start-match" type="button"
                             class="w-full py-3.5 rounded-xl bg-blue-500 hover:bg-blue-400 text-white font-black text-sm tracking-[0.18em] uppercase shadow-lg transition-all transform hover:scale-[1.02] cursor-pointer">
-                            ▶ START MATCH (CT)
+                            ▶ 開始遊戲
                         </button>
                     </div>
                 </aside>
