@@ -947,9 +947,32 @@ export function handleKill(killer, victim, isHeadshot, weaponName) {
         }
     }
 
+    // Keep fresh fatal distress calls alive for 2.5s so teammates can react to the killer's last known position
     world.squadHelpSignals = world.squadHelpSignals.filter(
-        s => s.victim !== victim && s.targetEnemy !== victim && s.attacker !== victim
+        s => s.targetEnemy !== victim && s.attacker !== victim && (s.victim !== victim || s.isFatalCall)
     );
+
+    // Broadcast killer's approximate position to the victim's team intel map + nearby teammates
+    if (killer && killer !== victim && !isTeamkill) {
+        const intelMap = victim.team === "CT" ? world.sharedEnemyIntelCT : world.sharedEnemyIntelT;
+        if (intelMap) {
+            const angToKiller = Math.atan2(killer.y - victim.y, killer.x - victim.x);
+            const killedFromBehind = Math.abs(Math.atan2(Math.sin(angToKiller - (victim.angle || 0)), Math.cos(angToKiller - (victim.angle || 0)))) > 1.65;
+            const fuzz = killedFromBehind ? 70 : 28;
+            const fx = killer.x + (rnd() - 0.5) * fuzz * 2;
+            const fy = killer.y + (rnd() - 0.5) * fuzz * 2;
+            intelMap[killer.id] = {
+                enemy: killer,
+                x: fx,
+                y: fy,
+                time: world.gameTime,
+                isSpotCleared: false,
+                spotter: victim
+            };
+            if (victim.team === "CT") world.lastEnemyIntelTimeCT = world.gameTime;
+            else world.lastEnemyIntelTimeT = world.gameTime;
+        }
+    }
 
     // Clear active AWP signals & deduced nests if an AWPer was eliminated
     if (world.activeAWPThreat?.shooter === victim) {
@@ -973,16 +996,24 @@ export function handleKill(killer, victim, isHeadshot, weaponName) {
     const isAWPKill = Boolean((weaponName && weaponName.includes("AWP")) || (killer && killer.getEquippedKey && killer.getEquippedKey() === "AWP"));
     const maxTraders = getDifficultyConfig().maxTraders ?? 2;
     if (killer && killer !== victim && !isTeamkill && maxTraders > 0) {
-        // Lock forward gaze for any teammate who saw the ally die inside their forward 120° cone
+        // Alert nearby teammates (within 680px) so they snap attention toward the killer's angle even if the ally died behind them
         world.bots.forEach(b => {
             if (!b || b.isDead || b.team !== victim.team || b === victim) return;
             const dVictim = Math.hypot(victim.x - b.x, victim.y - b.y);
-            if (dVictim > 560) return;
-            const angToVictim = Math.atan2(victim.y - b.y, victim.x - b.x);
-            const inForwardCone = Math.abs(Math.atan2(Math.sin(angToVictim - b.angle), Math.cos(angToVictim - b.angle))) <= (60 * Math.PI / 180);
-            if (inForwardCone && getMapLineOfSight(b.x, b.y, victim.x, victim.y)) {
-                b.witnessedAllyDeathAngle = Math.atan2(killer.y - b.y, killer.x - b.x);
-                b.witnessedAllyDeathUntil = world.gameTime + 2.8;
+            if (dVictim > 680) return;
+            const lookPt = getMapLineOfSight(b.x, b.y, killer.x, killer.y)
+                ? { x: killer.x, y: killer.y }
+                : { x: victim.x, y: victim.y };
+            b.witnessedAllyDeathAngle = Math.atan2(lookPt.y - b.y, lookPt.x - b.x);
+            b.witnessedAllyDeathUntil = world.gameTime + 2.8;
+            if (!b.lastHeardSound || (world.gameTime - b.lastHeardSound.time) > 0.6) {
+                b.lastHeardSound = {
+                    x: killer.x + (rnd() - 0.5) * 60,
+                    y: killer.y + (rnd() - 0.5) * 60,
+                    shooter: killer,
+                    time: world.gameTime,
+                    type: 'firing_trace'
+                };
             }
         });
 
