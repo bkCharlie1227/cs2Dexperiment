@@ -10384,7 +10384,7 @@ export function updateBotAI(bot, dt) {
         }
     }
 
-    cconst canTraverseSmoke = canPushThroughSmoke || isTPrePlantFastTrack || enclosingIsFriendlyOrCleared;
+    const canTraverseSmoke = canPushThroughSmoke || isTPrePlantFastTrack || enclosingIsFriendlyOrCleared;
     const stayingInsideSmoke = Boolean(
         rawEnclosingSmoke &&
         !isBombImminent &&
@@ -10439,7 +10439,6 @@ export function updateBotAI(bot, dt) {
             }
         }
     }
-
     const switchDelay = bot.getWeaponSwitchDelay ? bot.getWeaponSwitchDelay(1) : 0.62;
     const cornerDrawRange = Math.round(210 + switchDelay * 240);
     const cornerDrawRangeSq = cornerDrawRange * cornerDrawRange;
