@@ -6099,17 +6099,18 @@ export function updateBotAI(bot, dt) {
         return;
     }
 
-    const hasActiveSmokeCue = !ignoreSmokePrePlantT &&
-        !isTPrePlantFastTrack &&
-        !smokeCueBehindApproach &&
-        !hasHigherPriorityCue &&
+    const isSmokeGunfireCue = Boolean(
+        bot.lastHeardSound &&
+        (bot.lastHeardSound.type === "firing_trace" || bot.lastHeardSound.type === "smoke_spark")
+    );
+    const hasActiveSmokeCue = !smokeCueBehindApproach &&
         smokeEnemyTarget &&
         smokeSoundIsFresh &&
-        (bot.lastHeardSound.type === "firing_trace" ||
-            Math.hypot(bot.lastHeardSound.x - bot.x, bot.lastHeardSound.y - bot.y) < 190) &&
+        (isSmokeGunfireCue ||
+            (!ignoreSmokePrePlantT && !isTPrePlantFastTrack && !hasHigherPriorityCue && !bot.isSilentWalking &&
+                Math.hypot(bot.lastHeardSound.x - bot.x, bot.lastHeardSound.y - bot.y) < 190)) &&
         getMapLineOfSight(bot.x, bot.y, bot.lastHeardSound.x, bot.lastHeardSound.y) &&
-        (bot.smokeSpamCooldown || 0) <= 0 &&
-        !bot.isSilentWalking;
+        (isSmokeGunfireCue || (bot.smokeSpamCooldown || 0) <= 0);
 
     if (hasActiveSmokeCue) {
         bot.isPatrolling = false;
@@ -6160,14 +6161,15 @@ export function updateBotAI(bot, dt) {
                 }
                 return;
             }
-        } else if (wep.category !== "knife" && wep.category !== "grenade" && wep.category !== "c4" && currentClip > 6) {
+        } else if (wep.category !== "knife" && wep.category !== "grenade" && wep.category !== "c4" && currentClip > 4) {
             bot.smokeBurstTimer = (bot.smokeBurstTimer || 0) + dt;
             bot.smokeBurstCount = bot.smokeBurstCount || 0;
 
-            // Sustained counter-spray (up to 14 rounds / 1.5s) while keeping >= 6 bullets in reserve
-            const maxSmokeSprayRounds = (cueType === "firing_trace") ? 14 : 6;
-            const maxSmokeSpraySec = (cueType === "firing_trace") ? 1.50 : 0.75;
-            if (bot.smokeBurstCount < maxSmokeSprayRounds && bot.smokeBurstTimer <= maxSmokeSpraySec) {
+            // Keep spraying back freely while enemy gunfire is coming from the smoke (only stop at <= 4 clip rounds)
+            const freshEnemySmokeFire = isSmokeGunfireCue && (world.gameTime - bot.lastHeardSound.time) < 0.75;
+            const maxSmokeSprayRounds = isSmokeGunfireCue ? 24 : 6;
+            const maxSmokeSpraySec = isSmokeGunfireCue ? 2.40 : 0.75;
+            if (freshEnemySmokeFire || (bot.smokeBurstCount < maxSmokeSprayRounds && bot.smokeBurstTimer <= maxSmokeSpraySec)) {
                 const strafeAng = sprayAngle + ((bot.counterStrafeDir || 1) * (Math.PI / 2));
                 if (!checkWallCollision(bot.x + Math.cos(strafeAng) * 28, bot.y + Math.sin(strafeAng) * 28, bot.radius + 2)) {
                     moveBotWithSliding(bot, strafeAng, 155, dt, false);
