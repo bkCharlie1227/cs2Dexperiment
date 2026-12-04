@@ -111,10 +111,12 @@ export function worldToNavCell(x, y) {
     const idx0 = r0 * NAV_COLS + c0;
     if (navWalkable[idx0]) return idx0;
 
-    // Spiral outward up to 6 cells (120px) to find closest valid walkable cell
+    // Spiral outward up to 6 cells (120px), strongly preferring walkable cells on the SAME side of any thin wall
+    let fallbackIdx = -1;
+    let fallbackDist = Infinity;
     for (let rad = 1; rad <= 6; rad++) {
-        let bestIdx = -1;
-        let bestDist = Infinity;
+        let bestSameSideIdx = -1;
+        let bestSameSideDist = Infinity;
         for (let dr = -rad; dr <= rad; dr++) {
             for (let dc = -rad; dc <= rad; dc++) {
                 if (Math.abs(dr) !== rad && Math.abs(dc) !== rad) continue;
@@ -126,16 +128,21 @@ export function worldToNavCell(x, y) {
                     const wx = (nc + 0.5) * NAV_CELL_SIZE;
                     const wy = (nr + 0.5) * NAV_CELL_SIZE;
                     const d = Math.hypot(wx - x, wy - y);
-                    if (d < bestDist) {
-                        bestDist = d;
-                        bestIdx = nIdx;
+                    if (getMapLineOfSight(x, y, wx, wy)) {
+                        if (d < bestSameSideDist) {
+                            bestSameSideDist = d;
+                            bestSameSideIdx = nIdx;
+                        }
+                    } else if (d < fallbackDist) {
+                        fallbackDist = d;
+                        fallbackIdx = nIdx;
                     }
                 }
             }
         }
-        if (bestIdx !== -1) return bestIdx;
+        if (bestSameSideIdx !== -1) return bestSameSideIdx;
     }
-    return idx0;
+    return fallbackIdx !== -1 ? fallbackIdx : idx0;
 }
 
 export function navCellToWorld(idx) {
@@ -700,22 +707,48 @@ export function moveBotWithSliding(bot, angle, speed, dt, autoAim = false) {
         }
     }
 
-    // Spacing brake behind friendly entry fraggers
-    const teammateAhead = world.allCharacters.some(other => {
-        if (!other || other.isDead || other === bot || other.team !== bot.team) return false;
-        const dist = Math.hypot(other.x - bot.x, other.y - bot.y);
-        if (dist < 75 && dist > 0.5) {
-            const angleToOther = Math.atan2(other.y - bot.y, other.x - bot.x);
-            return Math.abs(normalizeAngle(angleToOther - finalAngle)) < Math.PI * 0.35;
-        }
-        return false;
-    });
+    // Smooth teammate separation + rear spacing brake so bots slide past allies instead of bumping/stacking
+    let sepX = 0;
+    let sepY = 0;
+    let teammateAhead = false;
+    const minBodyGap = (bot.radius || TORSO_RADIUS) * 2 + 12; // ~48px personal bubble
 
-    if (teammateAhead && bot.archetype !== "ENTRY" && !bot.isFastCrossingAWP) {
-        speed *= 0.68;
+    for (let i = 0; i < world.allCharacters.length; i++) {
+        const other = world.allCharacters[i];
+        if (!other || other.isDead || other === bot || other.team !== bot.team) continue;
+        const dxO = bot.x - other.x;
+        const dyO = bot.y - other.y;
+        const dist = Math.hypot(dxO, dyO);
+        if (dist < 0.01) continue;
+
+        if (dist < 75) {
+            const angleToOther = Math.atan2(-dyO, -dxO);
+            if (Math.abs(normalizeAngle(angleToOther - finalAngle)) < Math.PI * 0.35) {
+                teammateAhead = true;
+            }
+        }
+        if (dist < minBodyGap) {
+            const pushWeight = (minBodyGap - dist) / minBodyGap;
+            // Deterministic side-slip tie-breaker so head-on bots pass cleanly instead of deadlocking
+            const sideSign = ((bot.id || 0) < (other.id || 0)) ? 1 : -1;
+            const nx = dxO / dist;
+            const ny = dyO / dist;
+            sepX += (nx - ny * 0.35 * sideSign) * pushWeight * 1.15;
+            sepY += (ny + nx * 0.35 * sideSign) * pushWeight * 1.15;
+        }
     }
 
-    
+    if (teammateAhead && !bot.isFastCrossingAWP) {
+        speed *= (bot.archetype === "ENTRY") ? 0.85 : 0.68;
+    }
+
+    if (sepX !== 0 || sepY !== 0) {
+        finalAngle = Math.atan2(
+            Math.sin(finalAngle) + sepY,
+            Math.cos(finalAngle) + sepX
+        );
+    }
+
     const repulsion = getWallRepulsionVector(bot.x, bot.y, bot.radius);
     if (repulsion.pushX !== 0 || repulsion.pushY !== 0) {
         finalAngle = Math.atan2(
