@@ -5392,8 +5392,9 @@ export function updateBotAI(bot, dt) {
     const distToPlantedC4 = c4State.isPlanted ? Math.hypot(bot.x - c4State.plantX, bot.y - c4State.plantY) : Infinity;
     const defuseDuration = bot.hasDefuseKit ? 5.0 : 10.0;
     const timeNeededToDefuse = (1.0 - c4State.defuseProgress) * defuseDuration;
-    const isDefuser = c4State.isPlanted && (bot === c4State.designatedDefuser);
-    const canDefuseInTime = isDefuser && (c4State.timer > timeNeededToDefuse + 0.3);
+    const walkTimeToC4 = distToPlantedC4 / 170;
+    const isDefuser = c4State.isPlanted && (bot === c4State.designatedDefuser || !c4State.designatedDefuser || c4State.designatedDefuser.isDead);
+    const canDefuseInTime = isDefuser && (c4State.timer > (timeNeededToDefuse + walkTimeToC4 + 0.3));
 
     // Check whether any living CT can still start or finish a defuse before detonation
     const anyCTHasKit = world.livingCT.some(c => c && !c.isDead && c.hasDefuseKit);
@@ -6494,7 +6495,16 @@ export function updateBotAI(bot, dt) {
             const lane = bot.retakeAssignment;
             const retakeSiteRect = c4State.plantSite === "B" ? MAP.siteB : MAP.siteA;
             const isOutsideRetakeSite = retakeSiteRect && !isInsideExpandedSite(bot.x, bot.y, retakeSiteRect);
+            const deepFlankForbidden = Boolean(
+                lane?.isDeepFlank && (
+                    allTerroristsDead ||
+                    world.livingCT.length <= 2 ||
+                    c4State.timer <= 22.0 ||
+                    bot === c4State.designatedDefuser
+                )
+            );
             const approachingEntryPortal = Boolean(
+                !deepFlankForbidden &&
                 isOutsideRetakeSite &&
                 lane?.entryPos &&
                 Math.hypot(lane.entryPos.x - bot.x, lane.entryPos.y - bot.y) > 36
@@ -6526,12 +6536,12 @@ export function updateBotAI(bot, dt) {
             } else if (ctTactic === "SAVE_GEAR") {
                 bot.isPatrolling = false;
                 bot.isCrouching = false;
-                const awayAngle = Math.atan2(bot.y - c4State.plantY, bot.x - c4State.plantX);
-                destinationPos = navCellToWorld(worldToNavCell(
-                    Math.max(80, Math.min(MAP.width - 80, c4State.plantX + Math.cos(awayAngle) * 1100)),
-                    Math.max(80, Math.min(MAP.height - 80, c4State.plantY + Math.sin(awayAngle) * 1100))
-                ));
-                desiredLookAngle = getActiveGazeHoldAngle(bot) ?? awayAngle;
+                // Save toward the opposite CT-side site instead of projecting straight west into T Spawn / Upper Tunnel
+                const ctSaveSpot = c4State.plantSite === "A"
+                    ? { x: 2320, y: 1620 }
+                    : { x: 2225, y: 420 };
+                destinationPos = snapToWalkablePos(ctSaveSpot.x, ctSaveSpot.y, bot.radius + 4);
+                desiredLookAngle = getActiveGazeHoldAngle(bot) ?? Math.atan2(c4State.plantY - bot.y, c4State.plantX - bot.x);
             } else if (ctTactic === "FIGHT_FIRST") {
                 bot.isPatrolling = false;
                 const activeIntel = Object.values(world.sharedEnemyIntelCT || {}).find(
@@ -6671,7 +6681,8 @@ export function updateBotAI(bot, dt) {
                     bot.isSilentWalking = false;
                     bot.isCrouching = false;
                     const isSoloCT = world.livingCT.length === 1;
-                    const useDirectSprint = allTerroristsDead || isSoloCT || !approachingEntryPortal;
+                    const urgentDefuseClock = c4State.timer <= ((bot.hasDefuseKit ? 5.0 : 10.0) + 6.5);
+                    const useDirectSprint = allTerroristsDead || isSoloCT || urgentDefuseClock || deepFlankForbidden || !approachingEntryPortal;
                     destinationPos = useDirectSprint
                         ? { x: c4State.plantX, y: c4State.plantY }
                         : { x: lane.entryPos.x, y: lane.entryPos.y };
@@ -6748,7 +6759,14 @@ export function updateBotAI(bot, dt) {
                 if (lane?.viaPos && !bot.retakeViaReached && Math.hypot(lane.viaPos.x - bot.x, lane.viaPos.y - bot.y) <= 75) {
                     bot.retakeViaReached = true;
                 }
-                const needsViaCheckpoint = Boolean(lane?.viaPos && !bot.retakeViaReached && isOutsideRetakeSite);
+                const needsViaCheckpoint = Boolean(
+                    !deepFlankForbidden &&
+                    !liveRetakeThreat &&
+                    lane?.viaPos &&
+                    !bot.retakeViaReached &&
+                    isOutsideRetakeSite &&
+                    c4State.timer > 22.0
+                );
 
                 if (huntAWPActive) {
                     bot.isPatrolling = false;
