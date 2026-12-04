@@ -4402,14 +4402,28 @@ export function executeSmokeSparkContainment(bot, spark, dt) {
 
     bot.isPatrolling = false;
 
-    // 2. Silent Exit-Edge Trap: hold a wall-covered off-angle watching the smoke rim to kill the player on exit
+    // 2. Silent Exit-Edge Trap: cache cover anchor and hold cleanly without 8Hz cover/strafe oscillation
     if (holdExitSilently) {
         const watchPt = exitRim;
         const watchDist = Math.hypot(watchPt.x - bot.x, watchPt.y - bot.y);
         const watchAng = Math.atan2(watchPt.y - bot.y, watchPt.x - bot.x);
-        const coverPt = findTacticalCover(bot, spark.x, spark.y);
-        const canUseCover = Math.hypot(coverPt.x - bot.x, coverPt.y - bot.y) <= 210 &&
-            getMapLineOfSight(coverPt.x, coverPt.y, watchPt.x, watchPt.y);
+
+        if (!bot._smokeEdgeCover ||
+            bot._smokeEdgeCover.sparkId !== spark.id ||
+            world.gameTime >= bot._smokeEdgeCover.until) {
+            const rawCover = findTacticalCover(bot, spark.x, spark.y);
+            const validCover = Math.hypot(rawCover.x - bot.x, rawCover.y - bot.y) <= 210 &&
+                getMapLineOfSight(rawCover.x, rawCover.y, watchPt.x, watchPt.y) &&
+                !isInsideSmoke(rawCover.x, rawCover.y, 20);
+            bot._smokeEdgeCover = {
+                sparkId: spark.id,
+                pos: validCover ? rawCover : { x: bot.x, y: bot.y },
+                until: world.gameTime + 2.2
+            };
+        }
+
+        const holdPos = bot._smokeEdgeCover.pos;
+        const distToHold = Math.hypot(holdPos.x - bot.x, holdPos.y - bot.y);
 
         recordSmokeSparkPunishTelemetry(bot, spark, cfg, "HOLD_EXIT_EDGE");
         bot.spotPeekPreAimUntil = world.gameTime + 0.45;
@@ -4421,15 +4435,10 @@ export function executeSmokeSparkContainment(bot, spark, dt) {
                 bot.isScoped = true;
                 bot.scopeLevel = watchDist >= 460 ? 2 : 1;
             }
-        } else if (canUseCover && Math.hypot(coverPt.x - bot.x, coverPt.y - bot.y) > 16) {
-            steerBotToDestination(bot, coverPt.x, coverPt.y, 185, dt, { stopRadius: 12, autoAim: false });
+        } else if (distToHold > 20) {
+            steerBotToDestination(bot, holdPos.x, holdPos.y, 185, dt, { stopRadius: 12, autoAim: false });
         } else {
-            const strafeAng = watchAng + ((bot.counterStrafeDir || 1) * (Math.PI / 2));
-            if (!checkWallCollision(bot.x + Math.cos(strafeAng) * 28, bot.y + Math.sin(strafeAng) * 28, bot.radius + 3)) {
-                moveBotWithSliding(bot, strafeAng, 130, dt, false);
-            } else {
-                brakeBot(bot, dt);
-            }
+            brakeBot(bot, dt);
         }
         return true;
     }
@@ -4479,12 +4488,15 @@ export function executeSmokeSparkContainment(bot, spark, dt) {
             const aimX = bot.x + Math.cos(aimAng) * sparkDist;
             const aimY = bot.y + Math.sin(aimAng) * sparkDist;
 
-            // Strafe laterally off-angle while shooting so the shooter inside smoke cannot trade back easily
+            // Strafe laterally off-angle with flip cooldown so walls never cause 60Hz twitching
             let strafeDir = bot.counterStrafeDir || 1;
             let strafeAng = aimAng + strafeDir * (Math.PI / 2);
             if (checkWallCollision(bot.x + Math.cos(strafeAng) * 30, bot.y + Math.sin(strafeAng) * 30, bot.radius + 3)) {
-                strafeDir = -strafeDir;
-                bot.counterStrafeDir = strafeDir;
+                if (world.gameTime >= (bot.strafeDirLockUntil || 0)) {
+                    strafeDir = -strafeDir;
+                    bot.counterStrafeDir = strafeDir;
+                    bot.strafeDirLockUntil = world.gameTime + 0.35;
+                }
                 strafeAng = aimAng + strafeDir * (Math.PI / 2);
             }
             if (!checkWallCollision(bot.x + Math.cos(strafeAng) * 30, bot.y + Math.sin(strafeAng) * 30, bot.radius + 3)) {
