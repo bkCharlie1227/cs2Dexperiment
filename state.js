@@ -890,6 +890,7 @@ export class AudioSynthesizer {
 
         this.lobbyMusicSrc = encodeURI('./Mission Against Terror 2 (2013) Room Music.mp3');
         this.lobbyMusicBaseVolume = 0.45;
+        this.lobbyMusicMuted = (typeof localStorage !== 'undefined' && localStorage.getItem('cs2d_lobby_music_muted_v1') === '1');
         this.lobbyTrack = null;
         this.lobbyActive = false;
         this.lobbyFadeRaf = null;
@@ -2497,7 +2498,33 @@ export class AudioSynthesizer {
     }
 
     _getLobbyTargetVolume() {
-        return this.muted ? 0 : Math.max(0, Math.min(1, this.masterVolume * this.lobbyMusicBaseVolume));
+        if (this.muted || this.lobbyMusicMuted) return 0;
+        return Math.max(0, Math.min(1, this.masterVolume * this.lobbyMusicBaseVolume));
+    }
+
+    isLobbyMusicMuted() {
+        return Boolean(this.lobbyMusicMuted);
+    }
+
+    toggleLobbyMusicMute() {
+        this.lobbyMusicMuted = !this.lobbyMusicMuted;
+        try {
+            if (typeof localStorage !== 'undefined') {
+                localStorage.setItem('cs2d_lobby_music_muted_v1', this.lobbyMusicMuted ? '1' : '0');
+            }
+        } catch (_) {}
+
+        if (this.lobbyMusicMuted) {
+            this._unbindLobbyUnlock();
+            this._cancelLobbyFade();
+            if (this.lobbyTrack) {
+                this.lobbyTrack.volume = 0;
+                this.lobbyTrack.pause();
+            }
+        } else if (this.lobbyActive) {
+            this.startLobbyMusic(350);
+        }
+        return this.lobbyMusicMuted;
     }
 
     _ensureLobbyTrack() {
@@ -2555,11 +2582,20 @@ export class AudioSynthesizer {
 
     startLobbyMusic(fadeInMs = 500) {
         this.lobbyActive = true;
+        if (this.lobbyMusicMuted) {
+            this._unbindLobbyUnlock();
+            this._cancelLobbyFade();
+            if (this.lobbyTrack && !this.lobbyTrack.paused) {
+                this.lobbyTrack.volume = 0;
+                this.lobbyTrack.pause();
+            }
+            return;
+        }
         const track = this._ensureLobbyTrack();
         const targetVol = this._getLobbyTargetVolume();
 
         const attemptPlay = () => {
-            if (!this.lobbyActive) return;
+            if (!this.lobbyActive || this.lobbyMusicMuted) return;
             const playPromise = track.play();
             if (playPromise && typeof playPromise.then === 'function') {
                 playPromise
@@ -2576,8 +2612,8 @@ export class AudioSynthesizer {
                         if (!this.lobbyUnlockBound && this.lobbyActive) {
                             this.lobbyUnlockBound = true;
                             this._boundLobbyUnlock = (e) => {
-                                // Skip unlocking if the player's very first click is already the Start Match button
-                                if (e?.target?.closest?.('#btn-start-match')) return;
+                                // Skip unlocking if the player's very first click is Start Match or the Lobby Mute toggle
+                                if (e?.target?.closest?.('#btn-start-match, #btn-toggle-lobby-music')) return;
                                 this._unbindLobbyUnlock();
                                 if (this.lobbyActive) attemptPlay();
                             };
