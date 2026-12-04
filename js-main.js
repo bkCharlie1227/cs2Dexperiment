@@ -935,6 +935,7 @@ function initGame() {
     audio.preloadKillSounds('./');
     audio.preloadPlayerFeedbackSounds('./');
     audio.preloadSfxAssets('./');
+    audio.startLobbyMusic(500);
     const btnCT = document.getElementById('btn-select-ct');
     const btnT = document.getElementById('btn-select-t');
     const btnRestart = document.getElementById('btn-restart');
