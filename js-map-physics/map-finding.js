@@ -495,9 +495,18 @@ function escapeActiveFire(bot, dt) {
         ? Math.atan2(bot.y - closestFire.y, bot.x - closestFire.x)
         : (bot.angle + Math.PI);
 
-    const offsets = [0, 0.45, -0.45, 0.9, -0.9, 1.35, -1.35, 1.8, -1.8];
-    const escapeSpeed = 205;
-    const stepDist = escapeSpeed * dt;
+        const offsets = [0, 0.45, -0.45, 0.9, -0.9, 1.35, -1.35, 1.8, -1.8];
+        const wep = bot.getWeapon ? bot.getWeapon() : null;
+        let escapeSpeed = 190 * (wep?.moveSpeedMult || 1.0);
+        if (bot.isScoped && bot.getEquippedKey?.() === "AWP") {
+            escapeSpeed *= getAWPScopeConfig(bot.scopeLevel, bot.isBot).moveSpeedMult;
+        }
+        if (bot.tagTimer > 0) {
+            const recoveryFactor = 1.0 - (bot.tagTimer / 1.0);
+            const currentTagMult = bot.tagSlowMult + (1.0 - bot.tagSlowMult) * recoveryFactor;
+            escapeSpeed *= currentTagMult;
+        }
+        const stepDist = escapeSpeed * dt;
 
     for (let i = 0; i < offsets.length; i++) {
         const ang = baseExitAngle + offsets[i];
@@ -570,6 +579,9 @@ export function moveBotWithSliding(bot, angle, speed, dt, autoAim = false) {
         bot.counterStrafeCooldown -= dt;
     }
 
+    // Cap raw base speed to the player's 190 limit before applying weapon weight, walk, scope & tag multipliers
+    speed = Math.min(190, speed);
+
     const wep = bot.getWeapon ? bot.getWeapon() : null;
     if (wep && wep.moveSpeedMult) {
         speed *= wep.moveSpeedMult;
@@ -577,7 +589,7 @@ export function moveBotWithSliding(bot, angle, speed, dt, autoAim = false) {
 
     const exposedToKnownAWP = Boolean(bot.isFastCrossingAWP) || (isPointInAWPSightline(bot.team, bot.x, bot.y) !== null);
     if (bot.isCrouching || (bot.isSilentWalking && !exposedToKnownAWP)) {
-        speed *= 0.48;
+        speed *= 0.5;
     }
     if (bot.isScoped && bot.getEquippedKey() === "AWP") {
         speed *= getAWPScopeConfig(bot.scopeLevel, bot.isBot).moveSpeedMult;
