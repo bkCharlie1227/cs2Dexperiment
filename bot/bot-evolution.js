@@ -3303,9 +3303,24 @@ function mutateSituational(phaseKey) {
             child.repositionSec = Number(clamp((parent.repositionSec || 7.5) + (rnd() - 0.5) * 3.0, 5.0, 12.0).toFixed(1));
             child.note = `Post-Plant (${child.smokeBaitMode})`;
         } else {
-            child.fakeDefuseCap = clamp((parent.fakeDefuseCap ?? 1) + (rnd() < 0.5 ? 1 : -1), 0, 2);
-            child.smokeBeforeDefuse = rnd() < 0.75 ? true : !parent.smokeBeforeDefuse;
-            child.note = `Retake (${child.fakeDefuseCap} Fakes)`;
+            const existingRetakes = brain.situational?.RETAKE_CT || [];
+            const allCombos = [];
+            for (const cap of [0, 1, 2]) {
+                for (const smoke of [true, false]) {
+                    if (!existingRetakes.some(r => r.fakeDefuseCap === cap && Boolean(r.smokeBeforeDefuse) === smoke)) {
+                        allCombos.push({ cap, smoke });
+                    }
+                }
+            }
+            if (allCombos.length > 0) {
+                const picked = pick(allCombos);
+                child.fakeDefuseCap = picked.cap;
+                child.smokeBeforeDefuse = picked.smoke;
+            } else {
+                child.fakeDefuseCap = pick([0, 1, 2]);
+                child.smokeBeforeDefuse = rnd() < 0.5;
+            }
+            child.note = `Retake (${child.fakeDefuseCap} Fakes${child.smokeBeforeDefuse ? ' + Smoke' : ''})`;
         }
         return child;
     };
@@ -3733,11 +3748,6 @@ function finalizeRoundReflection() {
         if (brain.roundsProcessed % 8 === 0) {
             runRotatingGenreClean(brain, true);
         }
-    } else if (!capLocked) {
-        // Before 3 Evolves: gentle trash/exact-clone clean every 18 rounds while climbing; freezes completely at cap
-        if (brain.roundsProcessed % 18 === 0) {
-            runRotatingGenreClean(brain, false);
-        }
     }
 
     // Decay untouched enemy contact-timing spots every 3 rounds so abandoned rush lanes reset cleanly
@@ -3968,23 +3978,42 @@ function finalizeRoundReflection() {
     }
 
     // Background rehearsal ONLY pre-ascension while climbing to cap (disabled post-ascension so Gold Apex pools learn strictly from real combat)
-    if (!isPostAscension && !capLocked && brain.roundsProcessed % 2 === 0) {
-        const rehearsePoolIfUnderCap = (pool, cap, mutateFn, activeRef, tags, popupTeam, popupAccent) => {
+    if (!isPostAscension && !capLocked) {
+        const graduateProbation = (pool, cap, limit = PROBATION_TRIALS) => {
             if (!Array.isArray(pool) || pool.length >= cap) return;
-            // Credit partial rehearsal trial to probation children so unused objective slots don't deadlock
-            const prob = pool.find(s => (s.trials || 0) < PROBATION_TRIALS && (s.parentId || s.createdRound !== undefined));
+            const prob = pool.find(s => (s.trials || 0) < limit && (s.parentId || s.createdRound !== undefined));
             if (prob) {
                 prob.trials = Number(((prob.trials || 0) + 1.0).toFixed(2));
-                prob.fitness = Number((prob.fitness * 0.85 + 0.50 * 0.15).toFixed(3));
-            } else if (activeRef && (activeRef.trials || 0) < PROBATION_TRIALS) {
+                prob.fitness = Number((prob.fitness * 0.88 + 0.50 * 0.12).toFixed(3));
+            }
+        };
+
+        const rehearsePoolIfUnderCap = (pool, cap, mutateFn, activeRef, tags, popupTeam, popupAccent, limit = PROBATION_TRIALS) => {
+            if (!Array.isArray(pool) || pool.length >= cap) return;
+            graduateProbation(pool, cap, limit);
+            if (activeRef && (activeRef.trials || 0) < limit) {
                 activeRef.trials = Number(((activeRef.trials || 0) + 1.0).toFixed(2));
             }
-            const m = evolvePool(pool, cap, mutateFn, tags, PROBATION_TRIALS);
+            const m = evolvePool(pool, cap, mutateFn, tags, limit);
             if (m) {
                 newestNote = m.note;
                 triggerTeamMutationPopup(popupTeam, popupAccent, 'GENERATED', `GEN_${m.id}`);
             }
         };
+
+        // Prevent probation deadlocks in Macro, Roles, Micro, and Emergent Rules while below cap
+        rehearsePoolIfUnderCap(brain.macro.T, MACRO_CAP, mutateMacro, roundCtx.activeMacro.T, roundCtx.failureTags.T, 'T', 'T');
+        rehearsePoolIfUnderCap(brain.macro.CT, MACRO_CAP, mutateMacro, roundCtx.activeMacro.CT, roundCtx.failureTags.CT, 'CT', 'CT');
+        for (const rk of ROLE_KEYS) {
+            const roleTags = rk === 'AWPER'
+                ? [...(roundCtx.awpFailureTags || []), ...(roundCtx.failureTagsByRole?.[rk] || [])]
+                : (roundCtx.failureTagsByRole?.[rk] || []);
+            rehearsePoolIfUnderCap(brain.roles[rk], ROLE_CAP, mutateRole(rk), null, roleTags, 'BOTH', 'GEN');
+        }
+        for (const bucket of ['CLOSE', 'MID', 'LONG']) {
+            graduateProbation(brain.micro[bucket], MICRO_CAP, MICRO_PROBATION_TRIALS);
+        }
+        graduateProbation(brain.emergentRules, EMERGENT_RULE_CAP, MICRO_PROBATION_TRIALS);
 
         if (!(c4State.isPlanted || c4State.plantSite)) {
             rehearsePoolIfUnderCap(brain.situational.POST_PLANT_T, POST_PLANT_CAP, mutateSituational('POST_PLANT_T'), roundCtx.activeSit.POST_PLANT_T, roundCtx.failureTags.T, 'T', 'T');
