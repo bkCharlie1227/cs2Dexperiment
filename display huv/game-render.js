@@ -771,30 +771,24 @@ function renderAWPScopeOverlay(ctx, screenWidth, screenHeight, scopeLevel = 1) {
 /* ==========================================================================
    MODULAR WORLD RENDER PASSES
    ========================================================================== */
-   let _bakedMapCanvas = null;
+   let _bakedMapImg = null;
+let _bakedMapBlobUrl = null;
+let _bakedMapBaking = false;
 let _bakedMapFontHooked = false;
 
-function getBakedStaticMapCanvas() {
-    if (_bakedMapCanvas) return _bakedMapCanvas;
-    if (typeof document === "undefined") return null;
+function rectsOverlap(ax, ay, aw, ah, bx, by, bw, bh) {
+    return ax < bx + bw && ax + aw > bx && ay < by + bh && ay + ah > by;
+}
 
-    if (!_bakedMapFontHooked && document.fonts?.ready) {
-        _bakedMapFontHooked = true;
-        document.fonts.ready.then(() => { _bakedMapCanvas = null; });
-    }
-
-    const c = document.createElement("canvas");
-    c.width = MAP.width;
-    c.height = MAP.height;
-    const g = c.getContext("2d");
-    if (!g) return null;
-
+function drawStaticMapDirect(g, vx, vy, vw, vh) {
     g.fillStyle = MAP.bgColor;
     g.fillRect(0, 0, MAP.width, MAP.height);
 
     if (MAP.shadedZones && MAP.shadedZones.length > 0) {
         for (let i = 0; i < MAP.shadedZones.length; i++) {
             const zone = MAP.shadedZones[i];
+            if (!rectsOverlap(zone.x, zone.y, zone.w, zone.h, vx, vy, vw, vh)) continue;
+
             const zGrad = g.createLinearGradient(zone.x, zone.y, zone.x + zone.w, zone.y);
             zGrad.addColorStop(0.0, "#64748b");
             zGrad.addColorStop(0.25, "#3f3f46");
@@ -819,10 +813,14 @@ function getBakedStaticMapCanvas() {
     g.fillStyle = "rgba(220, 38, 38, 0.18)";
     g.strokeStyle = "rgba(220, 38, 38, 0.75)";
     g.lineWidth = 3;
-    g.fillRect(MAP.siteA.x, MAP.siteA.y, MAP.siteA.w, MAP.siteA.h);
-    g.strokeRect(MAP.siteA.x, MAP.siteA.y, MAP.siteA.w, MAP.siteA.h);
-    g.fillRect(MAP.siteB.x, MAP.siteB.y, MAP.siteB.w, MAP.siteB.h);
-    g.strokeRect(MAP.siteB.x, MAP.siteB.y, MAP.siteB.w, MAP.siteB.h);
+    if (rectsOverlap(MAP.siteA.x, MAP.siteA.y, MAP.siteA.w, MAP.siteA.h, vx, vy, vw, vh)) {
+        g.fillRect(MAP.siteA.x, MAP.siteA.y, MAP.siteA.w, MAP.siteA.h);
+        g.strokeRect(MAP.siteA.x, MAP.siteA.y, MAP.siteA.w, MAP.siteA.h);
+    }
+    if (rectsOverlap(MAP.siteB.x, MAP.siteB.y, MAP.siteB.w, MAP.siteB.h, vx, vy, vw, vh)) {
+        g.fillRect(MAP.siteB.x, MAP.siteB.y, MAP.siteB.w, MAP.siteB.h);
+        g.strokeRect(MAP.siteB.x, MAP.siteB.y, MAP.siteB.w, MAP.siteB.h);
+    }
 
     if (MAP.areas) {
         g.textAlign = "center";
@@ -844,6 +842,7 @@ function getBakedStaticMapCanvas() {
     g.lineWidth = 3;
     for (let i = 0; i < MAP.walls.length; i++) {
         const wall = MAP.walls[i];
+        if (!rectsOverlap(wall.x, wall.y, wall.w, wall.h, vx, vy, vw, vh)) continue;
         g.fillRect(wall.x, wall.y, wall.w, wall.h);
         g.strokeRect(wall.x, wall.y, wall.w, wall.h);
     }
@@ -854,6 +853,7 @@ function getBakedStaticMapCanvas() {
         g.strokeStyle = "#4d3a24";
         for (let i = 0; i < crates.length; i++) {
             const crate = crates[i];
+            if (!rectsOverlap(crate.x, crate.y, crate.w, crate.h, vx, vy, vw, vh)) continue;
             g.fillRect(crate.x, crate.y, crate.w, crate.h);
             g.strokeRect(crate.x, crate.y, crate.w, crate.h);
             g.beginPath();
@@ -864,9 +864,72 @@ function getBakedStaticMapCanvas() {
             g.stroke();
         }
     }
+}
 
-    _bakedMapCanvas = c;
-    return c;
+function bakeStaticMapImage(forceRebake = false) {
+    if (typeof document === "undefined") return;
+    if (_bakedMapBaking) return;
+    if (_bakedMapImg && !forceRebake) return;
+
+    if (!_bakedMapFontHooked && document.fonts?.ready) {
+        _bakedMapFontHooked = true;
+        document.fonts.ready.then(() => bakeStaticMapImage(true));
+    }
+
+    _bakedMapBaking = true;
+    const c = document.createElement("canvas");
+    c.width = MAP.width;
+    c.height = MAP.height;
+    const g = c.getContext("2d");
+    if (!g) {
+        _bakedMapBaking = false;
+        return;
+    }
+
+    drawStaticMapDirect(g, 0, 0, MAP.width, MAP.height);
+
+    const commitImage = (src, blobUrl = null) => {
+        const img = new Image();
+        img.onload = () => {
+            if (_bakedMapBlobUrl && _bakedMapBlobUrl !== blobUrl) {
+                try { URL.revokeObjectURL(_bakedMapBlobUrl); } catch (_) {}
+            }
+            _bakedMapImg = img;
+            _bakedMapBlobUrl = blobUrl;
+            _bakedMapBaking = false;
+        };
+        img.onerror = () => {
+            if (blobUrl) {
+                try { URL.revokeObjectURL(blobUrl); } catch (_) {}
+            }
+            _bakedMapBaking = false;
+        };
+        img.src = src;
+        // Free the temporary offscreen canvas immediately so GPU GC never touches it
+        c.width = 0;
+        c.height = 0;
+    };
+
+    if (typeof c.toBlob === "function") {
+        c.toBlob((blob) => {
+            if (!blob) {
+                c.width = 0;
+                c.height = 0;
+                _bakedMapBaking = false;
+                return;
+            }
+            const url = URL.createObjectURL(blob);
+            commitImage(url, url);
+        }, "image/png");
+    } else {
+        try {
+            commitImage(c.toDataURL("image/png"), null);
+        } catch (_) {
+            c.width = 0;
+            c.height = 0;
+            _bakedMapBaking = false;
+        }
+    }
 }
 
 function renderMapLayer(ctx, view, isLobby = false) {
@@ -875,8 +938,11 @@ function renderMapLayer(ctx, view, isLobby = false) {
     const vw = view ? view.w : MAP.width;
     const vh = view ? view.h : MAP.height;
 
-    const bakedMap = getBakedStaticMapCanvas();
-    if (bakedMap) {
+    if (!_bakedMapImg && !_bakedMapBaking) {
+        bakeStaticMapImage(false);
+    }
+
+    if (_bakedMapImg && _bakedMapImg.complete && _bakedMapImg.naturalWidth > 0) {
         const sx = Math.max(0, Math.floor(vx));
         const sy = Math.max(0, Math.floor(vy));
         const ex = Math.min(MAP.width, Math.ceil(vx + vw));
@@ -884,8 +950,10 @@ function renderMapLayer(ctx, view, isLobby = false) {
         const sw = ex - sx;
         const sh = ey - sy;
         if (sw > 0 && sh > 0) {
-            ctx.drawImage(bakedMap, sx, sy, sw, sh, sx, sy, sw, sh);
+            ctx.drawImage(_bakedMapImg, sx, sy, sw, sh, sx, sy, sw, sh);
         }
+    } else {
+        drawStaticMapDirect(ctx, vx, vy, vw, vh);
     }
 
     if (!isLobby) {
