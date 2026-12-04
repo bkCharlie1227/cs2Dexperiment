@@ -537,11 +537,11 @@ export const AREA_CONTROL_ZONES = {
     B: {
         site: "B",
         pockets: [
-            { id: "B_MAZE_TOP_PEEK", laneGroup: "MAZE_TOP", x: 2114, y: 1514, peekX: 2050, peekY: 1561, watchX: 1880, watchY: 1561, weight: 32 },
+            { id: "B_MAZE_TOP_PEEK", laneGroup: "MAZE_TOP", x: 2130, y: 1514, peekX: 2050, peekY: 1561, watchX: 1880, watchY: 1561, weight: 32 },
             { id: "B_MAZE_MID_PEEK", laneGroup: "MAZE_MID", x: 2114, y: 1645, peekX: 2035, peekY: 1712, watchX: 1660, watchY: 1712, weight: 34 },
             { id: "B_MAZE_BOTTOM_PEEK", laneGroup: "MAZE_BOT", x: 2114, y: 1830, peekX: 2050, peekY: 1877, watchX: 1760, watchY: 1877, weight: 32 },
-            { id: "B_DOORS_WEST", laneGroup: "B_DOORS_WEST", x: 2210, y: 1413, peekX: 2265, peekY: 1445, watchX: 2350, watchY: 1310, weight: 24 },
-            { id: "B_DOORS_EAST", laneGroup: "B_DOORS_EAST", x: 2464, y: 1468, peekX: 2395, peekY: 1468, watchX: 2265, watchY: 1310, weight: 24 },
+            { id: "B_DOORS_WEST", laneGroup: "B_DOORS_WEST", x: 2225, y: 1435, peekX: 2265, peekY: 1445, watchX: 2350, watchY: 1310, weight: 24 },
+            { id: "B_DOORS_EAST", laneGroup: "B_DOORS_EAST", x: 2464, y: 1490, peekX: 2395, peekY: 1468, watchX: 2265, watchY: 1310, weight: 24 },
             { id: "B_BOTTOM_RIGHT_CUBBY", laneGroup: "B_CUBBY", x: 2486, y: 1895, peekX: 2486, peekY: 1805, watchX: 2260, watchY: 1760, weight: 20 }
         ]
     }
