@@ -648,6 +648,9 @@ export function getClosestRouteIndex(botX, botY, route) {
 
 export function getBotPowerPosition(bot) {
     for (const pos of STRATEGIC_POWER_POSITIONS) {
+        if (pos.teamBias && pos.teamBias !== "ANY" && pos.teamBias !== bot.team) {
+            continue;
+        }
         const distToAnchor = Math.hypot(pos.anchorX - bot.x, pos.anchorY - bot.y);
         if (distToAnchor < 140) {
             return pos;
