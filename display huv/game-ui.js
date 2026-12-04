@@ -363,6 +363,13 @@ export function syncStreakThemeSelectorUI() {
         });
     }
 
+    const DIFF_DISPLAY_NAMES = {
+        EASY: "入門",
+        HARD: "進階",
+        EXPERT: "專家",
+        DOOM: "覺醒"
+    };
+
     if (statusEl) {
         if (!selected || !STREAK_THEMES[selected]) {
             statusEl.textContent = "STANDARD";
@@ -371,7 +378,8 @@ export function syncStreakThemeSelectorUI() {
             statusEl.textContent = `ACTIVE: ${STREAK_THEMES[selected].title} (ALL MODES)`;
             statusEl.className = "text-[9px] text-emerald-300 font-black";
         } else {
-            statusEl.textContent = `PRACTICE ONLY: ${STREAK_THEMES[selected].title} (3-WIN ON ${selected} FOR MATCH)`;
+            const diffName = DIFF_DISPLAY_NAMES[selected] || selected;
+            statusEl.textContent = ` ${diffName}難度3連勝獲得: ${STREAK_THEMES[selected].title} 特效系列`;  
             statusEl.className = "text-[9px] text-amber-300 font-bold";
         }
     }
