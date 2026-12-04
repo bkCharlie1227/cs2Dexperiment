@@ -597,18 +597,26 @@ const CT_SPAWN_WALL_BYPASSES = [
 function snapToWalkablePos(x, y, radius = 18) {
     const clampedX = Math.max(80, Math.min(MAP.width - 80, x));
     const clampedY = Math.max(80, Math.min(MAP.height - 80, y));
-    const paddedRadius = radius + 8;
     const base = navCellToWorld(worldToNavCell(clampedX, clampedY));
-    if (!checkWallCollision(base.x, base.y, paddedRadius)) return base;
 
-    for (let r = 24; r <= 168; r += 24) {
-        for (let a = 0; a < Math.PI * 2; a += Math.PI / 4) {
-            const cand = navCellToWorld(worldToNavCell(clampedX + Math.cos(a) * r, clampedY + Math.sin(a) * r));
-            if (!checkWallCollision(cand.x, cand.y, paddedRadius)) return cand;
+    // Accept the requested point immediately if the bot fits there (never reject tight Maze corridors with +8px bloat)
+    if (!checkWallCollision(clampedX, clampedY, radius + 2)) return { x: clampedX, y: clampedY };
+    if (!checkWallCollision(base.x, base.y, radius + 2) && getMapLineOfSight(clampedX, clampedY, base.x, base.y)) {
+        return base;
+    }
+
+    // First pass: stay on the SAME side of any thin wall (requires LOS from target point)
+    for (let r = 16; r <= 144; r += 16) {
+        for (let a = 0; a < Math.PI * 2; a += Math.PI / 8) {
+            const tx = Math.max(80, Math.min(MAP.width - 80, clampedX + Math.cos(a) * r));
+            const ty = Math.max(80, Math.min(MAP.height - 80, clampedY + Math.sin(a) * r));
+            if (!checkWallCollision(tx, ty, radius + 2) && getMapLineOfSight(clampedX, clampedY, tx, ty)) {
+                return { x: tx, y: ty };
+            }
         }
     }
 
-    if (!checkWallCollision(base.x, base.y, radius)) return base;
+    // Fallback only if the original coordinate was buried deep inside a solid wall
     for (let r = 24; r <= 168; r += 24) {
         for (let a = 0; a < Math.PI * 2; a += Math.PI / 4) {
             const cand = navCellToWorld(worldToNavCell(clampedX + Math.cos(a) * r, clampedY + Math.sin(a) * r));
@@ -849,6 +857,8 @@ function getOutwardDefuseWatchAngle(bot) {
 // Universal cover-aware continuous WASD figure-8 footwork for all non-AWP bots holding an angle
 function getDefenseADStrafeDest(bot, anchorPos, watchAngle, dt, strafeRadius = 22, requireLOS = true, keepHiddenFromPos = null) {
     if (!bot || bot.getEquippedKey() === "AWP") return anchorPos;
+    // Never run rapid A-D figure-8 footwork inside smoke (handled by calm shift-walk controller instead)
+    if (isInsideSmoke(bot.x, bot.y, 6)) return anchorPos;
     const effectiveRadius = bot.isWallHuggingHold ? Math.min(strafeRadius, 16) : strafeRadius;
     const fwdRadius = Math.max(6, Math.min(13, effectiveRadius * 0.58));
     const fwdX = Math.cos(watchAngle);
@@ -914,9 +924,7 @@ function getDefenseADStrafeDest(bot, anchorPos, watchAngle, dt, strafeRadius = 2
     const halfLat = testPoint(0, rawR * 0.5, requireLOS);
     if (halfLat) return halfLat;
 
-    const oppLat = testPoint(0, -rawR * 0.65, requireLOS);
-    if (oppLat) return oppLat;
-
+    // Never teleport to the opposite side (-rawR) in 1 frame; stay steady on anchor until the wave crosses back
     if (requireLOS) {
         return getDefenseADStrafeDest(bot, anchorPos, watchAngle, dt, Math.min(strafeRadius, 14), false, keepHiddenFromPos);
     }
@@ -2970,6 +2978,105 @@ function updateSmokeHoldController(bot, smokeCluster, fallbackDest, options, dt)
         lookAngle,
         hold: distToAnchor <= 18,
         isADPeeking: false
+    };
+}
+
+// Calm in-smoke shift-walk: replaces frantic A-D jitter when staying inside smoke, watching likely enemy angles
+function updateInSmokeStealthPlan(bot, smokeCloud, fallbackLookAngle, dt) {
+    if (!bot || !smokeCloud) return null;
+
+    // 1. Pick the most likely potential enemy angle to watch from inside the smoke
+    let watchAngle = getActiveGazeHoldAngle(bot);
+    if (watchAngle === null) {
+        const sus = getRelevantSuspiciousSpot(bot);
+        if (sus && Math.hypot(sus.x - bot.x, sus.y - bot.y) <= 780) {
+            watchAngle = Math.atan2(sus.y - bot.y, sus.x - bot.x);
+        }
+    }
+    if (watchAngle === null) {
+        const intelMap = bot.team === "CT" ? world.sharedEnemyIntelCT : world.sharedEnemyIntelT;
+        let bestIntel = null;
+        let bestIntelDist = 900;
+        for (const id in (intelMap || {})) {
+            const info = intelMap[id];
+            if (!info || !info.enemy || info.enemy.isDead || info.isSpotCleared) continue;
+            if ((world.gameTime - info.time) > 6.0) continue;
+            const d = Math.hypot(info.x - bot.x, info.y - bot.y);
+            if (d < bestIntelDist) {
+                bestIntelDist = d;
+                bestIntel = info;
+            }
+        }
+        if (bestIntel) {
+            watchAngle = Math.atan2(bestIntel.y - bot.y, bestIntel.x - bot.x);
+        }
+    }
+    if (watchAngle === null) {
+        // Aim toward the nearest enemy-side corner/choke outside the smoke, or planted C4 / enemy half
+        const refX = c4State.isPlanted ? c4State.plantX : (bot.team === "CT" ? 880 : 2220);
+        const refY = c4State.isPlanted ? c4State.plantY : (bot.y < 1000 ? 350 : 1650);
+        let bestCorner = null;
+        let bestScore = -Infinity;
+        for (let i = 0; i < TACTICAL_CORNERS.length; i++) {
+            const c = TACTICAL_CORNERS[i];
+            const dBot = Math.hypot(c.x - bot.x, c.y - bot.y);
+            if (dBot < 80 || dBot > 620) continue;
+            if (!getMapLineOfSight(bot.x, bot.y, c.x, c.y)) continue;
+            const dRef = Math.hypot(c.x - refX, c.y - refY);
+            const score = -dBot * 0.4 - dRef * 0.35;
+            if (score > bestScore) {
+                bestScore = score;
+                bestCorner = c;
+            }
+        }
+        watchAngle = bestCorner
+            ? Math.atan2(bestCorner.y - bot.y, bestCorner.x - bot.x)
+            : (fallbackLookAngle ?? Math.atan2(refY - bot.y, refX - bot.x));
+    }
+
+    // 2. Slow, deliberate shift-walk repositioning inside the smoke (move 35-75px -> pause 1.2-2.2s -> repeat)
+    const safeInnerR = Math.max(24, (smokeCloud.radius || 180) - (bot.radius || TORSO_RADIUS) - 18);
+    if (!bot._inSmokeStealth ||
+        Math.hypot(bot._inSmokeStealth.cloudX - smokeCloud.x, bot._inSmokeStealth.cloudY - smokeCloud.y) > 95) {
+        bot._inSmokeStealth = {
+            cloudX: smokeCloud.x,
+            cloudY: smokeCloud.y,
+            dest: { x: bot.x, y: bot.y },
+            pauseUntil: world.gameTime + (0.9 + rnd() * 0.9),
+            nextMoveAt: world.gameTime + (1.4 + rnd() * 1.1)
+        };
+    }
+
+    const st = bot._inSmokeStealth;
+    const distToDest = Math.hypot(st.dest.x - bot.x, st.dest.y - bot.y);
+
+    if (distToDest <= 12) {
+        if (world.gameTime < st.nextMoveAt) {
+            return { dest: st.dest, lookAngle: watchAngle, hold: true };
+        }
+        // Pick a calm nearby point still comfortably inside the smoke cloud
+        let nextDest = { x: bot.x, y: bot.y };
+        const perpBase = watchAngle + ((rnd() < 0.5 ? 1 : -1) * (Math.PI / 2));
+        for (let attempt = 0; attempt < 8; attempt++) {
+            const ang = normalizeAngle(perpBase + (attempt * Math.PI / 4) + (rnd() - 0.5) * 0.45);
+            const stepDist = 36 + rnd() * 38;
+            const candX = Math.max(60, Math.min(MAP.width - 60, bot.x + Math.cos(ang) * stepDist));
+            const candY = Math.max(60, Math.min(MAP.height - 60, bot.y + Math.sin(ang) * stepDist));
+            if (Math.hypot(candX - smokeCloud.x, candY - smokeCloud.y) > safeInnerR) continue;
+            if (checkWallCollision(candX, candY, (bot.radius || TORSO_RADIUS) + 4)) continue;
+            if (!hasBodyClearance(bot.x, bot.y, candX, candY, (bot.radius || TORSO_RADIUS) + 2)) continue;
+            if (world.firePatches.some(f => f.life > 0.45 && Math.hypot(f.x - candX, f.y - candY) < f.radius + 36)) continue;
+            nextDest = { x: candX, y: candY };
+            break;
+        }
+        st.dest = nextDest;
+        st.nextMoveAt = world.gameTime + (1.6 + rnd() * 1.4);
+    }
+
+    return {
+        dest: st.dest,
+        lookAngle: watchAngle,
+        hold: Math.hypot(st.dest.x - bot.x, st.dest.y - bot.y) <= 12
     };
 }
 
@@ -6099,9 +6206,9 @@ export function updateBotAI(bot, dt) {
     const isFriendlyOrClearedSmoke = Boolean(
         blockingSmokeCluster && (
             isOwnThrownSmoke ||
+            isFriendlySmoke ||
             isSmokeAreaCleared ||
-            isNearSpawn(bot.x, bot.y) ||
-            (isFriendlySmoke && !hasFreshSmokeEnemyCue)
+            isNearSpawn(bot.x, bot.y)
         )
     );
 
@@ -6554,8 +6661,38 @@ export function updateBotAI(bot, dt) {
                     : (activeIntel
                         ? { x: activeIntel.x, y: activeIntel.y }
                         : (lane ? lane.entryPos : { x: c4State.plantX, y: c4State.plantY }));
-                destinationPos = clearTarget;
-                desiredLookAngle = Math.atan2(clearTarget.y - bot.y, clearTarget.x - bot.x);
+
+                // Coordinate multi-angle entry or hold cover briefly for a closing CT teammate instead of dry-peeking 1 by 1
+                const fightApproach = getCTMultiAngleApproachPlan(bot, clearTarget, dt);
+                const partnerClosing = world.livingCT.some(m =>
+                    m && m !== bot && !m.isDead &&
+                    Math.hypot(m.x - bot.x, m.y - bot.y) > 130 &&
+                    Math.hypot(m.x - bot.x, m.y - bot.y) <= 380
+                );
+                if (fightApproach) {
+                    destinationPos = fightApproach.dest;
+                    desiredLookAngle = fightApproach.lookAngle;
+                    wantsToHoldPosition = fightApproach.hold;
+                    bot.isHoldingCrossfire = fightApproach.hold;
+                } else if (partnerClosing && c4State.timer > (defuseDuration + 4.5) &&
+                    !getMapLineOfSight(bot.x, bot.y, clearTarget.x, clearTarget.y) &&
+                    (bot.ctFightSyncTimer || 0) < 1.1) {
+                    bot.ctFightSyncTimer = (bot.ctFightSyncTimer || 0) + dt;
+                    const syncCover = snapToWallHugPos(
+                        findTacticalCover(bot, clearTarget.x, clearTarget.y).x,
+                        findTacticalCover(bot, clearTarget.x, clearTarget.y).y,
+                        bot.radius,
+                        1.8
+                    );
+                    destinationPos = syncCover;
+                    desiredLookAngle = Math.atan2(clearTarget.y - bot.y, clearTarget.x - bot.x);
+                    wantsToHoldPosition = Math.hypot(syncCover.x - bot.x, syncCover.y - bot.y) <= 20;
+                    bot.isHoldingCrossfire = wantsToHoldPosition;
+                } else {
+                    bot.ctFightSyncTimer = 0;
+                    destinationPos = clearTarget;
+                    desiredLookAngle = Math.atan2(clearTarget.y - bot.y, clearTarget.x - bot.x);
+                }
             } else if (ctTactic === "HUNT_AWP" && knownPostPlantAWP) {
                 bot.isPatrolling = false;
                 bot.isDefusing = false;
@@ -7487,10 +7624,18 @@ export function updateBotAI(bot, dt) {
                     tryCounterAWPUtility(bot, awpThreat);
                 }
                 if (roundElapsed >= 8.0 && (world.gameTime - world.lastTRotationTime) >= 12.0) {
-                    const pivotCandidates = (curTargetSite === "A"
-                        ? ["MAZE_TOP_LANE_RUSH", "MAZE_MID_LANE_RUSH", "MAZE_BOTTOM_LANE_RUSH", "MAZE_TOP_BOTTOM_PINCER", "MAZE_MID_BOTTOM_PINCER"]
-                        : ["DIRECT_A_LONG", "GARDEN_A_SHORT", "SPLIT_A_LONG_GAP_SHORT", "A_SHORT_GAP_WRAP_LONG"]
-                    ).filter(k => T_STRATEGIES[k] && k !== world.currentTStrategyKey && !isCTHalfOrMidDoorsStrategy(k));
+                    const allowDoomMid = Boolean(getDifficultyConfig().allowEvolution);
+                    const oppSite = curTargetSite === "A" ? "B" : "A";
+                    const rawPivots = allowDoomMid
+                        ? Object.keys(T_STRATEGIES).filter(k => T_STRATEGIES[k]?.targetSite === oppSite)
+                        : (oppSite === "B"
+                            ? ["MAZE_TOP_LANE_RUSH", "MAZE_MID_LANE_RUSH", "MAZE_BOTTOM_LANE_RUSH", "MAZE_TOP_BOTTOM_PINCER", "MAZE_MID_BOTTOM_PINCER"]
+                            : ["DIRECT_A_LONG", "GARDEN_A_SHORT", "SPLIT_A_LONG_GAP_SHORT", "A_SHORT_GAP_WRAP_LONG"]);
+                    const pivotCandidates = rawPivots.filter(k =>
+                        T_STRATEGIES[k] &&
+                        k !== world.currentTStrategyKey &&
+                        (allowDoomMid || !isCTHalfOrMidDoorsStrategy(k))
+                    );
                     const nextKey = pivotCandidates[Math.floor(rnd() * pivotCandidates.length)];
                     if (nextKey) {
                         world.tAwpRotationsThisRound = (world.tAwpRotationsThisRound || 0) + 1;
@@ -9921,11 +10066,25 @@ export function updateBotAI(bot, dt) {
         c.life > 0.35 && Math.hypot(bot.x - c.x, bot.y - c.y) <= (c.radius + 12)
     );
     const enclosingCluster = rawEnclosingSmoke ? getConnectedSmokeCluster(rawEnclosingSmoke) : null;
+    const enclosingIsFriendly = isSmokeCloudFriendly(rawEnclosingSmoke, enclosingCluster);
+    const enclosingIsFriendlyOrCleared = Boolean(
+        enclosingCluster && (
+            rawEnclosingSmoke?.owner === bot ||
+            enclosingCluster.owner === bot ||
+            enclosingIsFriendly ||
+            isNearSpawn(bot.x, bot.y) ||
+            isSectorRecentlyCleared(bot.team, enclosingCluster.x, enclosingCluster.y, 160)
+        )
+    );
     const isActivelyDefusingOrPlanting = bot.isDefusing ||
         bot.executePhase === "PLANT_LOCK" ||
         (bot.team === "CT" && c4State.isPlanted && (ctTactic === "DEFUSE_BOMB" || ctTactic === "FAKE_DEFUSE" || ctTactic === "STICK_DEFUSE"));
 
-   const smokeClusterForControl = bot.activeBlockingSmoke || enclosingCluster;
+    const hostileEnclosingCluster = (enclosingCluster && !enclosingIsFriendlyOrCleared) ? enclosingCluster : null;
+    const smokeClusterForControl = bot.activeBlockingSmoke || hostileEnclosingCluster;
+    const controlClusterIsFriendlyOrCleared = smokeClusterForControl
+        ? (smokeClusterForControl === enclosingCluster ? enclosingIsFriendlyOrCleared : isFriendlyOrClearedSmoke)
+        : true;
     const isTUrgentCommit = bot.team === "T" && !c4State.isPlanted && matchState.roundTimer <= 22.0;
     const isTInGardenArea = bot.team === "T" && bot.x < 760 && bot.y > 460;
     const isCTRetakingOrHolding = bot.team === "CT" && c4State.isPlanted;
@@ -9934,11 +10093,11 @@ export function updateBotAI(bot, dt) {
         getFriendlyFlashWindow(bot, smokeClusterForControl.x, smokeClusterForControl.y) === "SWING_NOW"
     );
     const evoHoldOutsideSmoke = shouldBotHoldOutsideSmoke(bot, smokeClusterForControl, {
-        isFriendlyOrCleared: isFriendlyOrClearedSmoke,
+        isFriendlyOrCleared: controlClusterIsFriendlyOrCleared,
         hasFlashThroughSmoke,
         tContestingActiveDefuse,
         isActivelyDefusingOrPlanting,
-        trappedInsideSmoke: Boolean(enclosingCluster)
+        trappedInsideSmoke: Boolean(hostileEnclosingCluster)
     });
     const rawCanPushSmoke = hasManAdvantage ||
         hasFlashThroughSmoke ||
@@ -9956,7 +10115,7 @@ export function updateBotAI(bot, dt) {
     const canPushThroughSmoke = evoHoldOutsideSmoke ? false : rawCanPushSmoke;
     // Record smoked choke & trigger a one-time local lane reroute (3.5s cooldown prevents 60Hz lane flipping)
     if (bot.team === "T" && !c4State.isPlanted && !fastExecuteMode &&
-        smokeClusterForControl && !isFriendlyOrClearedSmoke && !isTSquadOccupyingSite()) {
+        smokeClusterForControl && !controlClusterIsFriendlyOrCleared && !isTSquadOccupyingSite()) {
         bot.smokedChokeUntil = world.gameTime + 4.5;
         const inMazeArea = bot.x >= 900 && bot.x <= 2060 && bot.y >= 1455 && bot.y <= 1940;
         const inAGapArea = bot.x >= 820 && bot.x <= 1465 && bot.y >= 90 && bot.y <= 600;
@@ -9970,7 +10129,7 @@ export function updateBotAI(bot, dt) {
 
     const smokeHoldPlan = updateSmokeHoldController(bot, smokeClusterForControl, destinationPos, {
         canPushThrough: canPushThroughSmoke,
-        isFriendlyOrCleared: isFriendlyOrClearedSmoke,
+        isFriendlyOrCleared: controlClusterIsFriendlyOrCleared,
         hasHigherPriorityCue,
         roundElapsed,
         isUnarmedC4Carrier
@@ -10203,17 +10362,6 @@ export function updateBotAI(bot, dt) {
 
     bot.isExitingSmoke = false;
 
-    const enclosingIsFriendly = isSmokeCloudFriendly(rawEnclosingSmoke, enclosingCluster);
-    const enclosingIsFriendlyOrCleared = Boolean(
-        enclosingCluster && (
-            rawEnclosingSmoke?.owner === bot ||
-            enclosingCluster.owner === bot ||
-            isNearSpawn(bot.x, bot.y) ||
-            (enclosingIsFriendly && !hasFreshSmokeEnemyCue) ||
-            isSectorRecentlyCleared(bot.team, enclosingCluster.x, enclosingCluster.y, 160)
-        )
-    );
-
     // Only mark deep smoke entry (inside core radius - 10) and require a 2.5s cooldown between post-smoke head sweeps
     const deepInsideSmoke = Boolean(
         rawEnclosingSmoke &&
@@ -10236,8 +10384,33 @@ export function updateBotAI(bot, dt) {
         }
     }
 
-    const canTraverseSmoke = canPushThroughSmoke || isTPrePlantFastTrack || enclosingIsFriendlyOrCleared;
-    const traversingSmoke = (Boolean(enclosingCluster) && !enclosingIsFriendlyOrCleared) || bot.smokePushCommitted;
+    cconst canTraverseSmoke = canPushThroughSmoke || isTPrePlantFastTrack || enclosingIsFriendlyOrCleared;
+    const stayingInsideSmoke = Boolean(
+        rawEnclosingSmoke &&
+        !isBombImminent &&
+        !isActivelyDefusingOrPlanting &&
+        !bot.smokePushCommitted &&
+        (
+            (!canTraverseSmoke && !smokeHoldPlan) ||
+            (enclosingIsFriendlyOrCleared && (wantsToHoldPosition || bot.isADPeeking || bot.isHoldingCrossfire || distToGoal <= 65))
+        )
+    );
+    const traversingSmoke = !stayingInsideSmoke && ((Boolean(enclosingCluster) && !enclosingIsFriendlyOrCleared) || bot.smokePushCommitted);
+
+    if (stayingInsideSmoke) {
+        const stealthPlan = updateInSmokeStealthPlan(bot, rawEnclosingSmoke, desiredLookAngle, dt);
+        if (stealthPlan) {
+            destinationPos = stealthPlan.dest;
+            desiredLookAngle = stealthPlan.lookAngle;
+            wantsToHoldPosition = stealthPlan.hold;
+            bot.isSilentWalking = true;
+            bot.isADPeeking = false;
+            bot.isCrouching = false;
+            bot.isPatrolling = false;
+        }
+    } else {
+        bot._inSmokeStealth = null;
+    }
 
     if (traversingSmoke) {
         bot.isSilentWalking = false;
@@ -10251,7 +10424,7 @@ export function updateBotAI(bot, dt) {
                 bot.smokePushCommitUntil = Math.max(bot.smokePushCommitUntil || 0, world.gameTime + 1.5);
                 destinationPos = getSmokeClusterThroughExit(bot, enclosingCluster, destinationPos);
             } else if (smokeHoldPlan) {
-                // No man advantage: step back out to the locked smoke-hold cover angle
+                // Step calmly back out to the locked smoke-hold cover angle
                 destinationPos = smokeHoldPlan.dest;
                 bot.isExitingSmoke = true;
             }
@@ -10581,6 +10754,8 @@ export function updateBotAI(bot, dt) {
     let execHold = wantsToHoldPosition;
     const isAWPHolder = bot.getEquippedKey() === "AWP";
     const canFreeFootwork = !isAWPHolder &&
+        !stayingInsideSmoke &&
+        !Boolean(rawEnclosingSmoke) &&
         !bot.isDefusing &&
         bot.executePhase !== "PLANT_LOCK" &&
         !bot.pendingUtilityThrow &&
