@@ -171,7 +171,7 @@ const SITE_RETAKE_PORTALS = {
             doorGroup: "B_DOORS",
             entryPos: { x: 2245, y: 1435 },
             preferredStagePos: { x: 2225, y: 1310 },
-            watchPos: { x: 2280, y: 1760 },
+            watchPos: { x: 2210, y: 1760 },
             cutoffSmoke: { x: 2245, y: 1435 },
             isFlankRoute: false
         },
@@ -180,7 +180,7 @@ const SITE_RETAKE_PORTALS = {
             doorGroup: "B_DOORS",
             entryPos: { x: 2375, y: 1435 },
             preferredStagePos: { x: 2395, y: 1310 },
-            watchPos: { x: 2340, y: 1760 },
+            watchPos: { x: 2435, y: 1760 },
             cutoffSmoke: { x: 2375, y: 1435 },
             isFlankRoute: false
         },
@@ -189,7 +189,7 @@ const SITE_RETAKE_PORTALS = {
             doorGroup: "MAZE_TOP",
             entryPos: { x: 2040, y: 1561 },
             preferredStagePos: { x: 1915, y: 1561 },
-            watchPos: { x: 2280, y: 1650 },
+            watchPos: { x: 2185, y: 1625 },
             cutoffSmoke: { x: 1915, y: 1561 },
             isFlankRoute: true
         },
@@ -1630,9 +1630,9 @@ function scoreRetakePortal(bot, portal, stagingData, claimedPortals) {
         score += 120;
     }
 
-    // Strong hysteresis prevents mid-route portal switching
+    // Strong hysteresis prevents mid-route portal switching along the Maze-North / B-Doors divider wall
     if (bot.retakeAssignment && bot.retakeAssignment.name === portal.name) {
-        score += 210;
+        score += ctPincerState.breachInitiated ? 520 : 300;
     }
 
     // Designated defuser favors the shortest entry path directly onto the planted C4
@@ -1905,15 +1905,15 @@ const CT_APPROACH_CORRIDORS = [
     {
         id: "LAMP_WALL_WEST_FLANK",
         group: "LAMP_WEST",
-        stagePos: { x: 1860, y: 1210 },
-        entryPos: { x: 2045, y: 1255 },
-        bounds: { minX: 1820, maxX: 2520, minY: 1050, maxY: 1480 }
+        stagePos: { x: 1733, y: 1320 },
+        entryPos: { x: 2045, y: 1320 },
+        bounds: { minX: 1820, maxX: 2520, minY: 1250, maxY: 1480 }
     },
     {
         id: "LAMP_WALL_EAST_FLANK",
         group: "LAMP_EAST",
-        stagePos: { x: 2360, y: 1090 },
-        entryPos: { x: 2345, y: 1245 },
+        stagePos: { x: 2435, y: 1140 },
+        entryPos: { x: 2435, y: 1295 },
         bounds: { minX: 1820, maxX: 2520, minY: 1050, maxY: 1480 }
     },
     {
@@ -2437,6 +2437,7 @@ function getWallBankCandidateAngles(bot, desiredX, desiredY) {
     const bankAngles = [];
     const rayCount = 24;
     const muzzleOffset = (bot.radius || TORSO_RADIUS) + 6;
+    const baseAngle = Math.atan2(desiredY - bot.y, desiredX - bot.x);
 
     for (let i = 0; i < rayCount; i++) {
         const rayAng = (i * Math.PI * 2) / rayCount;
@@ -2463,20 +2464,32 @@ function getWallBankCandidateAngles(bot, desiredX, desiredY) {
         nx /= nLen;
         ny /= nLen;
 
-        // Reflect the vector from the wall impact toward the target back to the thrower
-        const toTargetX = desiredX - hit.x;
-        const toTargetY = desiredY - hit.y;
-        const tLen = Math.hypot(toTargetX, toTargetY);
-        if (tLen < 30 || tLen > 620) continue;
+        // Both thrower and target must lie on the open side of the bounce wall (blocks separating walls like W36/W48)
+        const botSide = (bot.x - hit.x) * nx + (bot.y - hit.y) * ny;
+        const targetSide = (desiredX - hit.x) * nx + (desiredY - hit.y) * ny;
+        if (botSide <= 12 || targetSide <= 12) continue;
 
-        const dirX = toTargetX / tLen;
-        const dirY = toTargetY / tLen;
-        const dot = dirX * nx + dirY * ny;
-        if (dot <= 0.12) continue; // Target is behind this wall, not on the reflected side
+        // Exact mirror image of target across this wall plane so the bounce heads cleanly into the target
+        const mirrorX = desiredX - 2 * targetSide * nx;
+        const mirrorY = desiredY - 2 * targetSide * ny;
+        const bankAng = normalizeAngle(Math.atan2(mirrorY - bot.y, mirrorX - bot.x));
 
-        const incX = dirX - 2 * dot * nx;
-        const incY = dirY - 2 * dot * ny;
-        const bankAng = normalizeAngle(Math.atan2(-incY, -incX));
+        // Never throw backwards (> 115° away from target)
+        if (Math.abs(normalizeAngle(bankAng - baseAngle)) > 2.0) continue;
+
+        // Confirm the specular ray hits the wall cleanly and opens line-of-sight to the target
+        const bsx = bot.x + Math.cos(bankAng) * muzzleOffset;
+        const bsy = bot.y + Math.sin(bankAng) * muzzleOffset;
+        if (checkWallCollision(bsx, bsy, 6)) continue;
+
+        const bounceHit = getRayObstacleEndpoint(bsx, bsy, bankAng, 450);
+        const bounceDist = Math.hypot(bounceHit.x - bot.x, bounceHit.y - bot.y);
+        if (bounceDist < 36 || bounceDist > 430) continue;
+
+        const bounceOffX = bounceHit.x + nx * 10;
+        const bounceOffY = bounceHit.y + ny * 10;
+        if (checkWallCollision(bounceOffX, bounceOffY, 6)) continue;
+        if (!getMapLineOfSight(bounceOffX, bounceOffY, desiredX, desiredY)) continue;
 
         if (!bankAngles.some(prev => Math.abs(normalizeAngle(prev - bankAng)) < 0.09)) {
             bankAngles.push(bankAng);
@@ -2518,12 +2531,15 @@ export function solveBotUtilityThrow(bot, wepKey, desiredX, desiredY, maxError =
             const spot = predictUtilityLandingSpot(bot, wepKey, aimX, aimY, isExtended);
             if (!spot) continue;
 
-            // Never accept a landing spot wedged inside/against a wall or separated from the target by a thin wall
+            // Never accept a landing spot wedged inside/against a wall or separated from the target by a wall
             if (checkWallCollision(spot.x, spot.y, 10)) continue;
             if (!getMapLineOfSight(spot.x, spot.y, desiredX, desiredY)) continue;
 
-            const landingError = Math.hypot(spot.x - desiredX, spot.y - desiredY);
             const isDirectPathClear = getMapLineOfSight(bot.x, bot.y, spot.x, spot.y);
+            // Allow intentional corner wall-bounces, but reject dead-end hits that rebound back near the thrower
+            if (!isDirectPathClear && Math.hypot(spot.x - bot.x, spot.y - bot.y) < 115) continue;
+
+            const landingError = Math.hypot(spot.x - desiredX, spot.y - desiredY);
             const effectiveMaxErr = (isDirectPathClear || isWallBank) ? maxError : Math.min(maxError, 65);
             if (landingError > effectiveMaxErr) continue;
 
@@ -4731,8 +4747,17 @@ export function tryExecuteTacticalUtility(bot, dt, closestEnemy) {
             if (cornerTarget) {
                 aimX = cornerTarget.x;
                 aimY = cornerTarget.y;
-            } else if (Math.hypot(rawThreatX - bot.x, rawThreatY - bot.y) > 680) {
-                return false;
+            } else {
+                // No valid corner toss opening onto the threat -> only allow if enemy is actually nearby along walkable path
+                const pathToSound = findGridPath(bot.x, bot.y, rawThreatX, rawThreatY, bot);
+                const pts = [{ x: bot.x, y: bot.y }, ...pathToSound];
+                let walkDist = 0;
+                for (let p = 0; p < pts.length - 1; p++) {
+                    walkDist += Math.hypot(pts[p + 1].x - pts[p].x, pts[p + 1].y - pts[p].y);
+                }
+                if (pathToSound.length === 0 || walkDist > 560) {
+                    return false;
+                }
             }
         }
 
@@ -5517,7 +5542,7 @@ export function tryCounterAWPUtility(bot, awpPos, isSelfProtection = false) {
     const chosen = candidates[0];
 
     claimUtilityTarget(bot.team, chosen.claimX, chosen.claimY, chosen.type, chosen.dur);
-    executeBotGrenadeThrow(bot, chosen.slot, chosen.plan.aimX, chosen.plan.aimY, chosen.plan.isExtended);
+    executeBotGrenadeThrow(bot, chosen.slot, chosen.plan.aimX, chosen.plan.aimY, chosen.plan.isExtended, chosen.plan.landingSpot);
     return true;
 }
 
