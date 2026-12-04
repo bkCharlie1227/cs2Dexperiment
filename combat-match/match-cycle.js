@@ -235,6 +235,7 @@ export function respawnPracticeCharacter(char, spawnIdx = 0) {
 
 export function startPracticeMatch(selectedTeam = "CT") {
     clearPendingRoundTimeout();
+    audio.fadeOutLobbyMusic(1200);
     world.gameMode = "PRACTICE";
     world.playerTeam = selectedTeam;
     matchState.ctScore = 0;
@@ -358,6 +359,7 @@ export function switchPracticeTeam() {
 
 export function startNewMatch(selectedTeam) {
     clearPendingRoundTimeout();
+    audio.fadeOutLobbyMusic(1200);
     world.gameMode = "MATCH";
     world.playerTeam = selectedTeam;
     matchState.ctScore = 0;
