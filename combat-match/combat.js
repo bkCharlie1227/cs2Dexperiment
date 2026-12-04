@@ -132,8 +132,6 @@ export function registerGunfireNoise(shooter, radius) {
             };
             if (ent.team === "CT") {
                 world.lastEnemyIntelTimeCT = world.gameTime;
-            } else {
-                world.lastEnemyIntelTimeT = world.gameTime;
             }
         }
     }
@@ -514,6 +512,7 @@ export function performAttack(attacker, targetX, targetY, isRightClick = false) 
             const target = targets[i];
             if (Math.hypot(target.x - attacker.x, target.y - attacker.y) < 45) {
                 const killed = target.takeDamage(wep.damage, attacker, false, "KNIFE");
+                onEvoCombatHit(attacker, target, wep.damage, killed, false, "KNIFE");
                 if (killed && attacker.team !== target.team && (attacker === world.player || (target === world.player && !isGoldApexBot(attacker)))) {
                     triggerStreakKillShowcase(attacker, target, false);
                 }
@@ -892,6 +891,7 @@ export function updateGrenades(dt) {
                 const ent = world.allCharacters[j];
                 if (ent && !ent.isDead && isPointInFire(ent.x, ent.y, fire)) {
                     const killed = ent.takeDamage(8, fire.owner, false, "MOLOTOV");
+                    onEvoCombatHit(fire.owner, ent, 8, killed, false, "MOLOTOV");
                     if (killed && fire.owner && fire.owner.team !== ent.team && (fire.owner === world.player || (ent === world.player && !isGoldApexBot(fire.owner)))) {
                         triggerStreakKillShowcase(fire.owner, ent, false);
                     }
@@ -1097,12 +1097,15 @@ export function updateBullets(dt) {
         for (let j = 0; j < enemies.length; j++) {
             const ent = enemies[j];
             if (!ent.isBot || ent.isDead) continue;
-            if (lineIntersectsCircle(b.x, b.y, nextX, nextY, ent.x, ent.y, 165)) {
+            if (lineIntersectsCircle(b.x, b.y, nextX, nextY, ent.x, ent.y, 165) &&
+                getMapLineOfSight(ent.x, ent.y, nextX, nextY)) {
                 invokeBallisticImpact(b, nextX, nextY, false);
                 const originX = b.startX !== undefined ? b.startX : b.owner.x;
                 const originY = b.startY !== undefined ? b.startY : b.owner.y;
                 const originAng = Math.atan2(originY - ent.y, originX - ent.x);
-                if (getDifficultyConfig().allowRearSnap && Math.abs(normalizeAngle(originAng - ent.angle)) > (95 * Math.PI / 180)) {
+                if (getDifficultyConfig().allowRearSnap &&
+                    getMapLineOfSight(ent.x, ent.y, originX, originY) &&
+                    Math.abs(normalizeAngle(originAng - ent.angle)) > (95 * Math.PI / 180)) {
                     ent.rearBulletSweepTimer = 0.55;
                     ent.rearBulletTargetAngle = originAng;
                 }
