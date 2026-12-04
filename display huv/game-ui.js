@@ -6,6 +6,7 @@ import {
     matchState,
     c4State,
     practiceState,
+    audio,
     getDifficultyConfig,
     STREAK_THEMES,
     STREAK_THEME_ORDER,
@@ -813,6 +814,7 @@ export function returnToMainMenu() {
 
     document.getElementById('start-screen')?.classList.remove('hidden');
     syncStartScreenProfileUI();
+    audio.startLobbyMusic(600);
 }
 
 let bannerHideTimeout = null;
