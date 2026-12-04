@@ -379,16 +379,26 @@ export function isTReadyToPlantAtSite(siteKey = null) {
     // Inside any active smoke (teammate or enemy), carrier commits to planting even with CTs on site
     if (isInsideSmoke(carrier.x, carrier.y, 4)) return true;
 
+    // Urgent clock (<= 11.5s): commit to planting as long as no CT currently has direct unsmoked LOS onto the carrier
+    const isUrgentPlantClock = matchState.roundTimer <= 11.5;
+    const isSoloT = world.livingT.length === 1;
     const carrierInBottomB = targetKey === "B" && carrier.y >= 1740;
+
     const ctsThreateningPlant = world.livingCT.filter(c => {
         if (!c || c.isDead) return false;
         const distToCarrier = Math.hypot(c.x - carrier.x, c.y - carrier.y);
-        if (distToCarrier < 175) return true;
+        const hasDirectLOS = !isInsideSmoke(c.x, c.y, 10) && getLineOfSight(c.x, c.y, carrier.x, carrier.y);
+
+        if (isUrgentPlantClock) {
+            return hasDirectLOS && distToCarrier < 420;
+        }
+        if (distToCarrier < 175 && (hasDirectLOS || getMapLineOfSight(c.x, c.y, carrier.x, carrier.y))) {
+            return true;
+        }
         if (!isStrictlyInsideSite(c.x, c.y, siteRect)) return false;
 
-        // On Site B, a CT tucked in the far-north B Doors lip with no LOS does not block a bottom-site cover plant
-        if (carrierInBottomB && c.y <= 1590 && distToCarrier >= 230 &&
-            !getMapLineOfSight(c.x, c.y, carrier.x, carrier.y)) {
+        // In 1vN clutches (or behind Site B cover), a CT hidden behind site walls/crates with no LOS cannot stall the plant forever
+        if (!hasDirectLOS && (isSoloT || (carrierInBottomB && c.y <= 1590 && distToCarrier >= 230))) {
             return false;
         }
         return true;
