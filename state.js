@@ -2521,7 +2521,7 @@ export class AudioSynthesizer {
                 this.lobbyTrack.volume = 0;
                 this.lobbyTrack.pause();
             }
-        } else if (this.lobbyActive) {
+        } else if (this.lobbyActive || world.gameState === "START") {
             this.startLobbyMusic(350);
         }
         return this.lobbyMusicMuted;
@@ -2600,13 +2600,14 @@ export class AudioSynthesizer {
             if (playPromise && typeof playPromise.then === 'function') {
                 playPromise
                     .then(() => {
-                        if (!this.lobbyActive) {
+                        if (!this.lobbyActive || this.lobbyMusicMuted) {
+                            track.volume = 0;
                             track.pause();
-                            track.currentTime = 0;
+                            if (!this.lobbyActive) track.currentTime = 0;
                             return;
                         }
                         this._unbindLobbyUnlock();
-                        this._rampLobbyVolume(targetVol, fadeInMs);
+                        this._rampLobbyVolume(this._getLobbyTargetVolume(), fadeInMs);
                     })
                     .catch(() => {
                         if (!this.lobbyUnlockBound && this.lobbyActive) {
