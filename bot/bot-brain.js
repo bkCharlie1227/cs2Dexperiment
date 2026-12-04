@@ -2630,6 +2630,123 @@ function getSmokeClusterThroughExit(bot, smokeCluster, preferredDest) {
     bot.smokeTraverseCache = { pos: resolved, until: world.gameTime + 1.4 };
     return resolved;
 }
+// Evaluates whether a bot inside smoke should PUSH_THROUGH, BACK_OUT_SAFE, or briefly STEALTH_HOLD (max 2.6s)
+function evaluateInSmokeDecision(bot, rawSmoke, smokeCluster, preferredDest, ctx) {
+    if (!rawSmoke || !smokeCluster) {
+        bot._inSmokeEntryTime = null;
+        return null;
+    }
+    if (!bot._inSmokeEntryTime) {
+        bot._inSmokeEntryTime = world.gameTime;
+    }
+    const dwellSec = world.gameTime - bot._inSmokeEntryTime;
+
+    const {
+        canPushThrough,
+        isFriendlyOrCleared,
+        isActivelyDefusingOrPlanting,
+        isBombImminent,
+        hasFlashThroughSmoke,
+        smokeHoldPlan
+    } = ctx;
+
+    // 1. Planting/defusing inside smoke: stay planted/defusing unless bomb is imminent
+    if (isActivelyDefusingOrPlanting && !isBombImminent) {
+        return { action: "STEALTH_HOLD" };
+    }
+
+    // 2. Immediate evacuation triggers (never sit like a duck in a fading, sprayed, or naded smoke)
+    const smokeFadingSoon = (rawSmoke.life ?? 99) <= 2.8;
+    const hitInSmoke = Boolean(bot.lastHitBy && !bot.lastHitBy.isDead && (world.gameTime - (bot.lastHitTime || -99)) < 2.2);
+    const dangerNadeNearSmoke = world.grenades.some(g =>
+        (g.type === "HEGRENADE" || g.type === "MOLOTOV") &&
+        Math.hypot(g.x - bot.x, g.y - bot.y) < 260
+    ) || world.firePatches.some(f =>
+        f.life > 0.45 && Math.hypot(f.x - bot.x, f.y - bot.y) < (f.radius + 95)
+    );
+    const enemySprayingNearSmoke = (world.recentAcousticEvents || []).some(ev =>
+        ev && ev.team !== bot.team &&
+        (!ev.shooter || !ev.shooter.isDead) &&
+        (world.gameTime - ev.time) < 1.8 &&
+        Math.hypot(ev.x - smokeCluster.x, ev.y - smokeCluster.y) <= (smokeCluster.radius + 320)
+    );
+    const isAWP = bot.getEquippedKey?.() === "AWP";
+    const lowHp = (bot.health || 100) < 48;
+    const dwellExpired = dwellSec >= 2.6;
+
+    // 3. Decide direction if we must leave now
+    const mustExitNow = Boolean(
+        isBombImminent ||
+        canPushThrough ||
+        hasFlashThroughSmoke ||
+        smokeFadingSoon ||
+        hitInSmoke ||
+        dangerNadeNearSmoke ||
+        enemySprayingNearSmoke ||
+        isAWP ||
+        lowHp ||
+        dwellExpired
+    );
+
+    if (!mustExitNow) {
+        // Brief tactical pause only if we actually want to hold this spot; advancing bots should keep moving out
+        if (isFriendlyOrCleared && !ctx.wantsToHoldPosition && Math.hypot(preferredDest.x - bot.x, preferredDest.y - bot.y) > 75) {
+            return { action: "PUSH_THROUGH" };
+        }
+        return { action: "STEALTH_HOLD" };
+    }
+
+    // Check whether pushing through toward preferredDest is safer than backing out
+    const farSideHostile = Boolean(
+        enemySprayingNearSmoke ||
+        (bot.lastHeardSound &&
+            (!bot.lastHeardSound.shooter || bot.lastHeardSound.shooter.team !== bot.team) &&
+            (world.gameTime - bot.lastHeardSound.time < 2.4) &&
+            Math.hypot(bot.lastHeardSound.x - preferredDest.x, bot.lastHeardSound.y - preferredDest.y) <
+            Math.hypot(bot.lastHeardSound.x - bot.x, bot.lastHeardSound.y - bot.y) + 90)
+    );
+
+    const preferPush = Boolean(
+        !isAWP &&
+        !hitInSmoke &&
+        !lowHp &&
+        (canPushThrough || hasFlashThroughSmoke || isFriendlyOrCleared || (!farSideHostile && !smokeHoldPlan))
+    );
+
+    if (preferPush) {
+        return { action: "PUSH_THROUGH" };
+    }
+
+    // Back out cleanly to the nearest non-smoke cover away from the threat/objective side
+    if (smokeHoldPlan?.dest && !isPointInSmokeCluster(smokeHoldPlan.dest.x, smokeHoldPlan.dest.y, smokeCluster, 18)) {
+        return { action: "BACK_OUT_SAFE", dest: smokeHoldPlan.dest };
+    }
+
+    const threatAng = (bot.lastHitBy && !bot.lastHitBy.isDead && (world.gameTime - (bot.lastHitTime || -99)) < 3.0)
+        ? Math.atan2(bot.lastHitBy.y - bot.y, bot.lastHitBy.x - bot.x)
+        : Math.atan2(preferredDest.y - bot.y, preferredDest.x - bot.x);
+    const backAng = normalizeAngle(threatAng + Math.PI);
+
+    let safeExit = null;
+    for (let i = 0; i < 9; i++) {
+        const offset = (i === 0) ? 0 : ((i % 2 === 1 ? 1 : -1) * Math.ceil(i / 2) * (Math.PI / 6));
+        const ang = normalizeAngle(backAng + offset);
+        const cand = snapToWalkablePos(
+            smokeCluster.x + Math.cos(ang) * (smokeCluster.radius + bot.radius + 42),
+            smokeCluster.y + Math.sin(ang) * (smokeCluster.radius + bot.radius + 42),
+            bot.radius + 4
+        );
+        if (checkWallCollision(cand.x, cand.y, bot.radius + 4)) continue;
+        if (isPointInSmokeCluster(cand.x, cand.y, smokeCluster, 18)) continue;
+        if (world.firePatches.some(f => f.life > 0.45 && Math.hypot(f.x - cand.x, f.y - cand.y) < (f.radius + 26))) continue;
+        safeExit = cand;
+        break;
+    }
+
+    return safeExit
+        ? { action: "BACK_OUT_SAFE", dest: safeExit }
+        : { action: "PUSH_THROUGH" };
+}
 
 function hasWallCoverNearby(x, y, checkDist = 42) {
     for (let d = 0; d < 8; d++) {
@@ -5671,8 +5788,8 @@ export function updateBotAI(bot, dt) {
     const activePlantSiteRect = inSiteABox ? MAP.siteA : (inSiteBBox ? MAP.siteB : null);
     const activePlantSiteKey = inSiteABox ? "A" : "B";
     const carrierInActiveSmoke = isInsideSmoke(bot.x, bot.y, 4);
-    const siteOccupiedForPlant = activePlantSiteRect && (carrierInActiveSmoke || isTReadyToPlantAtSite(activePlantSiteKey));
-    const isUrgentPlantClock = matchState.roundTimer <= 10.5;
+    const isUrgentPlantClock = matchState.roundTimer <= 11.5;
+    const siteOccupiedForPlant = activePlantSiteRect && (carrierInActiveSmoke || isUrgentPlantClock || isTReadyToPlantAtSite(activePlantSiteKey));
 
     if (bot.fakePlantRound !== matchState.roundNumber) {
         bot.fakePlantRound = matchState.roundNumber;
@@ -5730,14 +5847,21 @@ export function updateBotAI(bot, dt) {
         bot.lastHeardSound &&
         (world.gameTime - bot.lastHeardSound.time < 1.5) &&
         (!bot.lastHeardSound.shooter || bot.lastHeardSound.shooter.team !== "T") &&
-        Math.hypot(bot.lastHeardSound.x - bot.x, bot.lastHeardSound.y - bot.y) < 165
+        Math.hypot(bot.lastHeardSound.x - bot.x, bot.lastHeardSound.y - bot.y) < 165 &&
+        getMapLineOfSight(bot.x, bot.y, bot.lastHeardSound.x, bot.lastHeardSound.y)
     );
 
     if (bot.team === "T" && bot.hasC4 && !c4State.isPlanted && (inAnySiteBox || bot.executePhase === "PLANT_LOCK")) {
-        // Inside any active smoke (teammate or enemy), ignore perceived/heard/nearby site enemies and stick the smoke plant
+        // Inside smoke, stick the plant; on urgent clock (<= 11.5s), only break plant if actively being shot or in direct close sight
+        const directUrgentDanger = Boolean(
+            wasShotDuringPlant ||
+            (closestEnemy && !closestEnemy.isDead &&
+                Math.hypot(closestEnemy.x - bot.x, closestEnemy.y - bot.y) < 300 &&
+                getLineOfSight(bot.x, bot.y, closestEnemy.x, closestEnemy.y))
+        );
         const plantUnderPressure = carrierInActiveSmoke
             ? false
-            : (incomingHEDanger || enemySeenNearPlant || enemyHeardNearPlant);
+            : (isUrgentPlantClock ? directUrgentDanger : (incomingHEDanger || enemySeenNearPlant || enemyHeardNearPlant));
         const plantOnCooldown = !isUrgentPlantClock && !carrierInActiveSmoke &&
             (world.gameTime < (bot.plantRetryCooldown || 0) || world.gameTime < (bot.fakePlantBaitUntil || 0));
 
@@ -9615,7 +9739,8 @@ export function updateBotAI(bot, dt) {
                 bot.arrivedAtTargetSite = false;
                 bot.arrivedSiteKey = activeStrat.targetSite;
             }
-            if ((routeFinished && distToFinal < 85) || isStrictlyInsideSite(bot.x, bot.y, targetSiteRect)) {
+            if ((routeFinished && distToFinal < 85 && (!bot.hasC4 || isStrictlyInsideSite(bot.x, bot.y, targetSiteRect))) ||
+                isStrictlyInsideSite(bot.x, bot.y, targetSiteRect)) {
                 bot.arrivedAtTargetSite = true;
                 bot.arrivedSiteKey = activeStrat.targetSite;
             }
@@ -9623,18 +9748,42 @@ export function updateBotAI(bot, dt) {
             if (bot.arrivedAtTargetSite && bot.hasC4 && !c4State.isPlanted) {
                 bot.isFollowingPlanRoute = false;
                 bot.isPatrolling = false;
-                const plantBlockedByPressure = !siteReadyForPlant || world.gameTime < (bot.plantRetryCooldown || 0);
-                const threatRef = bot.lastSeenEnemyPos ||
-                    (bot.lastHeardSound && (world.gameTime - bot.lastHeardSound.time < 3.5) ? bot.lastHeardSound : null);
+
+                // Only treat a RECENT (< 3.5s) living sighting or nearby sound as active plant pressure
+                const freshSeenThreat = (bot.lastSeenEnemyPos &&
+                    (!bot.lastSeenEnemy || !bot.lastSeenEnemy.isDead) &&
+                    (world.gameTime - bot.lastSeenEnemyPos.time < 3.5))
+                    ? bot.lastSeenEnemyPos
+                    : null;
+                const freshHeardThreat = (bot.lastHeardSound &&
+                    (!bot.lastHeardSound.shooter || !bot.lastHeardSound.shooter.isDead) &&
+                    (world.gameTime - bot.lastHeardSound.time < 3.0) &&
+                    Math.hypot(bot.lastHeardSound.x - bot.x, bot.lastHeardSound.y - bot.y) <= 460)
+                    ? bot.lastHeardSound
+                    : null;
+                const threatRef = freshSeenThreat || freshHeardThreat;
+
+                const mustCommitPlantNow = isSoloTClutch && (matchState.roundTimer <= 18.0 || !threatRef);
+                const plantBlockedByPressure = !mustCommitPlantNow &&
+                    (!siteReadyForPlant || world.gameTime < (bot.plantRetryCooldown || 0));
 
                 if (plantBlockedByPressure && threatRef) {
+                    // Always keep cover INSIDE the bombsite box so the carrier never steps outside the plant zone and freezes
                     const safeCover = findTacticalCover(bot, threatRef.x, threatRef.y);
-                    const useCover = Math.hypot(safeCover.x - targetSiteRect.safeSpot.x, safeCover.y - targetSiteRect.safeSpot.y) <= 320;
-                    destinationPos = useCover
-                        ? safeCover
-                        : snapToWalkablePos(targetSiteRect.safeSpot.x, targetSiteRect.safeSpot.y, bot.radius + 4);
-                    desiredLookAngle = Math.atan2(threatRef.y - bot.y, threatRef.x - bot.x);
-                    if (Math.hypot(destinationPos.x - bot.x, destinationPos.y - bot.y) <= 18) {
+                    const coverInsideSite = isStrictlyInsideSite(safeCover.x, safeCover.y, targetSiteRect);
+                    const safestPlantSpot = findSafestPlantSpot(bot, activeStrat.targetSite);
+                    destinationPos = coverInsideSite ? safeCover : { x: safestPlantSpot.x, y: safestPlantSpot.y };
+
+                    const contactPt = resolveSoundContactPoint(bot, threatRef.x, threatRef.y, 0, 0, 720);
+                    desiredLookAngle = contactPt
+                        ? Math.atan2(contactPt.y - bot.y, contactPt.x - bot.x)
+                        : (getForwardCornerPreAimAngle(bot, destinationPos.x, destinationPos.y) ?? bot.angle);
+
+                    // If solo T is blocked from planting by a site CT, actively clear toward the threat instead of freezing in a corner
+                    if (isSoloTClutch && !siteReadyForPlant && matchState.roundTimer > 14.0 && contactPt) {
+                        destinationPos = { x: threatRef.x, y: threatRef.y };
+                        wantsToHoldPosition = false;
+                    } else if (Math.hypot(destinationPos.x - bot.x, destinationPos.y - bot.y) <= 18) {
                         wantsToHoldPosition = true;
                         bot.isHoldingCrossfire = true;
                     }
@@ -9643,7 +9792,9 @@ export function updateBotAI(bot, dt) {
                     destinationPos = { x: safestPlantSpot.x, y: safestPlantSpot.y };
                     desiredLookAngle = getForwardCornerPreAimAngle(bot, destinationPos.x, destinationPos.y) ??
                         Math.atan2(safestPlantSpot.y - bot.y, safestPlantSpot.x - bot.x);
-                    if (Math.hypot(destinationPos.x - bot.x, destinationPos.y - bot.y) <= 18) {
+                    // Never freeze outside the site box — keep walking until strictly inside and ready to lock PLANT_LOCK
+                    if (isStrictlyInsideSite(bot.x, bot.y, targetSiteRect) &&
+                        Math.hypot(destinationPos.x - bot.x, destinationPos.y - bot.y) <= 18) {
                         wantsToHoldPosition = true;
                     }
                 }
@@ -10498,20 +10649,31 @@ export function updateBotAI(bot, dt) {
         }
     }
 
-    const canTraverseSmoke = canPushThroughSmoke || isTPrePlantFastTrack || enclosingIsFriendlyOrCleared;
-    const stayingInsideSmoke = Boolean(
-        rawEnclosingSmoke &&
-        !isBombImminent &&
-        !isActivelyDefusingOrPlanting &&
-        !bot.smokePushCommitted &&
-        (
-            (!canTraverseSmoke && !smokeHoldPlan) ||
-            (enclosingIsFriendlyOrCleared && (wantsToHoldPosition || bot.isADPeeking || bot.isHoldingCrossfire || distToGoal <= 65))
-        )
-    );
-    const traversingSmoke = !stayingInsideSmoke && ((Boolean(enclosingCluster) && !enclosingIsFriendlyOrCleared) || bot.smokePushCommitted);
+    if (!rawEnclosingSmoke) {
+        bot._inSmokeEntryTime = null;
+        bot._inSmokeStealth = null;
+    }
 
-    if (stayingInsideSmoke) {
+    const canTraverseSmoke = canPushThroughSmoke || isTPrePlantFastTrack;
+    const smokeDecision = rawEnclosingSmoke
+        ? evaluateInSmokeDecision(bot, rawEnclosingSmoke, enclosingCluster, destinationPos, {
+            canPushThrough: canTraverseSmoke,
+            isFriendlyOrCleared: enclosingIsFriendlyOrCleared,
+            isActivelyDefusingOrPlanting,
+            isBombImminent,
+            hasFlashThroughSmoke,
+            smokeHoldPlan,
+            wantsToHoldPosition
+        })
+        : null;
+
+    const stayingInsideSmoke = Boolean(smokeDecision && smokeDecision.action === "STEALTH_HOLD");
+    const traversingSmoke = Boolean(
+        (smokeDecision && (smokeDecision.action === "PUSH_THROUGH" || smokeDecision.action === "BACK_OUT_SAFE")) ||
+        bot.smokePushCommitted
+    );
+
+    if (stayingInsideSmoke && typeof updateInSmokeStealthPlan === "function") {
         const stealthPlan = updateInSmokeStealthPlan(bot, rawEnclosingSmoke, desiredLookAngle, dt);
         if (stealthPlan) {
             destinationPos = stealthPlan.dest;
@@ -10532,16 +10694,18 @@ export function updateBotAI(bot, dt) {
         if (!isBombImminent) wantsToHoldPosition = false;
 
         if (enclosingCluster && !isActivelyDefusingOrPlanting) {
-            if (canTraverseSmoke) {
+            if (smokeDecision?.action === "BACK_OUT_SAFE" && smokeDecision.dest) {
+                // Retreat briskly out to safe cover (e.g., smoke fading, taking blind spam, AWP, or outnumbered)
+                bot.smokePushCommitted = false;
+                destinationPos = smokeDecision.dest;
+                bot.isExitingSmoke = true;
+            } else {
                 // Commit and push straight through the entire connected smoke cluster to the objective side
                 bot.smokePushCommitted = true;
                 bot.smokePushCommitUntil = Math.max(bot.smokePushCommitUntil || 0, world.gameTime + 1.5);
                 destinationPos = getSmokeClusterThroughExit(bot, enclosingCluster, destinationPos);
-            } else if (smokeHoldPlan) {
-                // Step calmly back out to the locked smoke-hold cover angle
-                destinationPos = smokeHoldPlan.dest;
-                bot.isExitingSmoke = true;
             }
+
             if (desiredLookAngle === null && getActiveGazeHoldAngle(bot) === null && !activeSuspicious && distToGoal > 15) {
                 desiredLookAngle = Math.atan2(destinationPos.y - bot.y, destinationPos.x - bot.x);
             }
