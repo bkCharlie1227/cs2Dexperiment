@@ -3242,7 +3242,7 @@ function isRearGazeBlocked(bot, candidateAngle, isMoving) {
         }
     }
 
-    if (bot.isHoldingCrossfire || bot.isDefusing || bot.executePhase === "PLANT_LOCK" || bot.isExitingSmoke || bot.isADPeeking || bot.pendingUtilityThrow || bot.isQuickCornerPeeking || Boolean(bot.tAttackPeekState)) {
+    if (bot.isHoldingCrossfire || bot.isDefusing || bot.executePhase === "PLANT_LOCK" || bot.isExitingSmoke || bot.isADPeeking || bot.pendingUtilityThrow || bot.isQuickCornerPeeking || bot.isCornerPreAngling || Boolean(bot.tAttackPeekState)) {
         return false;
     }
 
@@ -3459,7 +3459,7 @@ function smoothRotateBotAngle(bot, targetAngle, speed = 10.0, dt = 0.0166, maxRa
 function applyUniversalFreeLook(bot, primaryAngle, isMoving, hasThreat, dt) {
     if (hasThreat || bot.isDefusing || bot.executePhase === "PLANT_LOCK" ||
         bot.isScoped || bot.pendingUtilityThrow || bot.isQuickCornerPeeking ||
-        Boolean(bot.tAttackPeekState) || Boolean(bot.targetEnemy)) {
+        bot.isCornerPreAngling || Boolean(bot.tAttackPeekState) || Boolean(bot.targetEnemy)) {
         if (bot._freeLookState) {
             bot._freeLookState.mode = "PRIMARY";
             bot._freeLookState.timer = 0.75 + rnd() * 0.65;
@@ -3610,7 +3610,7 @@ export function updateBotHeadOrientation(bot, lookAngle, isMoving, hasThreat, dt
         const rawLookAngle = (!hasThreat && isPointingAtPlantedBombWithoutCue(bot, lookAngle))
             ? getOutwardDefuseWatchAngle(bot)
             : lookAngle;
-        const isActiveCornerPeek = Boolean(bot.isQuickCornerPeeking || bot.tAttackPeekState);
+            const isActiveCornerPeek = Boolean(bot.isQuickCornerPeeking || bot.isCornerPreAngling || bot.tAttackPeekState);
         const cornerClearance = (bot.isHoldingCrossfire || bot.isADPeeking) ? 58 : 105;
         const baseLookAngle = (hasThreat || isActiveCornerPeek)
             ? rawLookAngle
@@ -4688,6 +4688,133 @@ function getPostPlantLostAngleGlance(bot, baseLookAngle, dt) {
         return baseLookAngle;
     }
     return st.targetAngle;
+}
+
+// Universal pre-angle walk-out (both CT & T): pre-aims any upcoming 90°/sharp corner while still behind cover,
+// then walks/strafes smoothly past the edge with the crosshair already locked down the new lane
+function resolvePreAngleCornerWalkOut(bot, destinationPos, wantsToHoldPosition, dt) {
+    if (!bot || !destinationPos || wantsToHoldPosition || matchState.roundPhase !== "COMBAT") {
+        bot._cornerPreAngleLatch = null;
+        bot._cornerPreAlignTimer = 0;
+        return null;
+    }
+    if (isNearSpawn(bot.x, bot.y) || bot.isDefusing || bot.executePhase === "PLANT_LOCK" ||
+        bot.isExitingSmoke || bot.smokeHoldState || bot.isAvoidingFire || bot.tAttackPeekState ||
+        bot.targetEnemy || bot.isADPeeking || (bot.combatCommitmentTimer || 0) > 0 ||
+        bot.antiTradeShift || bot.pendingUtilityThrow || (bot.antiFlashTimer || 0) > 0) {
+        bot._cornerPreAngleLatch = null;
+        bot._cornerPreAlignTimer = 0;
+        return null;
+    }
+
+    const distToGoal = Math.hypot(destinationPos.x - bot.x, destinationPos.y - bot.y);
+    if (distToGoal <= 28) {
+        bot._cornerPreAngleLatch = null;
+        bot._cornerPreAlignTimer = 0;
+        return null;
+    }
+
+    let chosenAngle = null;
+    let distToPivot = Infinity;
+    let pivotPos = null;
+
+    // Source 1: Detect any blind corner bend directly from A* currentPath (works on every wall, lamp wall & box)
+    const rawPath = Array.isArray(bot.currentPath) ? bot.currentPath : [];
+    const pts = [{ x: bot.x, y: bot.y }];
+    for (let i = 0; i < rawPath.length && pts.length < 4; i++) {
+        const p = rawPath[i];
+        const prev = pts[pts.length - 1];
+        if (p && Math.hypot(p.x - prev.x, p.y - prev.y) >= 14) {
+            pts.push(p);
+        }
+    }
+    if (pts.length >= 2) {
+        const lastPt = pts[pts.length - 1];
+        if (Math.hypot(destinationPos.x - lastPt.x, destinationPos.y - lastPt.y) >= 24) {
+            pts.push(destinationPos);
+        }
+    }
+
+    for (let i = 1; i < pts.length - 1; i++) {
+        const prev = pts[i - 1];
+        const pivot = pts[i];
+        const next = pts[i + 1];
+        const dPivot = Math.hypot(pivot.x - bot.x, pivot.y - bot.y);
+        if (dPivot < 10 || dPivot > 148) continue;
+        if (!getMapLineOfSight(bot.x, bot.y, pivot.x, pivot.y)) continue;
+
+        const inAng = Math.atan2(pivot.y - prev.y, pivot.x - prev.x);
+        const outAng = Math.atan2(next.y - pivot.y, next.x - pivot.x);
+        const turnMag = Math.abs(normalizeAngle(outAng - inAng));
+        if (turnMag < 0.65 || turnMag > 2.55) continue;
+
+        // Confirm it is an actual wall-occluded corner (next lane is blind from current position)
+        const probeEnd = getRayObstacleEndpoint(pivot.x, pivot.y, outAng, 175);
+        const isBlindBend = !getMapLineOfSight(bot.x, bot.y, next.x, next.y) ||
+            !getMapLineOfSight(bot.x, bot.y, probeEnd.x, probeEnd.y);
+        if (!isBlindBend) continue;
+
+        chosenAngle = outAng;
+        distToPivot = dPivot;
+        pivotPos = pivot;
+        break;
+    }
+
+    // Source 2: Fallback to nearby TACTICAL_CORNERS with sharp hotAngle (catches doorways & exit corners)
+    if (chosenAngle === null) {
+        const stepRef = (rawPath.length > 0) ? rawPath[0] : destinationPos;
+        const moveAng = Math.atan2(stepRef.y - bot.y, stepRef.x - bot.x);
+        let bestDist = 135;
+
+        for (let i = 0; i < TACTICAL_CORNERS.length; i++) {
+            const c = TACTICAL_CORNERS[i];
+            if (c.hotAngle === undefined) continue;
+            const d = Math.hypot(c.x - bot.x, c.y - bot.y);
+            if (d < 22 || d > bestDist) continue;
+            const angToC = Math.atan2(c.y - bot.y, c.x - bot.x);
+            if (Math.abs(normalizeAngle(angToC - moveAng)) > 0.88) continue;
+            const hotDelta = Math.abs(normalizeAngle(c.hotAngle - moveAng));
+            if (hotDelta < 0.72 || hotDelta > 2.15) continue;
+            if (!getMapLineOfSight(bot.x, bot.y, c.x, c.y)) continue;
+
+            bestDist = d;
+            chosenAngle = c.hotAngle;
+            distToPivot = d;
+            pivotPos = { x: c.x, y: c.y };
+        }
+    }
+
+    if (chosenAngle !== null && pivotPos) {
+        bot._cornerPreAngleLatch = {
+            angle: chosenAngle,
+            pivotX: pivotPos.x,
+            pivotY: pivotPos.y,
+            expiresAt: world.gameTime + 0.48
+        };
+
+        // Brief pre-turn hold (<= 0.14s) ONLY if already at the lip and crosshair hasn't finished rotating 90° yet
+        const angleErr = Math.abs(normalizeAngle(chosenAngle - bot.angle));
+        let holdForAlign = false;
+        if (distToPivot <= 52 && angleErr > 0.22 && (bot._cornerPreAlignTimer || 0) < 0.14) {
+            bot._cornerPreAlignTimer = (bot._cornerPreAlignTimer || 0) + dt;
+            holdForAlign = true;
+        } else {
+            bot._cornerPreAlignTimer = 0;
+        }
+
+        return { lookAngle: chosenAngle, holdForAlign };
+    }
+
+    // Hold the locked 90° angle briefly as the body finishes crossing the corner edge (prevents mid-clear snap-back)
+    if (bot._cornerPreAngleLatch && world.gameTime < bot._cornerPreAngleLatch.expiresAt &&
+        Math.hypot(bot.x - bot._cornerPreAngleLatch.pivotX, bot.y - bot._cornerPreAngleLatch.pivotY) <= 95) {
+        bot._cornerPreAlignTimer = 0;
+        return { lookAngle: bot._cornerPreAngleLatch.angle, holdForAlign: false };
+    }
+
+    bot._cornerPreAngleLatch = null;
+    bot._cornerPreAlignTimer = 0;
+    return null;
 }
 
 // First-priority quick jiggle-and-tuck peek before crossing any unknown corner/corridor exit (even during pivots or post-cue moves)
@@ -6258,6 +6385,7 @@ export function updateBotAI(bot, dt) {
     let goalPriority = 0;
     bot.isADPeeking = false;
     bot.isQuickCornerPeeking = false;
+    bot.isCornerPreAngling = false;
     bot.isMeasuredEntryWeave = false;
     bot.isAvoidingFire = false;
     bot.isWallHuggingHold = false;
@@ -9864,18 +9992,16 @@ export function updateBotAI(bot, dt) {
     }
 
     // =====================================================================
-    // FIRST-PRIORITY QUICK CORNER PEEK (BOTH CT & T BEFORE ENTERING ANY UNKNOWN AREA)
+    // UNIVERSAL PRE-ANGLE 90° CORNER WALK-OUT (BOTH CT & T — ZERO TURNING WHILE EXPOSED)
     // =====================================================================
-    const universalQuickPeek = updateUniversalQuickCornerPeek(bot, destinationPos, wantsToHoldPosition, dt);
-    if (universalQuickPeek) {
-        destinationPos = universalQuickPeek.dest;
-        desiredLookAngle = universalQuickPeek.lookAngle;
-        wantsToHoldPosition = universalQuickPeek.hold;
-        if (universalQuickPeek.isSpotPeekPreAim) {
-            bot.spotPeekPreAimUntil = world.gameTime + 0.45;
+    const cornerPreAngle = resolvePreAngleCornerWalkOut(bot, destinationPos, wantsToHoldPosition, dt);
+    if (cornerPreAngle) {
+        desiredLookAngle = cornerPreAngle.lookAngle;
+        bot.isCornerPreAngling = true;
+        bot.spotPeekPreAimUntil = world.gameTime + 0.55;
+        if (cornerPreAngle.holdForAlign) {
+            wantsToHoldPosition = true;
         }
-        bot.isFollowingPlanRoute = false;
-        bot.isQuickCornerPeeking = true;
     }
 
     // =====================================================================
@@ -10116,6 +10242,7 @@ export function updateBotAI(bot, dt) {
     const goalDrawDist = Math.round(220 + switchDelay * 210);
 
     const inCombatZone = inAnySiteBox || traversingSmoke || Boolean(awpSightlineDanger) ||
+        bot.isCornerPreAngling ||
         (c4State.isPlanted && bot.team === "T") ||
         (bot.lastHeardSound && (world.gameTime - bot.lastHeardSound.time < 3.2));
     const nearThreatCorner = (activeSuspicious !== null && Math.hypot(activeSuspicious.x - bot.x, activeSuspicious.y - bot.y) < cornerDrawRange + 90) ||
@@ -10428,6 +10555,7 @@ export function updateBotAI(bot, dt) {
         !bot.pendingUtilityThrow &&
         !bot.isAvoidingFire &&
         !bot.isQuickCornerPeeking &&
+        !bot.isCornerPreAngling &&
         (bot.antiFlashTimer || 0) <= 0;
 
     let updatedDistToGoal = Math.hypot(execDest.x - bot.x, execDest.y - bot.y);
