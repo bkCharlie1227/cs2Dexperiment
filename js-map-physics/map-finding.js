@@ -44,6 +44,7 @@ const navCameFrom = new Int32Array(NAV_TOTAL);
 const navClosed = new Uint8Array(NAV_TOTAL);
 const navOpenFlags = new Uint8Array(NAV_TOTAL);
 const navOpenList = new Int32Array(NAV_TOTAL);
+const navHeapPos = new Int32Array(NAV_TOTAL);
 
 export function buildNavigationGrid() {
     const inflationRadius = TORSO_RADIUS + 2; // 20px clearance seals narrow crate gaps automatically
@@ -184,45 +185,110 @@ export function findGridPath(startX, startY, endX, endY, bot = null) {
     navCameFrom.fill(-1);
     navClosed.fill(0);
     navOpenFlags.fill(0);
+    navHeapPos.fill(-1);
 
     const goalR = Math.floor(goalIdx / NAV_COLS);
     const goalC = goalIdx % NAV_COLS;
 
+    let openCount = 0;
+    const heapSwap = (a, b) => {
+        const nodeA = navOpenList[a];
+        const nodeB = navOpenList[b];
+        navOpenList[a] = nodeB;
+        navOpenList[b] = nodeA;
+        navHeapPos[nodeB] = a;
+        navHeapPos[nodeA] = b;
+    };
+    const heapSiftUp = (pos) => {
+        while (pos > 0) {
+            const parent = (pos - 1) >> 1;
+            if (navFScore[navOpenList[pos]] < navFScore[navOpenList[parent]]) {
+                heapSwap(pos, parent);
+                pos = parent;
+            } else {
+                break;
+            }
+        }
+    };
+    const heapPush = (node) => {
+        const pos = openCount++;
+        navOpenList[pos] = node;
+        navHeapPos[node] = pos;
+        navOpenFlags[node] = 1;
+        heapSiftUp(pos);
+    };
+    const heapPop = () => {
+        const top = navOpenList[0];
+        openCount--;
+        navOpenFlags[top] = 0;
+        navHeapPos[top] = -1;
+        if (openCount > 0) {
+            const last = navOpenList[openCount];
+            navOpenList[0] = last;
+            navHeapPos[last] = 0;
+            let pos = 0;
+            while (true) {
+                const left = (pos << 1) + 1;
+                const right = left + 1;
+                let smallest = pos;
+                if (left < openCount && navFScore[navOpenList[left]] < navFScore[navOpenList[smallest]]) {
+                    smallest = left;
+                }
+                if (right < openCount && navFScore[navOpenList[right]] < navFScore[navOpenList[smallest]]) {
+                    smallest = right;
+                }
+                if (smallest !== pos) {
+                    heapSwap(pos, smallest);
+                    pos = smallest;
+                } else {
+                    break;
+                }
+            }
+        }
+        return top;
+    };
+
     navGScore[startIdx] = 0;
     navFScore[startIdx] = Math.hypot(goalC - (startIdx % NAV_COLS), goalR - Math.floor(startIdx / NAV_COLS)) * NAV_CELL_SIZE;
-    navOpenList[0] = startIdx;
-    navOpenFlags[startIdx] = 1;
-    let openCount = 1;
+    heapPush(startIdx);
 
     const DIRS = [
         [-1, 0, 20], [1, 0, 20], [0, -1, 20], [0, 1, 20],
         [-1, -1, 28.28], [-1, 1, 28.28], [1, -1, 28.28], [1, 1, 28.28]
     ];
 
+    // Hoist loop invariants outside the A* expansion loop
+    const teamDeaths = (bot && world.tacticalIntel && world.tacticalIntel.deathZones)
+        ? world.tacticalIntel.deathZones[bot.team]
+        : null;
+    const hasFirePatches = world.firePatches.length > 0;
+    const isCriticalC4 = hasFirePatches ? isBotInRoundCriticalC4Emergency(bot) : false;
+    const checkSniperPenalty = activeNests.length > 0 && (!bot || (bot.getEquippedKey?.() !== "AWP" && !bot.isFastCrossingAWP));
+
+    // Prepare coarse 60px LOS cache per active AWP nest (reused across all bots & replans)
+    const AWP_CACHE_COLS = 44;
+    if (checkSniperPenalty) {
+        for (let i = 0; i < activeNests.length; i++) {
+            const nest = activeNests[i];
+            if (!nest._losGrid || Math.hypot(nest.x - (nest._losOriginX ?? -999), nest.y - (nest._losOriginY ?? -999)) > 30) {
+                nest._losGrid = new Int8Array(AWP_CACHE_COLS * 34);
+                nest._losOriginX = nest.x;
+                nest._losOriginY = nest.y;
+            }
+        }
+    }
+
     let found = false;
     let iterations = 0;
     const maxIterations = NAV_TOTAL;
     while (openCount > 0 && iterations++ < maxIterations) {
-        let bestPos = 0;
-        let current = navOpenList[0];
-        let bestF = navFScore[current];
-        for (let i = 1; i < openCount; i++) {
-            const cand = navOpenList[i];
-            if (navFScore[cand] < bestF) {
-                bestF = navFScore[cand];
-                current = cand;
-                bestPos = i;
-            }
-        }
+        const current = heapPop();
 
         if (current === goalIdx) {
             found = true;
             break;
         }
 
-        openCount--;
-        navOpenList[bestPos] = navOpenList[openCount];
-        navOpenFlags[current] = 0;
         navClosed[current] = 1;
 
         const cr = Math.floor(current / NAV_COLS);
@@ -254,14 +320,10 @@ export function findGridPath(startX, startY, endX, endY, bot = null) {
 
             // Soft traversal penalty for recent teammate death zones (skip in narrow corridors so a corpse never causes U-turn loops)
             let deathZonePenalty = 0;
-            const teamDeaths = (bot && world.tacticalIntel && world.tacticalIntel.deathZones)
-                ? world.tacticalIntel.deathZones[bot.team]
-                : null;
             if (clearance > 2 && teamDeaths && teamDeaths.length > 0) {
                 for (let dzIdx = 0; dzIdx < teamDeaths.length; dzIdx++) {
                     const dz = teamDeaths[dzIdx];
                     if (dz.cleared || world.gameTime >= dz.expiresAt) continue;
-                    // Do not push a bot backward if it is already entering/crossing the spot
                     if (bot && Math.hypot(bot.x - dz.x, bot.y - dz.y) < 115) continue;
 
                     const distToDeath = Math.hypot(cellX - dz.x, cellY - dz.y);
@@ -273,12 +335,10 @@ export function findGridPath(startX, startY, endX, endY, bot = null) {
                 }
             }
 
-            
             // Active Molotov avoidance: allied fire is impassable; enemy fire blocks only the core and biases A* to skirt the outer edge
             let blockedByFire = false;
             let fireSkirtPenalty = 0;
-            if (world.firePatches.length > 0) {
-                const isCriticalC4 = isBotInRoundCriticalC4Emergency(bot);
+            if (hasFirePatches) {
                 for (let f = 0; f < world.firePatches.length; f++) {
                     const fire = world.firePatches[f];
                     if (fire.life <= 0.45) continue;
@@ -301,15 +361,20 @@ export function findGridPath(startX, startY, endX, endY, bot = null) {
             }
             if (blockedByFire) continue;
 
-            // Soft routing preference for covered flanking corridors when approaching a deduced AWPer
+            // Soft routing preference for covered flanking corridors when approaching a deduced AWPer (coarse-grid LOS cached)
             let sniperLanePenalty = 0;
-            if (activeNests.length > 0 && (!bot || (bot.getEquippedKey?.() !== "AWP" && !bot.isFastCrossingAWP)) && !isInsideSmoke(cellX, cellY)) {
-                const distToGoal = Math.hypot(endX - cellX, endY - cellY);
-                if (distToGoal > 140) {
-                    for (let nIdx2 = 0; nIdx2 < activeNests.length; nIdx2++) {
-                        const nest = activeNests[nIdx2];
-                        const dNest = Math.hypot(cellX - nest.x, cellY - nest.y);
-                        if (dNest <= 900 && getMapLineOfSight(nest.x, nest.y, cellX, cellY)) {
+            if (checkSniperPenalty && Math.hypot(endX - cellX, endY - cellY) > 140 && !isInsideSmoke(cellX, cellY)) {
+                const cIdx = Math.floor(cellY / 60) * AWP_CACHE_COLS + Math.floor(cellX / 60);
+                for (let nIdx2 = 0; nIdx2 < activeNests.length; nIdx2++) {
+                    const nest = activeNests[nIdx2];
+                    const dNest = Math.hypot(cellX - nest.x, cellY - nest.y);
+                    if (dNest <= 900) {
+                        let vis = nest._losGrid[cIdx];
+                        if (vis === 0) {
+                            vis = getMapLineOfSight(nest.x, nest.y, cellX, cellY) ? 1 : -1;
+                            nest._losGrid[cIdx] = vis;
+                        }
+                        if (vis === 1) {
                             sniperLanePenalty += 220;
                             break;
                         }
@@ -324,8 +389,9 @@ export function findGridPath(startX, startY, endX, endY, bot = null) {
                 const h = Math.hypot(goalC - nc, goalR - nr) * NAV_CELL_SIZE;
                 navFScore[nIdx] = tentativeG + h;
                 if (!navOpenFlags[nIdx]) {
-                    navOpenFlags[nIdx] = 1;
-                    navOpenList[openCount++] = nIdx;
+                    heapPush(nIdx);
+                } else if (navHeapPos[nIdx] >= 0) {
+                    heapSiftUp(navHeapPos[nIdx]);
                 }
             }
         }
@@ -831,11 +897,12 @@ export function steerBotToDestination(bot, destX, destY, maxSpeed, dt, options =
         bot.currentPath && bot.currentPath.length > 0 &&
         isSegmentBlockedByFire(bot, bot.x, bot.y, bot.currentPath[0].x, bot.currentPath[0].y) !== null;
 
-    if (!bot.currentPath || majorGoalShift || minorGoalShift || pathHasFire || bot.pathRecalcTimer <= 0) {
-        bot.currentPath = findGridPath(bot.x, bot.y, destX, destY, bot);
-        bot.lastPathGoal = { x: destX, y: destY };
-        bot.pathRecalcTimer = (bot.currentPath && bot.currentPath.length === 0) ? 0.55 : 0.45;
-    }
+        if (!bot.currentPath || majorGoalShift || minorGoalShift || pathHasFire || bot.pathRecalcTimer <= 0) {
+            bot.currentPath = findGridPath(bot.x, bot.y, destX, destY, bot);
+            bot.lastPathGoal = { x: destX, y: destY };
+            const stagger = ((bot.id || 0) % 5) * 0.04;
+            bot.pathRecalcTimer = ((bot.currentPath && bot.currentPath.length === 0) ? 0.55 : 0.45) + stagger;
+        }
 
     while (bot.currentPath.length > 1) {
         const pt = bot.currentPath[0];
