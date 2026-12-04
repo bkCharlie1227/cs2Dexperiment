@@ -888,6 +888,14 @@ export class AudioSynthesizer {
         this.radioVolume = 1.0;
         this.muted = false;
 
+        this.lobbyMusicSrc = encodeURI('./Mission Against Terror 2 (2013) Room Music.mp3');
+        this.lobbyMusicBaseVolume = 0.45;
+        this.lobbyTrack = null;
+        this.lobbyActive = false;
+        this.lobbyFadeRaf = null;
+        this.lobbyUnlockBound = false;
+        this._boundLobbyUnlock = null;
+
         // Player-only consecutive kill & stacked announcement state
         this.roundKillStreak = 0;
         this.lastKillAudioTime = 0;
@@ -1333,6 +1341,9 @@ export class AudioSynthesizer {
         if (typeof sfx === 'number') this.sfxVolume = Math.max(0, Math.min(1, sfx));
         if (typeof radio === 'number') this.radioVolume = Math.max(0, Math.min(1, radio));
         if (typeof muted === 'boolean') this.muted = muted;
+        if (this.lobbyTrack && this.lobbyActive && this.lobbyFadeRaf === null) {
+            this.lobbyTrack.volume = this._getLobbyTargetVolume();
+        }
     }
 
     getEffectiveSfxGain() {
@@ -2484,6 +2495,121 @@ export class AudioSynthesizer {
             console.warn("Speech Synthesis unavailable", e);
         }
     }
+
+    _getLobbyTargetVolume() {
+        return this.muted ? 0 : Math.max(0, Math.min(1, this.masterVolume * this.lobbyMusicBaseVolume));
+    }
+
+    _ensureLobbyTrack() {
+        if (!this.lobbyTrack) {
+            const track = new Audio(this.lobbyMusicSrc);
+            track.loop = true;
+            track.preload = 'auto';
+            track.volume = 0;
+            this.lobbyTrack = track;
+        }
+        return this.lobbyTrack;
+    }
+
+    _cancelLobbyFade() {
+        if (this.lobbyFadeRaf !== null) {
+            cancelAnimationFrame(this.lobbyFadeRaf);
+            this.lobbyFadeRaf = null;
+        }
+    }
+
+    _rampLobbyVolume(targetVol, durationMs, onComplete = null) {
+        const track = this._ensureLobbyTrack();
+        this._cancelLobbyFade();
+
+        const startVol = track.volume;
+        const clampedTarget = Math.max(0, Math.min(1, targetVol));
+        if (durationMs <= 0 || Math.abs(clampedTarget - startVol) < 0.005) {
+            track.volume = clampedTarget;
+            if (onComplete) onComplete();
+            return;
+        }
+
+        const startTime = performance.now();
+        const step = (now) => {
+            const t = Math.min(1, (now - startTime) / durationMs);
+            const eased = 1 - Math.pow(1 - t, 2);
+            track.volume = Math.max(0, Math.min(1, startVol + (clampedTarget - startVol) * eased));
+
+            if (t < 1) {
+                this.lobbyFadeRaf = requestAnimationFrame(step);
+            } else {
+                this.lobbyFadeRaf = null;
+                if (onComplete) onComplete();
+            }
+        };
+        this.lobbyFadeRaf = requestAnimationFrame(step);
+    }
+
+    _unbindLobbyUnlock() {
+        if (!this.lobbyUnlockBound || !this._boundLobbyUnlock) return;
+        this.lobbyUnlockBound = false;
+        window.removeEventListener('pointerdown', this._boundLobbyUnlock);
+        window.removeEventListener('keydown', this._boundLobbyUnlock);
+    }
+
+    startLobbyMusic(fadeInMs = 500) {
+        this.lobbyActive = true;
+        const track = this._ensureLobbyTrack();
+        const targetVol = this._getLobbyTargetVolume();
+
+        const attemptPlay = () => {
+            if (!this.lobbyActive) return;
+            const playPromise = track.play();
+            if (playPromise && typeof playPromise.then === 'function') {
+                playPromise
+                    .then(() => {
+                        if (!this.lobbyActive) {
+                            track.pause();
+                            track.currentTime = 0;
+                            return;
+                        }
+                        this._unbindLobbyUnlock();
+                        this._rampLobbyVolume(targetVol, fadeInMs);
+                    })
+                    .catch(() => {
+                        if (!this.lobbyUnlockBound && this.lobbyActive) {
+                            this.lobbyUnlockBound = true;
+                            this._boundLobbyUnlock = (e) => {
+                                // Skip unlocking if the player's very first click is already the Start Match button
+                                if (e?.target?.closest?.('#btn-start-match')) return;
+                                this._unbindLobbyUnlock();
+                                if (this.lobbyActive) attemptPlay();
+                            };
+                            window.addEventListener('pointerdown', this._boundLobbyUnlock);
+                            window.addEventListener('keydown', this._boundLobbyUnlock);
+                        }
+                    });
+            } else if (this.lobbyActive) {
+                this._rampLobbyVolume(targetVol, fadeInMs);
+            }
+        };
+
+        attemptPlay();
+    }
+
+    fadeOutLobbyMusic(fadeOutMs = 1200) {
+        this.lobbyActive = false;
+        this._unbindLobbyUnlock();
+
+        const track = this.lobbyTrack;
+        if (!track || track.paused) {
+            this._cancelLobbyFade();
+            return;
+        }
+
+        this._rampLobbyVolume(0, fadeOutMs, () => {
+            if (!this.lobbyActive) {
+                track.pause();
+                track.currentTime = 0;
+            }
+        });
+    }
 }
 
 export const audio = new AudioSynthesizer();
@@ -3394,3 +3520,125 @@ class ArtAssetManager {
 }
 
 export const artAssets = new ArtAssetManager();
+/* ==========================================================================
+   LOBBY MUSIC CONTROLLER (LOOP IN LOBBY + SMOOTH FADE-OUT ON MATCH START)
+   ========================================================================== */
+const LOBBY_MUSIC_SRC = encodeURI('./Mission Against Terror 2 (2013) Room Music.mp3');
+const LOBBY_MUSIC_VOLUME = 0.45; // Adjust loudness from 0.0 to 1.0
+
+let _lobbyTrack = null;
+let _lobbyActive = false;
+let _lobbyFadeRaf = null;
+let _lobbyUnlockBound = false;
+
+function _ensureLobbyTrack() {
+    if (!_lobbyTrack) {
+        const el = (typeof document !== 'undefined') ? document.getElementById('lobbyMusic') : null;
+        const track = el || new Audio(LOBBY_MUSIC_SRC);
+        track.loop = true;
+        track.preload = 'auto';
+        track.volume = 0;
+        _lobbyTrack = track;
+    }
+    return _lobbyTrack;
+}
+
+function _cancelLobbyFade() {
+    if (_lobbyFadeRaf !== null) {
+        cancelAnimationFrame(_lobbyFadeRaf);
+        _lobbyFadeRaf = null;
+    }
+}
+
+function _rampLobbyVolume(targetVol, durationMs, onComplete = null) {
+    const track = _ensureLobbyTrack();
+    _cancelLobbyFade();
+
+    const startVol = track.volume;
+    const clampedTarget = Math.max(0, Math.min(1, targetVol));
+    if (durationMs <= 0 || Math.abs(clampedTarget - startVol) < 0.005) {
+        track.volume = clampedTarget;
+        if (onComplete) onComplete();
+        return;
+    }
+
+    const startTime = performance.now();
+    const step = (now) => {
+        const t = Math.min(1, (now - startTime) / durationMs);
+        const eased = 1 - Math.pow(1 - t, 2);
+        track.volume = Math.max(0, Math.min(1, startVol + (clampedTarget - startVol) * eased));
+
+        if (t < 1) {
+            _lobbyFadeRaf = requestAnimationFrame(step);
+        } else {
+            _lobbyFadeRaf = null;
+            if (onComplete) onComplete();
+        }
+    };
+    _lobbyFadeRaf = requestAnimationFrame(step);
+}
+
+function _onFirstLobbyGesture() {
+    _unbindLobbyUnlock();
+    if (_lobbyActive) startLobbyMusic(500);
+}
+
+function _unbindLobbyUnlock() {
+    if (!_lobbyUnlockBound || typeof window === 'undefined') return;
+    _lobbyUnlockBound = false;
+    window.removeEventListener('pointerdown', _onFirstLobbyGesture);
+    window.removeEventListener('keydown', _onFirstLobbyGesture);
+}
+
+export function startLobbyMusic(fadeInMs = 500) {
+    _lobbyActive = true;
+    const track = _ensureLobbyTrack();
+    const playPromise = track.play();
+
+    if (playPromise && typeof playPromise.then === 'function') {
+        playPromise
+            .then(() => {
+                if (!_lobbyActive) {
+                    track.pause();
+                    track.currentTime = 0;
+                    return;
+                }
+                _unbindLobbyUnlock();
+                _rampLobbyVolume(LOBBY_MUSIC_VOLUME, fadeInMs);
+            })
+            .catch(() => {
+                // Browsers block audio before the first click/keypress — unlock automatically on first interaction
+                if (!_lobbyUnlockBound && _lobbyActive && typeof window !== 'undefined') {
+                    _lobbyUnlockBound = true;
+                    window.addEventListener('pointerdown', _onFirstLobbyGesture, { once: true });
+                    window.addEventListener('keydown', _onFirstLobbyGesture, { once: true });
+                }
+            });
+    } else if (_lobbyActive) {
+        _rampLobbyVolume(LOBBY_MUSIC_VOLUME, fadeInMs);
+    }
+}
+
+export function fadeOutLobbyMusic(fadeOutMs = 1200) {
+    _lobbyActive = false;
+    _unbindLobbyUnlock();
+
+    const track = _lobbyTrack;
+    if (!track || track.paused) {
+        _cancelLobbyFade();
+        return;
+    }
+
+    _rampLobbyVolume(0, fadeOutMs, () => {
+        if (!_lobbyActive) {
+            track.pause();
+            track.currentTime = 0;
+        }
+    });
+}
+
+// Also attach onto `audio` so any file that already imports `audio` can call it directly
+if (typeof audio !== 'undefined' && audio) {
+    audio.startLobbyMusic = startLobbyMusic;
+    audio.fadeOutLobbyMusic = fadeOutLobbyMusic;
+}
