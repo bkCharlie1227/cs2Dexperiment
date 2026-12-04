@@ -1325,10 +1325,11 @@ export class AudioSynthesizer {
         for (const [key, rawBuf] of Object.entries(this.rawAudioBuffers)) {
             if (!this.decodedBuffers[key] && !this.decodingPromises[key]) {
                 this.decodingPromises[key] = this.ctx.decodeAudioData(rawBuf.slice(0))
-                    .then(decoded => {
-                        this.decodedBuffers[key] = decoded;
-                        delete this.decodingPromises[key];
-                    })
+                .then(decoded => {
+                    this.decodedBuffers[key] = decoded;
+                    delete this.rawAudioBuffers[key];
+                    delete this.decodingPromises[key];
+                })
                     .catch(err => {
                         delete this.decodingPromises[key];
                         console.warn(`Decode failed for ${key}:`, err);
@@ -3359,7 +3360,27 @@ class ArtAssetManager {
 
             const cw = maxX - minX + 1;
             const ch = maxY - minY + 1;
-            return { img, sx: minX, sy: minY, sw: cw, sh: ch, width: cw, height: ch };
+
+            const MAX_TD = 256;
+            const scale = Math.min(1, MAX_TD / Math.max(cw, ch));
+            const outW = Math.max(1, Math.round(cw * scale));
+            const outH = Math.max(1, Math.round(ch * scale));
+            const outCanvas = document.createElement("canvas");
+            outCanvas.width = outW;
+            outCanvas.height = outH;
+            const oCtx = outCanvas.getContext("2d");
+            oCtx.imageSmoothingEnabled = scale < 1;
+            oCtx.drawImage(tmp, minX, minY, cw, ch, 0, 0, outW, outH);
+
+            tmp.width = 0;
+            tmp.height = 0;
+
+            const persistentImg = new Image();
+            persistentImg.src = outCanvas.toDataURL("image/png");
+            outCanvas.width = 0;
+            outCanvas.height = 0;
+
+            return { img: persistentImg, sx: 0, sy: 0, sw: outW, sh: outH, width: outW, height: outH };
         } catch (_) {
             return { img, sx: 0, sy: 0, sw: w, sh: h, width: w, height: h };
         }
@@ -3461,17 +3482,28 @@ class ArtAssetManager {
             const cw = Math.min(w - cx, (maxX - minX + 1) + pad * 2);
             const ch = Math.min(h - cy, (maxY - minY + 1) + pad * 2);
 
+            const MAX_KB = 512;
+            const kbScale = Math.min(1, MAX_KB / Math.max(cw, ch));
+            const outW = Math.max(1, Math.round(cw * kbScale));
+            const outH = Math.max(1, Math.round(ch * kbScale));
+
             const outCanvas = document.createElement("canvas");
-            outCanvas.width = cw;
-            outCanvas.height = ch;
+            outCanvas.width = outW;
+            outCanvas.height = outH;
             const oCtx = outCanvas.getContext("2d");
-            oCtx.imageSmoothingEnabled = false;
-            oCtx.drawImage(srcCanvas, cx, cy, cw, ch, 0, 0, cw, ch);
+            oCtx.imageSmoothingEnabled = kbScale < 1;
+            oCtx.imageSmoothingQuality = "high";
+            oCtx.drawImage(srcCanvas, cx, cy, cw, ch, 0, 0, outW, outH);
+
+            srcCanvas.width = 0;
+            srcCanvas.height = 0;
 
             const dataUrl = outCanvas.toDataURL("image/png");
             const persistentImg = new Image();
             persistentImg.src = dataUrl;
-            return { img: persistentImg, sx: 0, sy: 0, sw: cw, sh: ch, width: cw, height: ch, dataUrl };
+            outCanvas.width = 0;
+            outCanvas.height = 0;
+            return { img: persistentImg, sx: 0, sy: 0, sw: outW, sh: outH, width: outW, height: outH, dataUrl };
         } catch (err) {
             const w = img.naturalWidth || img.width;
             const h = img.naturalHeight || img.height;
@@ -3541,33 +3573,34 @@ class ArtAssetManager {
         if (this.preloadPromise) return this.preloadPromise;
 
         const allSkins = Object.values(WEAPON_SKINS).flat();
-        this.preloadPromise = Promise.all(
-            allSkins.map(async (skin) => {
-                const hudImg = await this._loadImageWithFallback([`${basePath}${skin.hudArt}`]);
-                if (hudImg) {
-                    this.hudImages[skin.id] = hudImg;
+        this.preloadPromise = (async () => {
+            for (let i = 0; i < allSkins.length; i++) {
+                const skin = allSkins[i];
+                if (!this.hudImages[skin.id]) {
+                    const hudImg = await this._loadImageWithFallback([`${basePath}${skin.hudArt}`]);
+                    if (hudImg) this.hudImages[skin.id] = hudImg;
                 }
 
-                const kbImg = await this._loadImageWithFallback([
-                    `${basePath}${skin.killBanner}`,
-                    `${basePath}${skin.killBanner}.jpg`
-                ]);
-                if (kbImg) {
-                    this.killBannerImages[skin.id] = kbImg;
-                    const trimmed = this._extractTrimmedKillBanner(kbImg);
-                    if (trimmed) {
-                        this.killBannerCanvases[skin.id] = trimmed;
-                        if (trimmed.dataUrl) {
-                            this.killBannerDataUrls[skin.id] = trimmed.dataUrl;
+                if (!this.killBannerCanvases[skin.id] && !this.killBannerImages[skin.id]) {
+                    const kbImg = await this._loadImageWithFallback([
+                        `${basePath}${skin.killBanner}`,
+                        `${basePath}${skin.killBanner}.jpg`
+                    ]);
+                    if (kbImg) {
+                        const trimmed = this._extractTrimmedKillBanner(kbImg);
+                        if (trimmed) {
+                            this.killBannerCanvases[skin.id] = trimmed;
+                            if (trimmed.dataUrl) {
+                                this.killBannerDataUrls[skin.id] = trimmed.dataUrl;
+                            }
+                            kbImg.src = "";
+                        } else {
+                            this.killBannerImages[skin.id] = kbImg;
                         }
                     }
                 }
-            })
-        ).finally(() => {
-            // Allow retry if any skin failed to load on an earlier call
-            const missingAny = allSkins.some(s => !this.killBannerImages[s.id]);
-            if (missingAny) this.preloadPromise = null;
-        });
+            }
+        })();
         return this.preloadPromise;
     }
 }
