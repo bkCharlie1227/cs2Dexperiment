@@ -2628,9 +2628,9 @@ function evaluateInSmokeDecision(bot, rawSmoke, smokeCluster, preferredDest, ctx
         smokeHoldPlan
     } = ctx;
 
-    // 1. Planting/defusing inside smoke: stay planted/defusing unless bomb is imminent
+    // 1. Defusing/planting inside smoke: never override destinationPos so the bot walks straight onto the bomb
     if (isActivelyDefusingOrPlanting && !isBombImminent) {
-        return { action: "STEALTH_HOLD" };
+        return null;
     }
 
     // 2. Immediate evacuation triggers (never sit like a duck in a fading, sprayed, or naded smoke)
@@ -10439,8 +10439,10 @@ export function updateBotAI(bot, dt) {
 
     const stayingInsideSmoke = Boolean(smokeDecision && smokeDecision.action === "STEALTH_HOLD");
     const traversingSmoke = Boolean(
-        (smokeDecision && (smokeDecision.action === "PUSH_THROUGH" || smokeDecision.action === "BACK_OUT_SAFE")) ||
-        bot.smokePushCommitted
+        !isActivelyDefusingOrPlanting && (
+            (smokeDecision && (smokeDecision.action === "PUSH_THROUGH" || smokeDecision.action === "BACK_OUT_SAFE")) ||
+            bot.smokePushCommitted
+        )
     );
 
     if (stayingInsideSmoke && typeof updateInSmokeStealthPlan === "function") {
