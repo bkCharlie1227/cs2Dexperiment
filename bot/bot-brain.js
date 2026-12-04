@@ -50,6 +50,7 @@ import {
 import {
     worldToNavCell,
     navCellToWorld,
+    findGridPath,
     brakeBot,
     moveBotWithSliding,
     steerBotToDestination
@@ -585,12 +586,19 @@ const CT_SPAWN_WALL_BYPASSES = [
         westCornerX: 1790, eastCornerX: 2105, midX: 1950,
         sideAY: 1020, sideBY: 1125
     },
-    // Maze North / Outside B-Doors divider wall — commits cleanly around Mid Connector (west) or B Doors (east) instead of pacing
+    // CT Corridor L-Wall W48/W53 { x: 1575..2371, y: 1189..1259 } — west end is sealed by W47, so always wrap EAST via x=2435
     {
-        xMin: 1810, xMax: 2195, destXMin: 1800, destXMax: 2210,
-        sideAMin: 1200, sideAYMax: 1415, sideBYMin: 1485, sideBMax: 1620,
-        westCornerX: 1733, eastCornerX: 2255, midX: 2000,
-        sideAY: 1355, sideBY: 1555
+        xMin: 1580, xMax: 2375, destXMin: 1560, destXMax: 2420,
+        sideAMin: 1095, sideAYMax: 1200, sideBYMin: 1260, sideBMax: 1390,
+        westCornerX: 2435, eastCornerX: 2435, midX: 1580,
+        sideAY: 1150, sideBY: 1295
+    },
+    // Maze North / Outside B-Doors divider wall W36/W27 — strictly below W48 (y >= 1265); west wraps via Mid Connector (1733, 1485), east via B Doors (2265, 1505)
+    {
+        xMin: 1775, xMax: 2205, destXMin: 1765, destXMax: 2220,
+        sideAMin: 1265, sideAYMax: 1390, sideBYMin: 1455, sideBMax: 1600,
+        westCornerX: 1733, eastCornerX: 2265, midX: 1990,
+        sideAY: 1345, sideBY: 1485, eastSideBY: 1505
     }
 ];
 
@@ -1268,7 +1276,7 @@ const CT_EXTENDED_INFO_ROUTES = {
         {
             name: "B_TOP_MAZE_EXIT_CHECK",
             waypoints: [
-                { x: 2114, y: 1514 },
+                { x: 2130, y: 1514 },
                 { x: 2050, y: 1561 }
             ]
         },
@@ -1284,7 +1292,7 @@ const CT_EXTENDED_INFO_ROUTES = {
         {
             name: "B_DOORS_INSIDE_CHECK",
             waypoints: [
-                { x: 2210, y: 1413 },
+                { x: 2225, y: 1435 },
                 { x: 2280, y: 1465 }
             ]
         }
@@ -3194,6 +3202,85 @@ function getFrontThreatGazeLockAngle(bot) {
     return null;
 }
 
+// Resolves the actual visible doorway/corner contact point along the enemy's walkable path (returns null if no imminent contact across walls)
+function resolveSoundContactPoint(bot, threatX, threatY, vx = 0, vy = 0, maxContactPathDist = 760) {
+    if (!bot || !Number.isFinite(threatX) || !Number.isFinite(threatY)) return null;
+
+    const directDist = Math.hypot(threatX - bot.x, threatY - bot.y);
+    if (getMapLineOfSight(bot.x, bot.y, threatX, threatY)) {
+        return { x: threatX, y: threatY, isDirect: true, isCornerSeam: false, pathDist: directDist };
+    }
+
+    // Fast path: enemy is tucked right around a single visible corner seam
+    const seamApex = getCornerPeekPrefireTarget(bot, threatX, threatY, vx, vy);
+    if (seamApex && getMapLineOfSight(bot.x, bot.y, seamApex.x, seamApex.y)) {
+        const seamPathDist = Math.hypot(seamApex.x - bot.x, seamApex.y - bot.y) +
+            Math.hypot(threatX - seamApex.x, threatY - seamApex.y);
+        if (seamPathDist <= maxContactPathDist) {
+            return { x: seamApex.x, y: seamApex.y, isDirect: false, isCornerSeam: true, pathDist: seamPathDist };
+        }
+    }
+
+    // Reuse cached walkable contact point for 0.45s so A* stays lightweight
+    const cache = bot._soundContactCache;
+    if (cache && world.gameTime < cache.until &&
+        Math.hypot(cache.bx - bot.x, cache.by - bot.y) < 28 &&
+        Math.hypot(cache.tx - threatX, cache.ty - threatY) < 48 &&
+        cache.maxDist === maxContactPathDist) {
+        return cache.result;
+    }
+
+    const path = findGridPath(bot.x, bot.y, threatX, threatY, bot);
+    if (!path || path.length === 0) {
+        bot._soundContactCache = { bx: bot.x, by: bot.y, tx: threatX, ty: threatY, maxDist: maxContactPathDist, result: null, until: world.gameTime + 0.45 };
+        return null;
+    }
+
+    const fullPts = [{ x: bot.x, y: bot.y }, ...path];
+    let totalPathDist = 0;
+    for (let i = 0; i < fullPts.length - 1; i++) {
+        totalPathDist += Math.hypot(fullPts[i + 1].x - fullPts[i].x, fullPts[i + 1].y - fullPts[i].y);
+    }
+
+    // Sound is separated by a long wall/wrap with no coming contact -> do not stare into the wall
+    if (totalPathDist > maxContactPathDist) {
+        bot._soundContactCache = { bx: bot.x, by: bot.y, tx: threatX, ty: threatY, maxDist: maxContactPathDist, result: null, until: world.gameTime + 0.45 };
+        return null;
+    }
+
+    // Find the furthest visible point along the real walkable path (the choke/doorway where the enemy will actually emerge)
+    let contactPt = null;
+    for (let i = 0; i < fullPts.length - 1; i++) {
+        const a = fullPts[i];
+        const b = fullPts[i + 1];
+        if (getMapLineOfSight(bot.x, bot.y, b.x, b.y)) {
+            if (Math.hypot(b.x - bot.x, b.y - bot.y) >= 32) contactPt = b;
+        } else {
+            const segLen = Math.hypot(b.x - a.x, b.y - a.y);
+            const steps = Math.max(2, Math.min(12, Math.ceil(segLen / 24)));
+            for (let s = 1; s < steps; s++) {
+                const t = s / steps;
+                const px = a.x + (b.x - a.x) * t;
+                const py = a.y + (b.y - a.y) * t;
+                if (getMapLineOfSight(bot.x, bot.y, px, py)) {
+                    if (Math.hypot(px - bot.x, py - bot.y) >= 32) {
+                        contactPt = { x: px, y: py };
+                    }
+                } else {
+                    break;
+                }
+            }
+            break;
+        }
+    }
+
+    const result = contactPt
+        ? { x: contactPt.x, y: contactPt.y, isDirect: false, isCornerSeam: true, pathDist: totalPathDist }
+        : null;
+    bot._soundContactCache = { bx: bot.x, by: bot.y, tx: threatX, ty: threatY, maxDist: maxContactPathDist, result, until: world.gameTime + 0.45 };
+    return result;
+}
+
 function getActiveGazeHoldAngle(bot) {
     bot._gazeCueIsUrgent = false;
     bot._gazeCueIsCornerSeam = false;
@@ -3211,23 +3298,17 @@ function getActiveGazeHoldAngle(bot) {
         const pos = bot.lastSeenEnemyPos;
         const seenAge = world.gameTime - pos.time;
         if (seenAge < 4.5 && (seenAge < 1.8 || !hasFreshCloseAudio)) {
-            const hasDirectLOS = getMapLineOfSight(bot.x, bot.y, pos.x, pos.y);
-            if (!hasDirectLOS) {
-                const seamApex = getCornerPeekPrefireTarget(bot, pos.x, pos.y, pos.vx || 0, pos.vy || 0);
-                if (seamApex) {
-                    bot._gazeCueHasLOS = true;
-                    bot._gazeCueIsCornerSeam = true;
-                    bot._gazeCueIsUrgent = seenAge < 3.2;
-                    return Math.atan2(seamApex.y - bot.y, seamApex.x - bot.x);
-                }
+            const seenContact = resolveSoundContactPoint(bot, pos.x, pos.y, pos.vx || 0, pos.vy || 0, 820);
+            if (seenContact) {
+                bot._gazeCueHasLOS = true;
+                bot._gazeCueIsCornerSeam = Boolean(seenContact.isCornerSeam);
+                bot._gazeCueIsUrgent = seenAge < 3.2;
+                return Math.atan2(seenContact.y - bot.y, seenContact.x - bot.x);
             }
-            bot._gazeCueHasLOS = hasDirectLOS;
-            bot._gazeCueIsUrgent = seenAge < 3.2;
-            return Math.atan2(pos.y - bot.y, pos.x - bot.x);
         }
     }
 
-    // Compare clear acoustic cues (gunfire, footsteps) vs. shared squad intel and pick the clearest/freshest
+    // Compare clear acoustic cues (gunfire, footsteps) vs. shared squad intel — only pre-aim real contact points
     let bestClearCue = null;
     let bestClearScore = -Infinity;
 
@@ -3235,14 +3316,34 @@ function getActiveGazeHoldAngle(bot) {
         const ignoreSpamGaze = bot.macroGoal?.type !== "SUPPORT" &&
             isHarmlessCourtyardMidSpam(bot, bot.lastHeardSound.x, bot.lastHeardSound.y, bot.lastHeardSound.type);
         const age = world.gameTime - bot.lastHeardSound.time;
-        const cueAng = Math.atan2(bot.lastHeardSound.y - bot.y, bot.lastHeardSound.x - bot.x);
-        if (!ignoreSpamGaze && age < 3.2 && !isBehindFrontLock(cueAng)) {
+        if (!ignoreSpamGaze && age < 3.2) {
             const isGunfire = bot.lastHeardSound.type === "firing_trace" || bot.lastHeardSound.type === "visual";
-            const dist = Math.hypot(bot.lastHeardSound.x - bot.x, bot.lastHeardSound.y - bot.y);
-            const score = (isGunfire ? 220 : 165) - age * 45 - dist * 0.12;
-            if (score > bestClearScore) {
-                bestClearScore = score;
-                bestClearCue = { x: bot.lastHeardSound.x, y: bot.lastHeardSound.y, age, dist, isGunfire };
+            const maxPath = isGunfire ? 820 : 680;
+            const shooter = bot.lastHeardSound.shooter;
+            const contact = resolveSoundContactPoint(
+                bot,
+                bot.lastHeardSound.x,
+                bot.lastHeardSound.y,
+                (isGunfire && shooter) ? (shooter.vx || 0) : 0,
+                (isGunfire && shooter) ? (shooter.vy || 0) : 0,
+                maxPath
+            );
+            if (contact) {
+                const contactAng = Math.atan2(contact.y - bot.y, contact.x - bot.x);
+                if (!isBehindFrontLock(contactAng)) {
+                    const score = (isGunfire ? 220 : 165) - age * 45 - contact.pathDist * 0.12;
+                    if (score > bestClearScore) {
+                        bestClearScore = score;
+                        bestClearCue = {
+                            x: contact.x,
+                            y: contact.y,
+                            age,
+                            dist: contact.pathDist,
+                            isGunfire,
+                            isCornerSeam: contact.isCornerSeam
+                        };
+                    }
+                }
             }
         }
     }
@@ -3256,21 +3357,24 @@ function getActiveGazeHoldAngle(bot) {
             if (age > 3.2) continue;
             const ix = intel.x !== undefined ? intel.x : intel.enemy.x;
             const iy = intel.y !== undefined ? intel.y : intel.enemy.y;
-            const intelAng = Math.atan2(iy - bot.y, ix - bot.x);
-            if (isBehindFrontLock(intelAng)) continue;
-            const dist = Math.hypot(ix - bot.x, iy - bot.y);
-            if (dist < 680) {
-                const score = 185 - age * 45 - dist * 0.12;
-                if (score > bestClearScore) {
-                    bestClearScore = score;
-                    const hasIntelLOS = getMapLineOfSight(bot.x, bot.y, ix, iy);
-                    const intelApex = !hasIntelLOS
-                        ? getCornerPeekPrefireTarget(bot, ix, iy, intel.enemy.vx || 0, intel.enemy.vy || 0)
-                        : null;
-                    bestClearCue = intelApex
-                        ? { x: intelApex.x, y: intelApex.y, age, dist, isGunfire: true, isCornerSeam: true }
-                        : { x: ix, y: iy, age, dist, isGunfire: true };
-                }
+            if (Math.hypot(ix - bot.x, iy - bot.y) >= 680) continue;
+
+            const contact = resolveSoundContactPoint(bot, ix, iy, intel.enemy.vx || 0, intel.enemy.vy || 0, 780);
+            if (!contact) continue;
+            const contactAng = Math.atan2(contact.y - bot.y, contact.x - bot.x);
+            if (isBehindFrontLock(contactAng)) continue;
+
+            const score = 185 - age * 45 - contact.pathDist * 0.12;
+            if (score > bestClearScore) {
+                bestClearScore = score;
+                bestClearCue = {
+                    x: contact.x,
+                    y: contact.y,
+                    age,
+                    dist: contact.pathDist,
+                    isGunfire: true,
+                    isCornerSeam: contact.isCornerSeam
+                };
             }
         }
     }
@@ -6734,7 +6838,7 @@ export function updateBotAI(bot, dt) {
                     const throwPlan = solveBotUtilityThrow(bot, "SMOKE", c4State.plantX, c4State.plantY, 85);
                     if (throwPlan) {
                         claimUtilityTarget("CT", c4State.plantX, c4State.plantY, "SMOKE", 4.5);
-                        executeBotGrenadeThrow(bot, 5, throwPlan.aimX, throwPlan.aimY, throwPlan.isExtended);
+                        executeBotGrenadeThrow(bot, 5, throwPlan.aimX, throwPlan.aimY, throwPlan.isExtended, throwPlan.landingSpot);
                     }
                 }
                 destinationPos = { x: c4State.plantX, y: c4State.plantY };
@@ -9015,6 +9119,12 @@ export function updateBotAI(bot, dt) {
                         bot.isFollowingPlanRoute = false;
 
                         let lookAng = null;
+                        const soundContact = resolveSoundContactPoint(
+                            bot, threatX, threatY,
+                            (isGunfireTrace && shooter) ? (shooter.vx || 0) : 0,
+                            (isGunfireTrace && shooter) ? (shooter.vy || 0) : 0,
+                            isGunfireTrace ? 820 : 680
+                        );
                         if (!getMapLineOfSight(bot.x, bot.y, threatX, threatY)) {
                             const wep = bot.getWeapon();
                             const prefireApex = getCornerPeekPrefireTarget(
@@ -9037,8 +9147,8 @@ export function updateBotAI(bot, dt) {
                                         performAttack(bot, blindTarget.x, blindTarget.y, false);
                                         bot.awpBlindShotCooldown = 2.8;
                                     }
-                                } else if (prefireApex && soundAge < 1.8) {
-                                    lookAng = Math.atan2(prefireApex.y - bot.y, prefireApex.x - bot.x);
+                                } else if (soundContact && soundAge < 2.2) {
+                                    lookAng = Math.atan2(soundContact.y - bot.y, soundContact.x - bot.x);
                                 }
                             } else if (prefireApex && soundAge < 1.8) {
                                 lookAng = Math.atan2(prefireApex.y - bot.y, prefireApex.x - bot.x);
@@ -9046,6 +9156,8 @@ export function updateBotAI(bot, dt) {
                                     Math.abs(normalizeAngle(lookAng - bot.angle)) < 0.20 && bot.getCurrentClip() > 0) {
                                     performAttack(bot, prefireApex.x, prefireApex.y, false);
                                 }
+                            } else if (soundContact && soundAge < 2.4) {
+                                lookAng = Math.atan2(soundContact.y - bot.y, soundContact.x - bot.x);
                             }
                         } else {
                             lookAng = Math.atan2(threatY - bot.y, threatX - bot.x);
@@ -9097,7 +9209,7 @@ export function updateBotAI(bot, dt) {
                                 const zonePlan = updateAreaControlZone(bot, holdZoneKey, dt);
                                 if (zonePlan) {
                                     destinationPos = zonePlan.dest;
-                                    desiredLookAngle = zonePlan.lookAngle ?? (lookAng ?? Math.atan2(threatY - bot.y, threatX - bot.x));
+                                    desiredLookAngle = zonePlan.lookAngle ?? lookAng;
                                     wantsToHoldPosition = zonePlan.hold;
                                     bot.isADPeeking = Boolean(zonePlan.isADPeeking);
                                     bot.isHoldingCrossfire = zonePlan.hold || bot.isADPeeking;
@@ -9142,8 +9254,8 @@ export function updateBotAI(bot, dt) {
                         desiredLookAngle = aimWatchAng;
                         bot.macroGoal = { type: "SOUND_OFFANGLE", x: anchorPt.x, y: anchorPt.y, lookAngle: aimWatchAng, until: world.gameTime + 1.4 };
                     } else if (isGunfireTrace || isTSideLaneDistraction(bot, { x: threatX, y: threatY })) {
-                        // Advancing attackers pre-aim toward gunfire or side-lane footsteps while pushing straight into site
-                        desiredLookAngle = lookAng ?? Math.atan2(threatY - bot.y, threatX - bot.x);
+                        // Only pre-aim if there is a real visible contact point (never stare into a separating wall)
+                        if (lookAng !== null) desiredLookAngle = lookAng;
                     } else {
                         destinationPos = { x: threatX, y: threatY };
                         bot.macroGoal = { type: "SOUND", x: threatX, y: threatY, lookAngle: lookAng, until: world.gameTime + 1.0 };
@@ -9877,8 +9989,9 @@ export function updateBotAI(bot, dt) {
                     let targetAim = normalizeAngle(dynSpot.angle);
                     const clearGaze = getActiveGazeHoldAngle(bot);
                     if (clearGaze !== null) targetAim = clearGaze;
-                    else if (hasRecentAcoustic) targetAim = Math.atan2(bot.lastHeardSound.y - bot.y, bot.lastHeardSound.x - bot.x);
-                    else if (activeSuspicious) targetAim = Math.atan2(activeSuspicious.y - bot.y, activeSuspicious.x - bot.x);
+                    else if (activeSuspicious && getMapLineOfSight(bot.x, bot.y, activeSuspicious.x, activeSuspicious.y)) {
+                        targetAim = Math.atan2(activeSuspicious.y - bot.y, activeSuspicious.x - bot.x);
+                    }
                     desiredLookAngle = targetAim;
 
                     if (isAWPHolder) {
@@ -10229,11 +10342,12 @@ export function updateBotAI(bot, dt) {
                     const goalSideB = destinationPos.y >= wall.sideBYMin;
 
                     if ((botSideB && goalSideA) || (botSideA && goalSideB)) {
-                        const useWestCorner = Math.abs(bot.x - wall.xMin) <= Math.abs(bot.x - wall.midX);
+                        const useWestCorner = bot.x <= wall.midX;
                         const cornerX = useWestCorner ? wall.westCornerX : wall.eastCornerX;
-                        const entryY = botSideB ? wall.sideBY : wall.sideAY;
-                        const exitY = botSideB ? wall.sideAY : wall.sideBY;
-                        bot.ctWallBypass = { cornerX, entryY, exitY, goNorth: botSideB, until: world.gameTime + 2.2 };
+                        const southY = (!useWestCorner && wall.eastSideBY !== undefined) ? wall.eastSideBY : wall.sideBY;
+                        const entryY = botSideB ? southY : wall.sideAY;
+                        const exitY = botSideB ? wall.sideAY : southY;
+                        bot.ctWallBypass = { cornerX, entryY, exitY, goNorth: botSideB, until: world.gameTime + 2.6 };
                         destinationPos = { x: cornerX, y: entryY };
                         break;
                     }
