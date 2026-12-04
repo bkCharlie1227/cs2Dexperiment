@@ -39,6 +39,7 @@ import {
     checkWallCollision,
     ejectFromWall,
     getMapLineOfSight,
+    getLineOfSight,
     getRayObstacleEndpoint,
     hasBodyClearance,
     isInsideSmoke,
@@ -5697,7 +5698,7 @@ export function updateBotAI(bot, dt) {
                 }
 
                 const wantsSelfSmoke = !tPlantEvo || getBotRoundRoll(bot, 'smokePlant') <= (tPlantEvo.smokeBeforePlantBias ?? 0.80);
-                if (bot.executePhase !== "PLANT_LOCK" && !carrierInActiveSmoke && wantsSelfSmoke && bot.hasSmoke && !isUtilityTargetClaimed("T", bot.x, bot.y, "SMOKE", 160)) {
+                if (bot.executePhase !== "PLANT_LOCK" && !carrierInActiveSmoke && !isUrgentPlantClock && matchState.roundTimer > 7.5 && wantsSelfSmoke && bot.hasSmoke && !isUtilityTargetClaimed("T", bot.x, bot.y, "SMOKE", 160)) {
                     claimUtilityTarget("T", bot.x, bot.y, "SMOKE", 5.0);
                     executeBotGrenadeThrow(bot, 5, bot.x, bot.y, false);
                     return;
@@ -6092,7 +6093,7 @@ export function updateBotAI(bot, dt) {
     // Expert+ Asymmetric Smoke-Spark Punish: outside bots see firing sparks and contain/kill the shooter;
     // bots inside smoke receive visibleSmokeSpark === null and remain completely blind
     const activeSmokeSpark = visibleSmokeSpark || (!isInsideSmoke(bot.x, bot.y, 10) ? getVisibleSmokeFireSpark(bot) : null);
-    if (activeSmokeSpark && !isUnarmedC4Carrier && !isNearSpawn(bot.x, bot.y) &&
+    if (activeSmokeSpark && !isUnarmedC4Carrier && !isBombImminent && !bot.isDefusing && !isTClockUnder20s && !isNearSpawn(bot.x, bot.y) &&
         !isTSideLaneDistraction(bot, { x: activeSmokeSpark.x, y: activeSmokeSpark.y }) &&
         executeSmokeSparkContainment(bot, activeSmokeSpark, dt)) {
         return;
@@ -9862,25 +9863,6 @@ export function updateBotAI(bot, dt) {
             bot.isADPeeking = false;
             const baseSpot = bot.assignedDefenseSpot;
             const hasRecentAcoustic = bot.lastHeardSound && (world.gameTime - bot.lastHeardSound.time < 3.5);
-           const isEcoRound = !bot.primaryKey || bot.primaryKey === "MP5" || bot.primaryKey === "VECTOR";
-            const isManDown = world.livingCT.length < world.livingT.length && world.livingCT.length >= 2;
-            const anotherCTAlreadyPushing = world.livingCT.some(m => m && m !== bot && !m.isDead && m.isAggroPushing);
-
-    
-                bot.isAggroPushing = true;
-                bot.isHoldingCrossfire = false;
-                bot.isPatrolling = false;
-
-                if (bot.hasFlash && !isNearSpawn(bot.x, bot.y)) {
-                    const flashX = bot.x + Math.cos(pushAngle) * 240;
-                    const flashY = bot.y + Math.sin(pushAngle) * 240;
-                    const flashPlan = solveBotUtilityThrow(bot, "FLASH", flashX, flashY, 110);
-                    if (flashPlan && !isUtilityTargetClaimed("CT", flashX, flashY, "FLASH", 260)) {
-                        claimUtilityTarget("CT", flashX, flashY, "FLASH", 2.2);
-                        executeBotGrenadeThrow(bot, 7, flashPlan.aimX, flashPlan.aimY, flashPlan.isExtended);
-                    }
-                }
-            }
 
             if (bot.isAggroPushing && bot.ctAggroPushTarget) {
                 const distToPush = Math.hypot(bot.ctAggroPushTarget.x - bot.x, bot.ctAggroPushTarget.y - bot.y);
@@ -10178,6 +10160,7 @@ export function updateBotAI(bot, dt) {
         }
     }
 
+    const preSmokeObjectiveDest = destinationPos;
     const smokeHoldPlan = updateSmokeHoldController(bot, smokeClusterForControl, destinationPos, {
         canPushThrough: canPushThroughSmoke,
         isFriendlyOrCleared: controlClusterIsFriendlyOrCleared,
@@ -10443,7 +10426,7 @@ export function updateBotAI(bot, dt) {
 
     const canTraverseSmoke = canPushThroughSmoke || isTPrePlantFastTrack;
     const smokeDecision = rawEnclosingSmoke
-        ? evaluateInSmokeDecision(bot, rawEnclosingSmoke, enclosingCluster, destinationPos, {
+        ? evaluateInSmokeDecision(bot, rawEnclosingSmoke, enclosingCluster, preSmokeObjectiveDest, {
             canPushThrough: canTraverseSmoke,
             isFriendlyOrCleared: enclosingIsFriendlyOrCleared,
             isActivelyDefusingOrPlanting,
@@ -10490,7 +10473,7 @@ export function updateBotAI(bot, dt) {
                 // Commit and push straight through the entire connected smoke cluster to the objective side
                 bot.smokePushCommitted = true;
                 bot.smokePushCommitUntil = Math.max(bot.smokePushCommitUntil || 0, world.gameTime + 1.5);
-                destinationPos = getSmokeClusterThroughExit(bot, enclosingCluster, destinationPos);
+                destinationPos = getSmokeClusterThroughExit(bot, enclosingCluster, preSmokeObjectiveDest);
             }
 
             if (desiredLookAngle === null && getActiveGazeHoldAngle(bot) === null && !activeSuspicious && distToGoal > 15) {
