@@ -387,10 +387,19 @@
                     </button>
                 </nav>
 
-                <!-- Live Player Tag Badge -->
-                <div class="flex items-center gap-2 bg-black/65 px-3.5 py-1.5 rounded-lg border border-amber-500/35">
-                    <span class="text-[9px] text-gray-400 font-bold tracking-wider">OPERATIVE</span>
-                    <span id="start-profile-preview" class="text-xs font-black text-amber-300">Alex ⭐</span>
+                <!-- Right Header Cluster: Lobby Music Toggle + Live Player Tag Badge -->
+                <div class="flex items-center gap-2">
+                    <button id="btn-toggle-lobby-music" type="button"
+                        class="flex items-center gap-1.5 bg-black/65 hover:bg-amber-500/15 px-3 py-1.5 rounded-lg border border-amber-500/40 hover:border-amber-400 text-[10px] font-black tracking-wider text-amber-300 transition-all cursor-pointer">
+                        <span id="lobby-music-icon">🔊</span>
+                        <span id="lobby-music-label">LOBBY MUSIC: ON</span>
+                    </button>
+
+                    <!-- Live Player Tag Badge -->
+                    <div class="flex items-center gap-2 bg-black/65 px-3.5 py-1.5 rounded-lg border border-amber-500/35">
+                        <span class="text-[9px] text-gray-400 font-bold tracking-wider">OPERATIVE</span>
+                        <span id="start-profile-preview" class="text-xs font-black text-amber-300">Alex ⭐</span>
+                    </div>
                 </div>
             </header>
 
