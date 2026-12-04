@@ -1277,6 +1277,27 @@ export function initHUDListeners() {
     });
     syncStreakThemeSelectorUI();
 
+    // Lobby Music mute toggle (top-right header, left of Operative tag)
+    const lobbyMusicBtn = document.getElementById("btn-toggle-lobby-music");
+    const syncLobbyMusicBtnUI = () => {
+        if (!lobbyMusicBtn) return;
+        const muted = audio.isLobbyMusicMuted ? audio.isLobbyMusicMuted() : false;
+        const iconEl = document.getElementById("lobby-music-icon");
+        const labelEl = document.getElementById("lobby-music-label");
+        if (iconEl) iconEl.textContent = muted ? "🔇" : "🔊";
+        if (labelEl) labelEl.textContent = muted ? "LOBBY MUSIC: OFF" : "LOBBY MUSIC: ON";
+        lobbyMusicBtn.className = muted
+            ? "flex items-center gap-1.5 bg-black/65 hover:bg-zinc-800/80 px-3 py-1.5 rounded-lg border border-gray-700 hover:border-gray-500 text-[10px] font-black tracking-wider text-gray-400 transition-all cursor-pointer"
+            : "flex items-center gap-1.5 bg-black/65 hover:bg-amber-500/15 px-3 py-1.5 rounded-lg border border-amber-500/40 hover:border-amber-400 text-[10px] font-black tracking-wider text-amber-300 transition-all cursor-pointer";
+    };
+    if (lobbyMusicBtn) {
+        lobbyMusicBtn.addEventListener("click", () => {
+            if (audio.toggleLobbyMusicMute) audio.toggleLobbyMusicMute();
+            syncLobbyMusicBtnUI();
+        });
+        syncLobbyMusicBtnUI();
+    }
+
     // Achievement Hall modal bindings
     document.getElementById("btn-open-achievements")?.addEventListener("click", () => openAchievementHallModal());
     document.getElementById("btn-gameover-achievements")?.addEventListener("click", () => openAchievementHallModal());
