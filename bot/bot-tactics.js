@@ -3344,9 +3344,7 @@ const CT_PROACTIVE_CHOKES = [
         preferredOrder: ["SMOKE", "MOLOTOV", "HEGRENADE"],
         zone: { minX: 1120, maxX: 1780, minY: 821, maxY: 1425 }
     },
-    {
-        id: "B_MAZE_TOP",
-        sites: ["B", "MID"],
+    sites: ["B"],
         x: 2040,
         y: 1561,
         altX: 1940,
@@ -3356,9 +3354,7 @@ const CT_PROACTIVE_CHOKES = [
         preferredOrder: ["MOLOTOV", "SMOKE", "HEGRENADE"],
         zone: { minX: 1640, maxX: 2210, minY: 1430, maxY: 1635 }
     },
-    {
-        id: "B_MAZE_MID",
-        sites: ["B", "MID"],
+    sites: ["B"],
         x: 2050,
         y: 1712,
         altX: 1940,
@@ -4247,7 +4243,7 @@ export function resolveSmokeSparkPunishParams(bot) {
             heOffsetBias: evoCfg.heOffsetBias || "EXIT_LEAD",
             mollyRimMode: evoCfg.mollyRimMode || "CUTOFF_RETREAT",
             shootAction: forceSilentEdge ? "HOLD_EDGE_SILENT" : (evoCfg.shootAction || "SPRAY_SPARK"),
-            sprayBurstShots: Math.max(10, Math.min(18, (evoCfg.sprayBurstShots ?? 4) * 3)),
+            sprayBurstShots: Math.max(12, Math.min(30, evoCfg.sprayBurstShots ?? 20)),
             spraySpreadRad: Math.max(0.06, Math.min(0.22, evoCfg.spraySpreadRad ?? 0.12)),
             forceSilentEdge,
             geneId: evoCfg.id || null
@@ -4261,7 +4257,7 @@ export function resolveSmokeSparkPunishParams(bot) {
         heOffsetBias: "EXIT_LEAD",
         mollyRimMode: "CUTOFF_RETREAT",
         shootAction: forceSilentEdge ? "HOLD_EDGE_SILENT" : "SPRAY_SPARK",
-        sprayBurstShots: 14,
+        sprayBurstShots: 20,
         spraySpreadRad: 0.12,
         forceSilentEdge,
         geneId: null
@@ -4348,7 +4344,7 @@ export function trySmokeSparkContainmentUtility(bot, spark) {
     const exitRim = findSmokeExitRimTarget(bot, spark, cfg.mollyRimMode);
     const threatPos = { x: spark.x, y: spark.y };
 
-    // 1. Molotov directly INSIDE the smoke onto the sprayer (thrown after smoke so it burns & flushes them out)
+    // 1. Direct Molotov into existing smoke (thrown after smoke so it burns & counters smoke sprayers)
     if (bot.hasMolotov) {
         bot._pendingUtilIntent = "SMOKE_SPARK_PUNISH";
         if (tryPlannedThrow(bot, "MOLOTOV", 8, spark.x, spark.y, 110, 165, 4.5, threatPos)) {
@@ -4362,7 +4358,7 @@ export function trySmokeSparkContainmentUtility(bot, spark) {
         bot._pendingUtilIntent = null;
     }
 
-    // 2. Lethal burst inside smoke: HE Grenade onto spark or led slightly toward the smoke exit rim
+    // 2. Lethal burst inside smoke: HE Grenade onto spark or led toward the exit rim
     if (bot.hasHE) {
         let heTarget = { x: spark.x, y: spark.y };
         if (cfg.heOffsetBias === "EXIT_LEAD" && exitRim) {
@@ -4381,7 +4377,7 @@ export function trySmokeSparkContainmentUtility(bot, spark) {
         bot._pendingUtilIntent = null;
     }
 
-    // 3. Fallback blind at the smoke exit rim so teammates can swing and finish the shooter
+    // 3. Fallback flash at the smoke exit rim
     if (bot.hasFlash) {
         const flashPt = exitRim || { x: spark.x, y: spark.y };
         bot._pendingUtilIntent = "SMOKE_SPARK_PUNISH";
@@ -4402,7 +4398,7 @@ export function executeSmokeSparkContainment(bot, spark, dt) {
     const cfg = resolveSmokeSparkPunishParams(bot);
     if ((spark.shotCount || 1) < cfg.minShotsToCommit) return false;
 
-    // 0. Take free info immediately: log approximate sprayer location to team intel without needing to shoot back
+    // 0. Share approximate sprayer position as free team intel
     const intelMap = bot.team === "CT" ? world.sharedEnemyIntelCT : world.sharedEnemyIntelT;
     if (intelMap && spark.shooter && !spark.shooter.isDead) {
         const existing = intelMap[spark.shooter.id];
@@ -4418,80 +4414,31 @@ export function executeSmokeSparkContainment(bot, spark, dt) {
         }
     }
 
-    // 1. Lead with direct Smoke-Molotov / HE / Flash when available (gives free punish without exposing our angle)
+    // 1. Lead with Molotov / HE / Flash when available
     if (!hasUsableAWP(bot) && trySmokeSparkContainmentUtility(bot, spark)) {
         brakeBot(bot, dt);
         return true;
     }
 
     const exitRim = findSmokeExitRimTarget(bot, spark, cfg.mollyRimMode) || { x: spark.x, y: spark.y };
-    const hasIncomingOrActivePunishUtil = Boolean(
-        isUtilityTargetClaimed(bot.team, spark.x, spark.y, "HEGRENADE", 190) ||
-        isUtilityTargetClaimed(bot.team, spark.x, spark.y, "MOLOTOV", 190) ||
-        isUtilityTargetClaimed(bot.team, exitRim.x, exitRim.y, "MOLOTOV", 190) ||
-        world.firePatches.some(f => f.life > 0.6 && (
-            Math.hypot(f.x - spark.x, f.y - spark.y) < (f.radius + 65) ||
-            Math.hypot(f.x - exitRim.x, f.y - exitRim.y) < (f.radius + 75)
-        ))
-    );
-
     const isAWP = hasUsableAWP(bot);
     const wep = bot.getWeapon();
     const canShoot = !isAWP && wep &&
         wep.category !== "knife" && wep.category !== "grenade" && wep.category !== "c4" &&
-        bot.getCurrentClip() > 6;
+        bot.getCurrentClip() > 4;
 
-    // Check whether the smoke spammer is actually shooting toward us or just blind-spamming elsewhere
-    const angFromSparkToBot = Math.atan2(bot.y - spark.y, bot.x - spark.x);
-    const hitBySmokeSpam = Boolean(
-        bot.lastHitBy && !bot.lastHitBy.isDead &&
-        (world.gameTime - (bot.lastHitTime || -99)) < 1.8 &&
-        (!spark.shooter || bot.lastHitBy === spark.shooter)
-    );
-    const spammerAimingAtMe = hitBySmokeSpam || (
-        Number.isFinite(spark.fireAngle) &&
-        Math.abs(normalizeAngle(spark.fireAngle - angFromSparkToBot)) < 0.44
-    );
-
-    // Latch per-spark tactical decision: if spammer doesn't know where we are, often take free info + hold safe angle
-    if (!bot._smokeSparkMode ||
-        bot._smokeSparkMode.sparkId !== spark.id ||
-        world.gameTime >= bot._smokeSparkMode.until) {
-        const isPassiveRole = bot.archetype === "ANCHOR" || bot.archetype === "SUPPORT" ||
-            (bot.team === "CT" && !c4State.isPlanted) || (bot.team === "T" && c4State.isPlanted);
-        const lowHpOrLowClip = (bot.health || 100) < 55 || bot.getCurrentClip() <= 10;
-
-        let holdSafeChance = 0.25;
-        if (!spammerAimingAtMe) {
-            holdSafeChance = isPassiveRole ? 0.68 : 0.48;
-            if (lowHpOrLowClip) holdSafeChance += 0.20;
-            if (hasIncomingOrActivePunishUtil) holdSafeChance += 0.25;
-        } else if (hasIncomingOrActivePunishUtil) {
-            holdSafeChance = 0.45;
-        }
-
-        const preferSilentHold = Boolean(
-            cfg.forceSilentEdge ||
-            cfg.shootAction === "HOLD_EDGE_SILENT" ||
-            (cfg.shootAction === "UTILITY_THEN_HOLD" && hasIncomingOrActivePunishUtil) ||
-            rnd() < Math.min(0.92, holdSafeChance)
-        );
-        bot._smokeSparkMode = {
-            sparkId: spark.id,
-            mode: preferSilentHold ? "HOLD_SAFE_ANGLE" : "SPRAY_BACK",
-            until: world.gameTime + 2.4
-        };
-    }
-
+    // Enemy is actively spraying inside smoke (2+ recent shots) -> spray back freely instead of holding silently
+    const enemyActivelySpraying = (spark.shotCount || 1) >= 2 && (spark.age ?? 0) <= 0.75;
     const holdExitSilently = (cfg.forceSilentEdge || !isAWP) && (
-        bot._smokeSparkMode.mode === "HOLD_SAFE_ANGLE" ||
-        (bot.smokeSpamCooldown || 0) > 0 ||
+        cfg.forceSilentEdge ||
+        (!enemyActivelySpraying && cfg.shootAction === "HOLD_EDGE_SILENT") ||
+        (!enemyActivelySpraying && (bot.smokeSpamCooldown || 0) > 0) ||
         !canShoot
     );
 
     bot.isPatrolling = false;
 
-    // 2. Free-Info Safe Hold: stay hidden in cover and watch the smoke exit rim without exposing position via tracers
+    // 2. Silent Exit-Edge Hold (only when low ammo, forced anti-bait, or single stray tap on cooldown)
     if (holdExitSilently) {
         const watchPt = exitRim;
         const watchDist = Math.hypot(watchPt.x - bot.x, watchPt.y - bot.y);
@@ -4532,18 +4479,18 @@ export function executeSmokeSparkContainment(bot, spark, dt) {
         return true;
     }
 
-    // 3. Approximate Spark Counter-Spray: latch a guessed point inside the flash's uncertainty zone and sustain fire
+    // 3. Spray back at the enemy's approximate flash zone for as long as they keep spraying
     const zoneRadius = Math.max(36, spark.uncertaintyRadius ?? 72);
     if (!bot._smokeSparkAimSpot ||
         bot._smokeSparkAimSpot.sparkId !== spark.id ||
         world.gameTime >= bot._smokeSparkAimSpot.expiresAt) {
         const offAng = rnd() * Math.PI * 2;
-        const offDist = (0.20 + rnd() * 0.55) * (isAWP ? zoneRadius * 0.55 : zoneRadius * 0.70);
+        const offDist = (0.18 + rnd() * 0.52) * (isAWP ? zoneRadius * 0.55 : zoneRadius * 0.68);
         bot._smokeSparkAimSpot = {
             sparkId: spark.id,
             x: spark.x + Math.cos(offAng) * offDist,
             y: spark.y + Math.sin(offAng) * offDist,
-            expiresAt: world.gameTime + 0.65
+            expiresAt: world.gameTime + 0.55
         };
     }
 
@@ -4561,7 +4508,7 @@ export function executeSmokeSparkContainment(bot, spark, dt) {
         if (Math.abs(normalizeAngle(baseSparkAng - bot.angle)) < 0.08 && Math.hypot(bot.vx || 0, bot.vy || 0) < 35) {
             performAttack(bot, approxX, approxY, false);
             bot._smokeSparkAimSpot = null;
-            bot.smokeSpamCooldown = 1.6;
+            bot.smokeSpamCooldown = 1.4;
         }
         return true;
     }
@@ -4571,14 +4518,16 @@ export function executeSmokeSparkContainment(bot, spark, dt) {
         bot.smokeBurstTimer = (bot.smokeBurstTimer || 0) + dt;
         bot.smokeBurstCount = bot.smokeBurstCount || 0;
 
-        // Full sustained counter-spray (up to 10-18 rounds / 1.65s, stopping cleanly while keeping >= 6 reserve clip rounds)
-        if (bot.smokeBurstCount < cfg.sprayBurstShots && bot.smokeBurstTimer <= 1.65 && bot.getCurrentClip() > 6) {
+        // Keep spraying freely while enemy is still spraying in smoke (only stop if clip <= 4 or after enemy stops)
+        const keepSpraying = enemyActivelySpraying ||
+            (bot.smokeBurstCount < cfg.sprayBurstShots && bot.smokeBurstTimer <= 1.85);
+
+        if (keepSpraying && bot.getCurrentClip() > 4) {
             const sweep = Math.sin(world.gameTime * 4.8 + (bot.weaveSeed || 0)) * (cfg.spraySpreadRad * 0.55);
             const aimAng = normalizeAngle(baseSparkAng + sweep);
             const aimX = bot.x + Math.cos(aimAng) * sparkDist;
             const aimY = bot.y + Math.sin(aimAng) * sparkDist;
 
-            // Strafe laterally off-angle with flip cooldown so walls never cause 60Hz twitching
             let strafeDir = bot.counterStrafeDir || 1;
             let strafeAng = aimAng + strafeDir * (Math.PI / 2);
             if (checkWallCollision(bot.x + Math.cos(strafeAng) * 30, bot.y + Math.sin(strafeAng) * 30, bot.radius + 3)) {
@@ -4597,7 +4546,7 @@ export function executeSmokeSparkContainment(bot, spark, dt) {
 
             bot.isCrouching = false;
             bot.angle = rotateTowardsDamped(bot.angle, aimAng, 12.0, dt);
-            if ((bot.equipTimer || 0) <= 0 && Math.abs(normalizeAngle(aimAng - bot.angle)) < 0.22) {
+            if ((bot.equipTimer || 0) <= 0 && Math.abs(normalizeAngle(aimAng - bot.angle)) < 0.24) {
                 const clipBefore = bot.getCurrentClip();
                 bot.isPrefiringProbe = true;
                 performAttack(bot, aimX, aimY, false);
@@ -4611,7 +4560,7 @@ export function executeSmokeSparkContainment(bot, spark, dt) {
 
         bot.smokeBurstCount = 0;
         bot.smokeBurstTimer = 0;
-        bot.smokeSpamCooldown = 1.25;
+        bot.smokeSpamCooldown = 0.85;
     }
 
     return false;
@@ -6524,7 +6473,7 @@ export function executeAWPTactics(bot, dt, activeTarget, aimAngle, distToTarget,
         }
         if (alignedDiff < 0.18) {
             brakeBot(bot, dt);
-            performAttack(bot, activeTarget.x, activeTarget.y, false);
+            performAttack(bot, fireTargetX, fireTargetY, false);
         } else {
             const kiteAng = normalizeAngle(aimAngle + ((bot.counterStrafeDir || 1) * (Math.PI * 0.62)));
             if (!checkWallCollision(bot.x + Math.cos(kiteAng) * 26, bot.y + Math.sin(kiteAng) * 26, bot.radius)) {
@@ -6557,7 +6506,7 @@ export function executeAWPTactics(bot, dt, activeTarget, aimAngle, distToTarget,
         brakeBot(bot, dt);
 
         if (alignedDiff < 0.14 && !bot.isMoving) {
-            performAttack(bot, activeTarget.x, activeTarget.y, false);
+            performAttack(bot, fireTargetX, fireTargetY, false);
         }
         return true;
     }
