@@ -3344,7 +3344,9 @@ const CT_PROACTIVE_CHOKES = [
         preferredOrder: ["SMOKE", "MOLOTOV", "HEGRENADE"],
         zone: { minX: 1120, maxX: 1780, minY: 821, maxY: 1425 }
     },
-    sites: ["B"],
+    {
+        id: "B_MAZE_TOP",
+        sites: ["B"],
         x: 2040,
         y: 1561,
         altX: 1940,
@@ -3354,7 +3356,9 @@ const CT_PROACTIVE_CHOKES = [
         preferredOrder: ["MOLOTOV", "SMOKE", "HEGRENADE"],
         zone: { minX: 1640, maxX: 2210, minY: 1430, maxY: 1635 }
     },
-    sites: ["B"],
+    {
+        id: "B_MAZE_MID",
+        sites: ["B"],
         x: 2050,
         y: 1712,
         altX: 1940,
