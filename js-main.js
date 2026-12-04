@@ -1004,8 +1004,8 @@ function initGame() {
 
         if (btnStartMatch) {
             btnStartMatch.textContent = isPractice
-                ? `▶ START PRACTICE (${selectedLobbyTeam})`
-                : `▶ START MATCH (${selectedLobbyTeam})`;
+                ? `▶ 開始練習 (${selectedLobbyTeam})`
+                : `▶ 開始遊戲 (${selectedLobbyTeam})`;
             btnStartMatch.className = isPractice
                 ? "w-full py-3.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black font-black text-sm tracking-[0.18em] uppercase shadow-lg transition-all transform hover:scale-[1.02] cursor-pointer"
                 : (isCT
