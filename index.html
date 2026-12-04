@@ -584,22 +584,25 @@
                         </div>
 
                         <!-- DOOM Briefing Box -->
-                        <div id="doom-evolution-notice" class="hidden mt-2.5 p-2.5 rounded-lg bg-fuchsia-950/60 border border-fuchsia-500/50 text-left">
+                        <div id="doom-evolution-notice" class="hidden mt-2 p-2 rounded-lg bg-fuchsia-950/60 border border-fuchsia-500/50 text-left">
                             <div class="text-[10px] leading-snug text-fuchsia-200">
                                 <span class="font-black text-fuchsia-300 tracking-wider">🧬 覺醒 — 適應性突變：</span>
                                 <div class="mt-0.5 italic text-fuchsia-300">生死輪迴不止，我們將生，你將滅亡……</div>
                                 <div class="mt-1">電腦會跨場次不斷進化戰術指揮、角色習慣，並針對你的打法演化專屬反制——永遠別指望同一套路能奏效兩次。</div>
-                                <div class="mt-1">變異達到上限後可會觸發基因進化——歷經三次進化後，電腦將徹底蛻變。</div>
-                                <div class="flex items-end justify-between gap-2 mt-1.5">
-                                    <div id="doom-evolution-stats" class="text-[9px] text-fuchsia-300/90 font-mono font-bold space-y-0.5">
-                                        <div id="doom-stat-activated">已啟動變異: 0 / 122 • BEWARE</div>
+                                <div class="mt-1">變異達到上限後可觸發基因進化——歷經三次進化後，電腦將徹底蛻變。</div>
+                                <div class="flex flex-wrap items-end justify-between gap-2 mt-1.5">
+                                    <div id="doom-evolution-stats" class="min-w-0 flex-1 text-[9px] text-fuchsia-300/90 font-mono font-bold space-y-0.5 break-words">
+                                        <div id="doom-stat-activated">已啟動變異: 0 / 122 • 注意</div>
                                         <div id="doom-stat-generated">已產生變異: 0</div>
                                         <div id="doom-stat-reflections">修正次數: 0</div>
                                     </div>
+                                    <button id="btn-doom-evolve" type="button" disabled
+                                        class="shrink-0 px-2.5 py-1 rounded-md border border-zinc-600/70 bg-zinc-800/85 text-zinc-400 text-[9px] font-black tracking-wider uppercase transition-all cursor-not-allowed">
+                                        進化0/3
+                                    </button>
                                 </div>
                             </div>
                         </div>
-                    </div>
 
                     <!-- Bottom-Right: Team Choice (Color-Highlighted) + Start Button Below -->
                     <div class="bg-black/65 backdrop-blur-sm rounded-xl p-3.5 border border-amber-500/40 flex flex-col gap-2.5 shadow-2xl">
