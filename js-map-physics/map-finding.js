@@ -263,7 +263,10 @@ export function findGridPath(startX, startY, endX, endY, bot = null) {
         : null;
     const hasFirePatches = world.firePatches.length > 0;
     const isCriticalC4 = hasFirePatches ? isBotInRoundCriticalC4Emergency(bot) : false;
-    const checkSniperPenalty = activeNests.length > 0 && (!bot || (bot.getEquippedKey?.() !== "AWP" && !bot.isFastCrossingAWP));
+    // Disable wide AWP detours for CTs during an active bomb retake so A* never wraps through T Spawn / Upper Tunnel
+    const isCTRetakingBomb = Boolean(bot && bot.team === "CT" && c4State.isPlanted);
+    let sniperLanePenalty = 0;
+    if (!isCTRetakingBomb && activeNests.length > 0 && (!bot || (bot.getEquippedKey?.() !== "AWP" && !bot.isFastCrossingAWP)) && !isInsideSmoke(cellX, cellY)) {
 
     // Prepare coarse 60px LOS cache per active AWP nest (reused across all bots & replans)
     const AWP_CACHE_COLS = 44;
