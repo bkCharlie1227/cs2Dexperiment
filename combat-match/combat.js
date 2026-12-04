@@ -132,6 +132,8 @@ export function registerGunfireNoise(shooter, radius) {
             };
             if (ent.team === "CT") {
                 world.lastEnemyIntelTimeCT = world.gameTime;
+            } else {
+                world.lastEnemyIntelTimeT = world.gameTime;
             }
         }
     }
