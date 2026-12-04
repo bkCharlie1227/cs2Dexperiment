@@ -547,16 +547,16 @@
                         </div>
                         <div class="grid grid-cols-2 gap-2">
                             <button id="btn-diff-easy" data-diff="EASY" class="py-2 px-2 rounded-lg border border-amber-500/30 bg-black/70 text-gray-300 font-black text-xs hover:border-emerald-400 transition-all cursor-pointer">
-                                EASY <span class="block text-[9px] font-bold text-emerald-400">0.5x EXP</span>
+                                入門 <span class="block text-[9px] font-bold text-emerald-400">0.5x EXP</span>
                             </button>
                             <button id="btn-diff-hard" data-diff="HARD" class="py-2 px-2 rounded-lg border border-amber-500/30 bg-black/70 text-gray-300 font-black text-xs hover:border-amber-400 transition-all cursor-pointer">
-                                HARD <span class="block text-[9px] font-bold text-amber-400">0.8x EXP</span>
+                                進階 <span class="block text-[9px] font-bold text-amber-400">0.8x EXP</span>
                             </button>
                             <button id="btn-diff-expert" data-diff="EXPERT" class="py-2 px-2 rounded-lg border-2 border-red-400 bg-red-950/70 text-white font-black text-xs shadow-md transition-all cursor-pointer">
-                                EXPERT <span class="block text-[9px] font-bold text-red-300">1.0x EXP</span>
+                                專家 <span class="block text-[9px] font-bold text-red-300">1.0x EXP</span>
                             </button>
                             <button id="btn-diff-doom" data-diff="DOOM" class="py-2 px-2 rounded-lg border border-fuchsia-500/40 bg-black/70 text-gray-300 font-black text-xs hover:border-fuchsia-400 transition-all cursor-pointer">
-                                🧬 DOOM <span class="block text-[9px] font-bold text-fuchsia-300">EVOLVING AI</span>
+                                🧬 覺醒 <span class="block text-[9px] font-bold text-fuchsia-300">進化 AI</span>
                             </button>
                         </div>
                         <!-- EASY Briefing Box -->
@@ -586,6 +586,7 @@
                         <!-- DOOM Briefing Box -->
                         <div id="doom-evolution-notice" class="hidden mt-2.5 p-2.5 rounded-lg bg-fuchsia-950/60 border border-fuchsia-500/50 text-left">
                             <div class="text-[10px] leading-snug text-fuchsia-200">
+                                <span class="font-black text-fuchsia-300 tracking-wider">🧬 覺醒 — 適應性突變：</span>
                                 <div class="mt-0.5 italic text-fuchsia-300">生死輪迴不止，我們將生，你將滅亡……</div>
                                 <div class="mt-1">電腦會跨場次不斷進化戰術指揮、角色習慣，並針對你的打法演化專屬反制——永遠別指望同一套路能奏效兩次。</div>
                                 <div class="mt-1">變異達到上限後可會觸發基因進化——歷經三次進化後，電腦將徹底蛻變。</div>
@@ -595,10 +596,6 @@
                                         <div id="doom-stat-generated">已產生變異: 0</div>
                                         <div id="doom-stat-reflections">修正次數: 0</div>
                                     </div>
-                                    <button id="btn-doom-evolve" type="button" disabled
-                                        class="shrink-0 px-2.5 py-1 rounded-md border border-zinc-600/70 bg-zinc-800/85 text-zinc-400 text-[9px] font-black tracking-wider uppercase transition-all cursor-not-allowed">
-                                        進化 0/3
-                                    </button>
                                 </div>
                             </div>
                         </div>
@@ -814,23 +811,23 @@
                     <div id="ach-difficulty-filter" class="inline-flex rounded-lg p-0.5 bg-black/90 border border-amber-500/40 gap-0.5">
                         <button id="btn-ach-filter-all" data-ach-filter="ALL"
                             class="px-2.5 py-1 rounded-md text-[10px] font-black tracking-wider bg-amber-500 text-black cursor-pointer transition-all">
-                            ALL
+                            全部
                         </button>
                         <button id="btn-ach-filter-easy" data-ach-filter="EASY"
                             class="px-2.5 py-1 rounded-md text-[10px] font-black tracking-wider text-gray-300 hover:text-emerald-300 cursor-pointer transition-all">
-                            EASY
+                            入門
                         </button>
                         <button id="btn-ach-filter-hard" data-ach-filter="HARD"
                             class="px-2.5 py-1 rounded-md text-[10px] font-black tracking-wider text-gray-300 hover:text-amber-300 cursor-pointer transition-all">
-                            HARD
+                            進階
                         </button>
                         <button id="btn-ach-filter-expert" data-ach-filter="EXPERT"
                             class="px-2.5 py-1 rounded-md text-[10px] font-black tracking-wider text-gray-300 hover:text-red-300 cursor-pointer transition-all">
-                            EXPERT
+                            專家
                         </button>
                         <button id="btn-ach-filter-doom" data-ach-filter="DOOM"
                             class="px-2.5 py-1 rounded-md text-[10px] font-black tracking-wider text-gray-300 hover:text-fuchsia-300 cursor-pointer transition-all">
-                            DOOM
+                            覺醒
                         </button>
                     </div>
                 </div>
