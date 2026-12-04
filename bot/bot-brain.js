@@ -891,6 +891,9 @@ function getDefenseADStrafeDest(bot, anchorPos, watchAngle, dt, strafeRadius = 2
         if (world.firePatches.some(f => f.life > 0.5 && Math.hypot(f.x - cx, f.y - cy) < f.radius + bot.radius + 12)) {
             return null;
         }
+        if (!isInsideSmoke(anchorPos.x, anchorPos.y, 16) && isInsideSmoke(cx, cy, 18)) {
+            return null;
+        }
         if (anchorAlreadyHidden && getMapLineOfSight(cx, cy, keepHiddenFromPos.x, keepHiddenFromPos.y)) {
             return null;
         }
@@ -2879,8 +2882,6 @@ function updateSmokeHoldController(bot, smokeCluster, fallbackDest, options, dt)
             const inMazeArea = bot.x >= 900 && bot.x <= 2060 && bot.y >= 1455 && bot.y <= 1940;
             const inAGapArea = bot.x >= 820 && bot.x <= 1465 && bot.y >= 90 && bot.y <= 600;
             if (inMazeArea || inAGapArea || bot.customMazeRoute || bot.customALaneRoute) {
-                bot.mazeRerouteCooldown = 0;
-                bot.aLaneRerouteCooldown = 0;
                 mode = "REROUTE";
             }
         }
@@ -3662,6 +3663,7 @@ function decayBotTimers(bot, dt) {
     if (bot.targetLockTimer > 0) bot.targetLockTimer -= dt;
     if (bot.knifeLockTimer > 0) bot.knifeLockTimer -= dt;
     if (bot.awpBlindShotCooldown > 0) bot.awpBlindShotCooldown -= dt;
+    if ((bot.smokeSpamCooldown || 0) > 0) bot.smokeSpamCooldown = Math.max(0, bot.smokeSpamCooldown - dt);
     if (bot.utilitySearchCooldown > 0) bot.utilitySearchCooldown -= dt;
     if (bot.utilityLookLockTimer > 0) bot.utilityLookLockTimer -= dt;
     if ((bot.awpBoltTimer || 0) > 0) {
@@ -7000,8 +7002,15 @@ export function updateBotAI(bot, dt) {
                         bot.smokeStrafeTimer = (bot.smokeStrafeTimer || 0) + dt;
                         const checkSideAngle = bombAngleFromBot + ((bot.counterStrafeDir || 1) * (Math.PI * 0.45));
 
-                        if (bot.smokeStrafeTimer >= 0.55 ||
-                            checkWallCollision(bot.x + Math.cos(checkSideAngle) * 32, bot.y + Math.sin(checkSideAngle) * 32, bot.radius)) {
+                        const blockedCur = checkWallCollision(bot.x + Math.cos(checkSideAngle) * 32, bot.y + Math.sin(checkSideAngle) * 32, bot.radius);
+                        const oppAngle = bombAngleFromBot - ((bot.counterStrafeDir || 1) * (Math.PI * 0.45));
+                        const blockedOpp = checkWallCollision(bot.x + Math.cos(oppAngle) * 32, bot.y + Math.sin(oppAngle) * 32, bot.radius);
+
+                        if (blockedCur && blockedOpp) {
+                            brakeBot(bot, dt);
+                            return;
+                        }
+                        if (bot.smokeStrafeTimer >= 0.55 || (blockedCur && bot.smokeStrafeTimer >= 0.25)) {
                             bot.counterStrafeDir = -(bot.counterStrafeDir || 1);
                             bot.smokeStrafeTimer = 0;
                         }
@@ -10205,21 +10214,25 @@ export function updateBotAI(bot, dt) {
         )
     );
 
-    // Detect clean exit from an enemy/uncleared smoke cluster
-    if (enclosingCluster && !enclosingIsFriendlyOrCleared) {
+    // Only mark deep smoke entry (inside core radius - 10) and require a 2.5s cooldown between post-smoke head sweeps
+    const deepInsideSmoke = Boolean(
+        rawEnclosingSmoke &&
+        Math.hypot(bot.x - rawEnclosingSmoke.x, bot.y - rawEnclosingSmoke.y) <= Math.max(24, rawEnclosingSmoke.radius - 10)
+    );
+    if (enclosingCluster && !enclosingIsFriendlyOrCleared && deepInsideSmoke) {
         bot.wasInSmokeCluster = true;
-    } else if (bot.wasInSmokeCluster) {
+    } else if (bot.wasInSmokeCluster && !enclosingCluster) {
         bot.wasInSmokeCluster = false;
         bot._evoLastSmokeExitTime = world.gameTime;
         bot.smokeTraverseCache = null;
 
-        // After passing an enemy smoke: react to sound/intel cues if present, otherwise sweep 180° smoothly over 0.5s
         const hasPostSmokeCue = getActiveGazeHoldAngle(bot) !== null ||
             (bot.lastHeardSound && (world.gameTime - bot.lastHeardSound.time < 2.5));
-        if (!hasPostSmokeCue) {
+        if (!hasPostSmokeCue && world.gameTime >= (bot.postSmokeSweepCooldown || 0)) {
             bot.postSmokeSweepTimer = 0.5;
             bot.postSmokeSweepBaseAngle = bot.angle;
             bot.postSmokeSweepDir = (bot.id % 2 === 0) ? 1 : -1;
+            bot.postSmokeSweepCooldown = world.gameTime + 2.5;
         }
     }
 
