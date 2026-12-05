@@ -56,7 +56,20 @@ const ELITE_COUNT = 2;
 const clamp = (v, min, max) => Math.max(min, Math.min(max, v));
 const pick = (arr) => arr[Math.floor(rnd() * arr.length)];
 
-const VALID_T_STRATS = () => Object.keys(T_STRATEGIES || {});
+const isMidOrCTHalfStrat = (k) => {
+    const st = T_STRATEGIES?.[k];
+    if (!st) return true;
+    const pts = [...(st.carrierRoute || []), ...(st.supportRoute || [])];
+    return pts.some(pt =>
+        (pt.x >= 1180 && pt.y >= 740 && pt.y <= 1450) ||
+        (pt.x >= 2120 && pt.y >= 460 && pt.y <= 1450)
+    );
+};
+const VALID_T_STRATS = () => {
+    const all = Object.keys(T_STRATEGIES || {});
+    const safe = all.filter(k => !isMidOrCTHalfStrat(k));
+    return safe.length > 0 ? safe : all;
+};
 const VALID_CT_STRATS = () => Object.keys(CT_STRATEGIES || {});
 const PEEK_STYLES = ['JIGGLE_INFO', 'SHOULDER_BAIT', 'SLICE_BURST', 'WIDE_SWING'];
 const SMOKE_BAIT_MODES = ['HIDE_IN_SMOKE', 'DECOY_OUTSIDE', 'EVAC_ON_ALLY_DEATH'];
@@ -679,9 +692,15 @@ function hydrateBrainUpgrade(parsed) {
     parsed.emergentRules = (parsed.emergentRules || []).filter(r => !isContradictoryRule(r.conditions));
 
     if (Array.isArray(parsed.macro?.T)) {
+        const safeTStrats = VALID_T_STRATS();
         parsed.macro.T.forEach((m, idx) => {
             if (!m.callStyle) m.callStyle = T_CALL_STYLES[idx % T_CALL_STYLES.length];
-            if (!Number.isFinite(m.syncStageSec)) m.syncStageSec = m.callStyle === 'SYNC_PINCER' ? 2.0 : (m.callStyle === 'FLASH_FLOOD' ? 0.6 : 1.3);
+            if (!Number.isFinite(m.syncStageSec)) m.syncStageSec = m.callStyle === 'SYNC_PINCER' ? 1.4 : 0.7;
+            m.syncStageSec = Number(clamp(m.syncStageSec, 0.5, 1.6).toFixed(2));
+            m.stalematePivotSec = Number(clamp(m.stalematePivotSec ?? 5.0, 4.8, 8.0).toFixed(2));
+            if (isMidOrCTHalfStrat(m.stratKey) && safeTStrats.length > 0) {
+                m.stratKey = safeTStrats[idx % safeTStrats.length];
+            }
         });
         if (parsed.macro.T.length > MACRO_CAP) {
             parsed.macro.T.sort((a, b) => (b.fitness || 0) - (a.fitness || 0));
@@ -735,6 +754,15 @@ function hydrateBrainUpgrade(parsed) {
     if (!Array.isArray(parsed.tPlant) || parsed.tPlant.length === 0) {
         parsed.tPlant = makeDefaultTPlant();
         parsed.hasReachedMaxMutations = false;
+    } else {
+        // Heal evolved Gold extremes so the C4 carrier plants naturally instead of fake-looping or aborting
+        parsed.tPlant.forEach(p => {
+            p.minCoverAllies = 1;
+            p.safeEnemyDist = Math.round(clamp(p.safeEnemyDist ?? 230, 165, 240));
+            p.fakePlantChance = Number(clamp(p.fakePlantChance ?? 0.20, 0.0, 0.25).toFixed(2));
+            p.fakeBaitHoldSec = Number(clamp(p.fakeBaitHoldSec ?? 1.25, 0.85, 1.40).toFixed(2));
+            p.smokeBeforePlantBias = Number(clamp(p.smokeBeforePlantBias ?? 0.50, 0.15, 0.60).toFixed(2));
+        });
     }
 
     if (!Array.isArray(parsed.tAntiDefuse) || parsed.tAntiDefuse.length === 0) {
@@ -761,11 +789,12 @@ function hydrateBrainUpgrade(parsed) {
 
     if (Array.isArray(parsed.situational?.SMOKE_SURVIVAL)) {
         parsed.situational.SMOKE_SURVIVAL.forEach((s, idx) => {
-            if (!Number.isFinite(s.smokeWaitPatience)) s.smokeWaitPatience = idx % 2 === 0 ? 0.72 : 0.44;
-            if (!Number.isFinite(s.minClockToWait)) s.minClockToWait = idx % 2 === 0 ? 22 : 26;
+            const rawPatience = Number.isFinite(s.smokeWaitPatience) ? s.smokeWaitPatience : (idx % 2 === 0 ? 0.52 : 0.36);
+            const rawMinClk = Number.isFinite(s.minClockToWait) ? s.minClockToWait : 26;
+            s.smokeWaitPatience = Number(clamp(rawPatience, 0.15, 0.55).toFixed(2));
+            s.minClockToWait = Math.round(clamp(rawMinClk, 24, 36));
         });
     }
-
     if (!parsed.reloadDiscipline) {
         parsed.reloadDiscipline = {
             safeDist: 380,
@@ -1615,11 +1644,16 @@ export function evaluateEmergentAction(bot, distToTarget = 320) {
         bot.id !== tCall.fakeBotId
     );
 
+    const isPrePlantCarrier = bot.team === 'T' && bot.hasC4 && !c4State.isPlanted;
     let bestRule = null;
     let bestScore = -Infinity;
     for (let i = 0; i < rules.length; i++) {
         const rule = rules[i];
         if (!rule.conditions || rule.conditions.length === 0) continue;
+        if (isPrePlantCarrier &&
+            (rule.action === 'SILENT_HOLD' || rule.action === 'KITE_COVER' || rule.action === 'FAST_PIVOT')) {
+            continue;
+        }
         if (isBreachSquadMember && bot.archetype === 'ENTRY' &&
             (rule.action === 'SILENT_HOLD' || rule.action === 'KITE_COVER')) {
             continue;
@@ -2702,24 +2736,34 @@ export function shouldBotHoldOutsideSmoke(bot, smokeCluster, opts = {}) {
         trappedInsideSmoke = false
     } = opts;
 
+    // Never block the C4 carrier or committed pushers from crossing smoke
     if (isFriendlyOrCleared || hasFlashThroughSmoke || tContestingActiveDefuse ||
-        isActivelyDefusingOrPlanting || trappedInsideSmoke || bot.smokePushCommitted) {
+        isActivelyDefusingOrPlanting || trappedInsideSmoke || bot.smokePushCommitted ||
+        (bot.team === 'T' && bot.hasC4 && !c4State.isPlanted)) {
         return false;
     }
 
+    const now = world.gameTime;
     const waitKey = `${Math.round(smokeCluster.x / 80)}_${Math.round(smokeCluster.y / 80)}`;
-    if (bot._smokeWaitedOut?.[waitKey] && world.gameTime < bot._smokeWaitedOut[waitKey]) {
+    if (bot._smokeWaitedOut?.[waitKey] && now < bot._smokeWaitedOut[waitKey]) {
         return false;
+    }
+
+    // Distance-based completion list: once a DOOM bot finishes ONE brief hold on this smoke, never re-lock onto it
+    if (Array.isArray(bot._evoSmokeDone)) {
+        bot._evoSmokeDone = bot._evoSmokeDone.filter(w => now < w.until);
+        if (bot._evoSmokeDone.some(w => Math.hypot(w.x - smokeCluster.x, w.y - smokeCluster.y) <= 220)) {
+            return false;
+        }
     }
 
     const isAWP = bot.getEquippedKey?.() === 'AWP';
     const defuseTime = bot.hasDefuseKit ? 5.0 : 10.0;
     const isSoloPrePlantT = bot.team === 'T' && !c4State.isPlanted && (world.livingT?.length || 0) <= 1;
-    const isUrgentPrePlant = !c4State.isPlanted && (matchState.roundTimer || 0) <= (isAWP ? 20.0 : 22.0);
+    const isUrgentPrePlant = !c4State.isPlanted && (matchState.roundTimer || 0) <= (isAWP ? 22.0 : 26.0);
     const isUrgentRetake = c4State.isPlanted && bot.team === 'CT' && (c4State.timer || 0) <= (defuseTime + (isAWP ? 5.5 : 8.5));
     if (isSoloPrePlantT || isUrgentPrePlant || isUrgentRetake) return false;
 
-    // AWPer Hard Guard: never dry-push an advantageous enemy smoke when teammates can act and clock allows
     if (isAWP) {
         return true;
     }
@@ -2729,25 +2773,36 @@ export function shouldBotHoldOutsideSmoke(bot, smokeCluster, opts = {}) {
     const smokeTactic = getActiveSituationalTactic('SMOKE_SURVIVAL');
     if (!smokeTactic) return false;
 
-    const minClock = smokeTactic.minClockToWait ?? 22;
+    const minClock = Math.max(24, smokeTactic.minClockToWait ?? 24);
     const hasPlentifulClock = !c4State.isPlanted
         ? (matchState.roundTimer || 0) > minClock
         : (bot.team === 'T' || (c4State.timer || 0) > (defuseTime + 9.5));
     if (!hasPlentifulClock) return false;
 
-    const clusterKey = `${Math.round(smokeCluster.x / 60)}_${Math.round(smokeCluster.y / 60)}`;
-    if (!bot._evoSmokeWaitLatch || bot._evoSmokeWaitLatch.key !== clusterKey || world.gameTime >= bot._evoSmokeWaitLatch.until) {
+    const latch = bot._evoSmokeWaitLatch;
+    const sameSmoke = Boolean(latch && Math.hypot(latch.x - smokeCluster.x, latch.y - smokeCluster.y) <= 210);
+
+    // If our single brief hold window on this smoke just expired, mark it done and let the bot cross freely
+    if (sameSmoke && now >= latch.until) {
+        if (!Array.isArray(bot._evoSmokeDone)) bot._evoSmokeDone = [];
+        bot._evoSmokeDone.push({ x: smokeCluster.x, y: smokeCluster.y, until: now + 14.0 });
+        bot._evoSmokeWaitLatch = null;
+        return false;
+    }
+
+    if (!sameSmoke) {
         const roleGene = getBotRoleGenes(bot);
-        let patience = smokeTactic.smokeWaitPatience ?? 0.62;
+        let patience = Math.min(0.55, smokeTactic.smokeWaitPatience ?? 0.50);
+        if (bot.team === 'T' && !c4State.isPlanted) patience = Math.min(patience, 0.38);
         if (bot.archetype === 'ENTRY') {
             patience -= (roleGene?.smokePushBias ?? 0.60) * 0.34;
         } else if (bot.archetype === 'ANCHOR') {
-            patience += (roleGene?.stallBias ?? 0.70) * 0.16;
+            patience += (roleGene?.stallBias ?? 0.70) * 0.10;
         }
-        const shouldWait = rnd() < clamp(patience, 0.15, 0.94);
-        bot._evoSmokeWaitLatch = { key: clusterKey, shouldWait, until: world.gameTime + 4.5 };
+        const shouldWait = rnd() < clamp(patience, 0.10, 0.58);
+        bot._evoSmokeWaitLatch = { x: smokeCluster.x, y: smokeCluster.y, shouldWait, until: now + 2.2 };
         if (shouldWait && isEvolvedMutation(smokeTactic)) {
-            triggerBotMutationPopup(bot, 'GEN', 'ACTIVATED', `SMWAIT_${smokeTactic.id}_${clusterKey}`);
+            triggerBotMutationPopup(bot, 'GEN', 'ACTIVATED', `SMWAIT_${smokeTactic.id}_${Math.round(smokeCluster.x / 80)}`);
         }
     }
 
@@ -3458,15 +3513,15 @@ function mutateMacro(parent, tags, nextId) {
             child.note = `T Call: Anti-Read ${child.callStyle}`;
         } else if (tags.includes('ISOLATED_DEATH')) {
             child.callStyle = rnd() < 0.65 ? 'FLASH_FLOOD' : 'SYNC_PINCER';
-            child.syncStageSec = Number(clamp((parent.syncStageSec ?? 1.5) + 0.5, 0.5, 3.2).toFixed(2));
-            child.stalematePivotSec = Number(clamp((parent.stalematePivotSec || 5.0) - 0.6, 3.5, 8.0).toFixed(2));
+            child.syncStageSec = Number(clamp((parent.syncStageSec ?? 1.2) + 0.3, 0.5, 1.6).toFixed(2));
+            child.stalematePivotSec = Number(clamp((parent.stalematePivotSec || 5.5) - 0.4, 4.8, 8.0).toFixed(2));
             child.splitAggression = Number(clamp((parent.splitAggression || 0.6) + 0.15, 0.25, 0.95).toFixed(2));
             child.note = `T Call: Tighter ${child.callStyle}`;
         } else {
             if (rnd() < 0.55 && stratPool.length > 1) child.stratKey = pick(stratPool);
             if (rnd() < 0.55) child.callStyle = pick(T_CALL_STYLES);
-            child.syncStageSec = Number(clamp((parent.syncStageSec ?? 1.4) + (rnd() - 0.5) * 1.0, 0.5, 3.2).toFixed(2));
-            child.stalematePivotSec = Number(clamp((parent.stalematePivotSec || 5.0) + (rnd() - 0.5) * 1.8, 3.5, 8.0).toFixed(2));
+            child.syncStageSec = Number(clamp((parent.syncStageSec ?? 1.1) + (rnd() - 0.5) * 0.7, 0.5, 1.6).toFixed(2));
+            child.stalematePivotSec = Number(clamp((parent.stalematePivotSec || 5.5) + (rnd() - 0.5) * 1.4, 4.8, 8.0).toFixed(2));
             child.utilityTimingShift = Number(clamp((parent.utilityTimingShift || 0) + (rnd() - 0.5) * 1.8, -2.5, 2.5).toFixed(2));
             child.splitAggression = Number(clamp((parent.splitAggression || 0.6) + (rnd() - 0.5) * 0.25, 0.25, 0.95).toFixed(2));
             child.note = `T Call: ${child.callStyle}`;
@@ -3576,15 +3631,15 @@ function mutateSituational(phaseKey) {
     return (parent, tags, nextId) => {
         const child = { ...parent, id: `${phaseKey.slice(0, 2)}_${nextId}`, trials: 0, fitness: 0.50, lastUsedRound: -99, parentId: parent.id };
         if (phaseKey === 'SMOKE_SURVIVAL') {
-            child.smokeWaitPatience = parent.smokeWaitPatience ?? 0.62;
-            child.minClockToWait = parent.minClockToWait ?? 22;
+            child.smokeWaitPatience = parent.smokeWaitPatience ?? 0.45;
+            child.minClockToWait = parent.minClockToWait ?? 26;
             if (tags.includes('PUSHED_SMOKE_DIED')) {
-                child.smokeWaitPatience = Number(clamp(child.smokeWaitPatience + 0.16, 0.20, 0.94).toFixed(2));
-                child.minClockToWait = Math.round(clamp(child.minClockToWait - 2, 14, 32));
+                child.smokeWaitPatience = Number(clamp(child.smokeWaitPatience + 0.12, 0.15, 0.55).toFixed(2));
+                child.minClockToWait = Math.round(clamp(child.minClockToWait - 2, 24, 36));
                 child.note = `Smoke Patience (${Math.round(child.smokeWaitPatience * 100)}% Wait)`;
             } else if (tags.includes('SMOKE_TIMED_OUT')) {
-                child.smokeWaitPatience = Number(clamp(child.smokeWaitPatience - 0.18, 0.20, 0.94).toFixed(2));
-                child.minClockToWait = Math.round(clamp(child.minClockToWait + 3, 14, 32));
+                child.smokeWaitPatience = Number(clamp(child.smokeWaitPatience - 0.14, 0.15, 0.55).toFixed(2));
+                child.minClockToWait = Math.round(clamp(child.minClockToWait + 3, 24, 36));
                 child.note = `Smoke Push Earlier (${child.minClockToWait}s)`;
             } else if (tags.includes('TAGGED_THEN_SPRAYED')) {
                 child.evacOnBlindTag = true;
@@ -3595,8 +3650,8 @@ function mutateSituational(phaseKey) {
             } else {
                 child.evacOnBlindTag = rnd() < 0.7 ? true : !parent.evacOnBlindTag;
                 child.evacOnEliminationRead = rnd() < 0.7 ? true : !parent.evacOnEliminationRead;
-                child.smokeWaitPatience = Number(clamp(child.smokeWaitPatience + (rnd() - 0.5) * 0.24, 0.20, 0.94).toFixed(2));
-                child.minClockToWait = Math.round(clamp(child.minClockToWait + (rnd() - 0.5) * 6, 14, 32));
+                child.smokeWaitPatience = Number(clamp(child.smokeWaitPatience + (rnd() - 0.5) * 0.18, 0.15, 0.55).toFixed(2));
+                child.minClockToWait = Math.round(clamp(child.minClockToWait + (rnd() - 0.5) * 5, 24, 36));
                 child.note = `Smoke Adapt (${Math.round(child.smokeWaitPatience * 100)}% Wait)`;
             }
         } else if (phaseKey === 'POST_PLANT_T') {
@@ -3697,6 +3752,7 @@ function mutateTPlant(parent, tags, nextId) {
     const child = {
         ...parent,
         id: `TPL_${nextId}`,
+        minCoverAllies: 1,
         trials: 0,
         fitness: 0.50,
         lastUsedRound: -99,
@@ -3704,27 +3760,25 @@ function mutateTPlant(parent, tags, nextId) {
     };
 
     if (tags.includes('CAUGHT_PLANTING')) {
-        child.safeEnemyDist = Math.round(clamp((parent.safeEnemyDist ?? 255) + 35, 175, 340));
-        child.fakePlantChance = Number(clamp((parent.fakePlantChance ?? 0.35) + 0.18, 0.0, 0.88).toFixed(2));
-        child.smokeBeforePlantBias = Number(clamp((parent.smokeBeforePlantBias ?? 0.80) + 0.12, 0.20, 1.0).toFixed(2));
+        child.safeEnemyDist = Math.round(clamp((parent.safeEnemyDist ?? 215) + 20, 165, 240));
+        child.fakePlantChance = Number(clamp((parent.fakePlantChance ?? 0.15) + 0.08, 0.0, 0.25).toFixed(2));
+        child.smokeBeforePlantBias = Number(clamp((parent.smokeBeforePlantBias ?? 0.45) + 0.10, 0.15, 0.60).toFixed(2));
         child.note = 'T Plant: Bait Before Sticking';
     } else if (tags.includes('COVER_FAILED_PLANT')) {
-        child.minCoverAllies = rnd() < 0.70 ? 2 : 1;
-        child.safeEnemyDist = Math.round(clamp((parent.safeEnemyDist ?? 255) + 30, 175, 340));
-        child.fakePlantChance = Number(clamp((parent.fakePlantChance ?? 0.35) + 0.12, 0.0, 0.88).toFixed(2));
-        child.note = 'T Plant: Require Stronger Cover';
+        child.safeEnemyDist = Math.round(clamp((parent.safeEnemyDist ?? 215) + 18, 165, 240));
+        child.fakePlantChance = Number(clamp((parent.fakePlantChance ?? 0.15) + 0.06, 0.0, 0.25).toFixed(2));
+        child.note = 'T Plant: Safer Plant Spacing';
     } else if (tags.includes('OVERBAITED_NO_PLANT')) {
-        child.fakePlantChance = Number(clamp((parent.fakePlantChance ?? 0.35) - 0.22, 0.0, 0.88).toFixed(2));
-        child.fakeBaitHoldSec = Number(clamp((parent.fakeBaitHoldSec ?? 1.75) - 0.35, 1.0, 2.6).toFixed(2));
-        child.safeEnemyDist = Math.round(clamp((parent.safeEnemyDist ?? 255) - 25, 175, 340));
+        child.fakePlantChance = Number(clamp((parent.fakePlantChance ?? 0.15) - 0.10, 0.0, 0.25).toFixed(2));
+        child.fakeBaitHoldSec = Number(clamp((parent.fakeBaitHoldSec ?? 1.15) - 0.20, 0.85, 1.40).toFixed(2));
+        child.safeEnemyDist = Math.round(clamp((parent.safeEnemyDist ?? 215) - 20, 165, 240));
         child.note = 'T Plant: Commit Plant Earlier';
     } else {
-        child.minCoverAllies = rnd() < 0.35 ? (parent.minCoverAllies === 1 ? 2 : 1) : (parent.minCoverAllies || 1);
-        child.safeEnemyDist = Math.round(clamp((parent.safeEnemyDist ?? 255) + (rnd() - 0.5) * 60, 175, 340));
-        child.smokeBeforePlantBias = Number(clamp((parent.smokeBeforePlantBias ?? 0.80) + (rnd() - 0.5) * 0.25, 0.20, 1.0).toFixed(2));
-        child.fakePlantChance = Number(clamp((parent.fakePlantChance ?? 0.35) + (rnd() - 0.5) * 0.28, 0.0, 0.88).toFixed(2));
-        child.fakeBaitHoldSec = Number(clamp((parent.fakeBaitHoldSec ?? 1.75) + (rnd() - 0.5) * 0.55, 1.0, 2.6).toFixed(2));
-        child.fakeTriggerRange = Math.round(clamp((parent.fakeTriggerRange ?? 540) + (rnd() - 0.5) * 120, 320, 700));
+        child.safeEnemyDist = Math.round(clamp((parent.safeEnemyDist ?? 215) + (rnd() - 0.5) * 40, 165, 240));
+        child.smokeBeforePlantBias = Number(clamp((parent.smokeBeforePlantBias ?? 0.45) + (rnd() - 0.5) * 0.20, 0.15, 0.60).toFixed(2));
+        child.fakePlantChance = Number(clamp((parent.fakePlantChance ?? 0.15) + (rnd() - 0.5) * 0.14, 0.0, 0.25).toFixed(2));
+        child.fakeBaitHoldSec = Number(clamp((parent.fakeBaitHoldSec ?? 1.15) + (rnd() - 0.5) * 0.30, 0.85, 1.40).toFixed(2));
+        child.fakeTriggerRange = Math.round(clamp((parent.fakeTriggerRange ?? 460) + (rnd() - 0.5) * 100, 300, 560));
         child.note = `T Plant Trial #${nextId}`;
     }
     return child;
