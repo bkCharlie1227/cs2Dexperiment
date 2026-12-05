@@ -97,9 +97,8 @@ const T_ROTATION_COOLDOWN = 8.5;
 const EARLY_MID_DOOR_LOCK_SECONDS = 22.0;
 
 function isDoomMidExplorationEnabled() {
-    return Boolean(getDifficultyConfig().allowEvolution);
+    return false;
 }
-
 export function isMidDoorStrategyKey(stratKey) {
     const strat = T_STRATEGIES[stratKey];
     if (!strat) return false;
@@ -5082,31 +5081,27 @@ export function evaluateAdaptiveTStrategy() {
             const currentMatchesAvoid = T_STRATEGIES[world.currentTStrategyKey]?.targetSite === dir.avoidSite;
             const macroMatchesSafe = desiredKey && T_STRATEGIES[desiredKey]?.targetSite === safeSite;
             if (!macroMatchesSafe && currentMatchesAvoid) {
-                const altPool = (allowDoomMid
-                    ? Object.keys(T_STRATEGIES).filter(k => T_STRATEGIES[k]?.targetSite === safeSite)
-                    : (safeSite === 'B'
-                        ? ["MAZE_TOP_LANE_RUSH", "MAZE_MID_LANE_RUSH", "MAZE_BOTTOM_LANE_RUSH"]
-                        : ["DIRECT_A_LONG", "GARDEN_A_SHORT", "SPLIT_A_LONG_GAP_SHORT"])
-                ).filter(k => T_STRATEGIES[k] && (allowDoomMid || !isMidDoorStrategyKey(k)));
+                const altPool = (safeSite === 'B'
+                    ? ["MAZE_TOP_LANE_RUSH", "MAZE_MID_LANE_RUSH", "MAZE_BOTTOM_LANE_RUSH"]
+                    : ["DIRECT_A_LONG", "GARDEN_A_SHORT", "SPLIT_A_LONG_GAP_SHORT"]
+                ).filter(k => T_STRATEGIES[k] && !isCTHalfOrMidDoorsStrategy(k));
                 if (altPool.length > 0) desiredKey = altPool[Math.floor(rnd() * altPool.length)];
             }
         }
 
-        // For SYNC_PINCER, prefer a split strategy matching the chosen site (including Mid splits in DOOM)
+        // For SYNC_PINCER, prefer a split strategy matching the chosen site (Mid & CT-half locked in both Expert & DOOM)
         if (openCallT?.callStyle === 'SYNC_PINCER') {
             const wantSite = T_STRATEGIES[desiredKey]?.targetSite || T_STRATEGIES[world.currentTStrategyKey]?.targetSite || 'A';
             if (!T_STRATEGIES[desiredKey]?.isSplit) {
-                const splitPool = (allowDoomMid
-                    ? Object.keys(T_STRATEGIES).filter(k => T_STRATEGIES[k]?.targetSite === wantSite && T_STRATEGIES[k]?.isSplit)
-                    : (wantSite === 'B'
-                        ? ["MAZE_TOP_BOTTOM_PINCER", "MAZE_MID_BOTTOM_PINCER"]
-                        : ["SPLIT_A_LONG_GAP_SHORT", "A_SHORT_GAP_WRAP_LONG"])
-                ).filter(k => T_STRATEGIES[k] && (allowDoomMid || !isMidDoorStrategyKey(k)));
+                const splitPool = (wantSite === 'B'
+                    ? ["MAZE_TOP_BOTTOM_PINCER", "MAZE_MID_BOTTOM_PINCER"]
+                    : ["SPLIT_A_LONG_GAP_SHORT", "A_SHORT_GAP_WRAP_LONG"]
+                ).filter(k => T_STRATEGIES[k] && !isCTHalfOrMidDoorsStrategy(k));
                 if (splitPool.length > 0) desiredKey = splitPool[Math.floor(rnd() * splitPool.length)];
             }
         }
 
-        if (desiredKey && T_STRATEGIES[desiredKey] && (allowDoomMid || !isMidDoorStrategyKey(desiredKey)) && desiredKey !== world.currentTStrategyKey) {
+        if (desiredKey && T_STRATEGIES[desiredKey] && !isCTHalfOrMidDoorsStrategy(desiredKey) && desiredKey !== world.currentTStrategyKey) {
             world.currentTStrategyKey = desiredKey;
             const strat = T_STRATEGIES[desiredKey];
             world.bots.filter(b => b && !b.isDead && b.team === 'T').forEach(b => {
@@ -5151,13 +5146,13 @@ export function evaluateAdaptiveTStrategy() {
     }
 
     // Keep Expert & lower bots off early Mid Doors; allow DOOM bots to explore Mid openings freely
-    if (!isDoomMidExplorationEnabled() && roundElapsed < EARLY_MID_DOOR_LOCK_SECONDS && isMidDoorStrategyKey(world.currentTStrategyKey)) {
+    if (roundElapsed < EARLY_MID_DOOR_LOCK_SECONDS && isCTHalfOrMidDoorsStrategy(world.currentTStrategyKey)) {
         const curStrat = T_STRATEGIES[world.currentTStrategyKey];
         const targetSite = curStrat ? curStrat.targetSite : "A";
         const safeOpeningPool = (targetSite === "B"
             ? ["MAZE_TOP_LANE_RUSH", "MAZE_MID_LANE_RUSH", "MAZE_BOTTOM_LANE_RUSH"]
             : ["DIRECT_A_LONG", "GARDEN_A_SHORT", "TOP_MID_A_SHORT"]
-        ).filter(k => T_STRATEGIES[k] && !isMidDoorStrategyKey(k));
+        ).filter(k => T_STRATEGIES[k] && !isCTHalfOrMidDoorsStrategy(k));
 
         if (safeOpeningPool.length > 0) {
             const replacementKey = safeOpeningPool[Math.floor(rnd() * safeOpeningPool.length)];
