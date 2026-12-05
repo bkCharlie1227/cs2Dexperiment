@@ -2996,18 +2996,9 @@ function updateSmokeHoldController(bot, smokeCluster, fallbackDest, options, dt)
         return null;
     }
 
-    if (!Array.isArray(bot._smokeWaitedOut)) bot._smokeWaitedOut = [];
-    bot._smokeWaitedOut = bot._smokeWaitedOut.filter(w => world.gameTime < w.until);
+    if (!bot._smokeWaitedOut) bot._smokeWaitedOut = {};
 
-    const markSmokeWaitedOut = (cx, cy, commitThrough = true) => {
-        bot._smokeWaitedOut.push({ x: cx, y: cy, until: world.gameTime + 14.0 });
-        if (commitThrough) {
-            bot.smokePushCommitted = true;
-            bot.smokePushCommitUntil = Math.max(bot.smokePushCommitUntil || 0, world.gameTime + 3.0);
-        }
-    };
-
-    // Release immediately if the smoke is gone, no longer blocks our path, or our hold/skirt window finished
+    // Release immediately if the smoke is gone, no longer blocks our path, or our hold window finished
     if (bot.smokeHoldState) {
         const curSt = bot.smokeHoldState;
         const stillActive = world.smokeClouds.some(c =>
@@ -3021,9 +3012,12 @@ function updateSmokeHoldController(bot, smokeCluster, fallbackDest, options, dt)
                 Math.hypot(bot.x - curSt.clusterX, bot.y - curSt.clusterY) + 45)
         );
 
-        // Once one brief edge hold or skirt attempt expires, commit through instead of re-locking on the rim
-        if ((curSt.mode === "HOLD_STANCE" || curSt.mode === "SKIRT") && world.gameTime >= curSt.until) {
-            markSmokeWaitedOut(curSt.clusterX, curSt.clusterY, true);
+        // Once one brief edge hold expires, commit to pushing through instead of re-locking forever
+        if (curSt.mode === "HOLD_STANCE" && world.gameTime >= curSt.until) {
+            const doneKey = `${Math.round(curSt.clusterX / 80)}_${Math.round(curSt.clusterY / 80)}`;
+            bot._smokeWaitedOut[doneKey] = world.gameTime + 12.0;
+            bot.smokePushCommitted = true;
+            bot.smokePushCommitUntil = Math.max(bot.smokePushCommitUntil || 0, world.gameTime + 2.8);
             bot.smokeHoldState = null;
             return null;
         }
@@ -3045,7 +3039,8 @@ function updateSmokeHoldController(bot, smokeCluster, fallbackDest, options, dt)
         return null;
     }
 
-    if (bot._smokeWaitedOut.some(w => Math.hypot(w.x - effectiveCluster.x, w.y - effectiveCluster.y) <= 220)) {
+    const clusterKey = `${Math.round(effectiveCluster.x / 80)}_${Math.round(effectiveCluster.y / 80)}`;
+    if (bot._smokeWaitedOut[clusterKey] && world.gameTime < bot._smokeWaitedOut[clusterKey]) {
         bot.smokeHoldState = null;
         return null;
     }
@@ -3120,7 +3115,6 @@ function updateSmokeHoldController(bot, smokeCluster, fallbackDest, options, dt)
     if (st.mode === "SKIRT") {
         const distSkirt = Math.hypot(st.anchorPos.x - bot.x, st.anchorPos.y - bot.y);
         if (distSkirt <= 24) {
-            markSmokeWaitedOut(st.clusterX, st.clusterY, true);
             bot.smokeHoldState = null;
             return null;
         }
@@ -4702,7 +4696,6 @@ function updatePreshootPeekController(bot, dt) {
     const wepKey = bot.getEquippedKey?.();
     const wep = bot.getWeapon?.();
     const invalidState = isNearSpawn(bot.x, bot.y) ||
-        (bot.team === "T" && bot.hasC4 && !c4State.isPlanted) ||
         bot.isDefusing ||
         bot.executePhase === "PLANT_LOCK" ||
         bot.isReloading ||
@@ -7273,8 +7266,7 @@ export function updateBotAI(bot, dt) {
         bot.executePhase === "PLANT_LOCK" ||
         (bot.team === "T" && c4State.isPlanted && hasActiveDefuseInfoForT(bot)) ||
         (bot.team === "CT" && c4State.isPlanted && (ctTactic === "DEFUSE_BOMB" || ctTactic === "STICK_DEFUSE" || ctTactic === "FAKE_DEFUSE"));
-    const isPrePlantC4Carrier = bot.team === "T" && bot.hasC4 && !c4State.isPlanted;
-    if (!destinationPos && !urgentBombAction && !isPrePlantC4Carrier && bot.macroGoal?.type === "ALT_HOLD" && world.gameTime < bot.macroGoal.until) {
+    if (!destinationPos && !urgentBombAction && bot.macroGoal?.type === "ALT_HOLD" && world.gameTime < bot.macroGoal.until) {
         if (Math.hypot(bot.macroGoal.x - bot.x, bot.macroGoal.y - bot.y) > 26) {
             goalPriority = 74;
             bot.isPatrolling = false;
@@ -10037,11 +10029,7 @@ export function updateBotAI(bot, dt) {
                 m.x > bot.x
             ).length >= 2;
 
-            const shouldRerouteALane = bot.hasC4
-                ? (aLaneBlockedByFire || aLaneHasRecentDeath)
-                : (aLaneBlockedByFire || aLaneBlockedBySmoke || aLaneHasRecentDeath || aLaneCongested);
-
-            if (matchState.roundTimer > 36.0 && shouldRerouteALane &&
+            if (matchState.roundTimer > 36.0 && (aLaneBlockedByFire || aLaneBlockedBySmoke || aLaneHasRecentDeath || aLaneCongested) &&
                 world.gameTime >= (bot.aLaneRerouteCooldown || 0)) {
                 const altLaneKey = currentALane === "LONG" ? "SHORT" : "LONG";
                 const altPts = A_LANE_ROUTES[altLaneKey];
@@ -10049,17 +10037,16 @@ export function updateBotAI(bot, dt) {
                 const altHasFire = altPts.some(pt =>
                     world.firePatches.some(f => f.life > 0.45 && Math.hypot(pt.x - f.x, pt.y - f.y) < (f.radius + 32))
                 );
-                const altHasSmoke = altPts.some(pt => isInsideSmoke(pt.x, pt.y, 18));
                 const altHasDeath = altPts.some(pt =>
                     (world.tacticalIntel?.deathZones?.T || []).some(dz => !dz.cleared && world.gameTime < dz.expiresAt && Math.hypot(pt.x - dz.x, pt.y - dz.y) < 115)
                 );
 
-                if (!altHasFire && !altHasSmoke && !altHasDeath) {
+                if (!altHasFire && !altHasDeath) {
                     bot.customALaneRoute = [{ x: 1280, y: 445 }, ...altPts];
                     bot.planIndex = 0;
                     bot.maxPlanIndex = 0;
                     bot.currentPath = [];
-                    bot.aLaneRerouteCooldown = world.gameTime + 4.5;
+                    bot.aLaneRerouteCooldown = world.gameTime + 3.0;
                 }
             }
         } else if (!inAGapZone && bot.customALaneRoute && bot.x > 1650) {
@@ -10109,7 +10096,8 @@ export function updateBotAI(bot, dt) {
         }
 
         const stagePt = (isSplitStrat && planPath.length > 1 && (bot.planIndex || 0) <= 1) ? planPath[1] : null;
-        const atStagePoint = !bot.hasC4 && !isClockUrgentCommit && !fastExecuteMode && !tMustTakeInitiative && stagePt && Math.hypot(stagePt.x - bot.x, stagePt.y - bot.y) < 85;
+        const atStagePoint = !isClockUrgentCommit && !fastExecuteMode && !tMustTakeInitiative && stagePt && Math.hypot(stagePt.x - bot.x, stagePt.y - bot.y) < 85;
+
         if (carrierSafeToPlantNow) {
             pincerState.breachInitiated = true;
         } else if (atStagePoint && !pincerState.breachInitiated) {
@@ -10293,7 +10281,7 @@ export function updateBotAI(bot, dt) {
                     }
                 }
             } else if (targetPt) {
-                const cornerPeekPlan = (!isHardRushing && !bot.hasC4) ? updateTAttackCornerPeek(bot, targetPt, false, dt) : null;
+                const cornerPeekPlan = !isHardRushing ? updateTAttackCornerPeek(bot, targetPt, false, dt) : null;
                 if (cornerPeekPlan) {
                     desiredLookAngle = cornerPeekPlan.lookAngle;
                     if (cornerPeekPlan.isSpotPeekPreAim) {
@@ -10305,9 +10293,6 @@ export function updateBotAI(bot, dt) {
                         wantsToHoldPosition = cornerPeekPlan.hold;
                         bot.isQuickCornerPeeking = true;
                         bot.isFollowingPlanRoute = false;
-                    } else {
-                        destinationPos = getSpreadAttackWaypoint(bot, targetPt, bot.planIndex >= planPath.length - 2);
-                        bot.isFollowingPlanRoute = true;
                     }
                     const atCornerPeek = !rushThroughCorner &&
                         Math.hypot(cornerPeekPlan.dest.x - bot.x, cornerPeekPlan.dest.y - bot.y) <= 14 &&
@@ -10794,6 +10779,13 @@ export function updateBotAI(bot, dt) {
         smokeClusterForControl &&
         getFriendlyFlashWindow(bot, smokeClusterForControl.x, smokeClusterForControl.y) === "SWING_NOW"
     );
+    const evoHoldOutsideSmoke = shouldBotHoldOutsideSmoke(bot, smokeClusterForControl, {
+        isFriendlyOrCleared: controlClusterIsFriendlyOrCleared,
+        hasFlashThroughSmoke,
+        tContestingActiveDefuse,
+        isActivelyDefusingOrPlanting,
+        trappedInsideSmoke: Boolean(hostileEnclosingCluster)
+    });
     const rawCanPushSmoke = hasManAdvantage ||
         hasFlashThroughSmoke ||
         shouldEvacuateSmokeNow(bot, smokeClusterForControl) ||
@@ -10806,26 +10798,16 @@ export function updateBotAI(bot, dt) {
         isTSquadOccupyingSite(tTargetSiteKey) ||
         isStrictlyInsideSite(bot.x, bot.y, tTargetSiteRect) ||
         isActivelyDefusingOrPlanting ||
-        isCTRetakingOrHolding ||
-        (bot.team === "T" && bot.hasC4 && !c4State.isPlanted);
+        isCTRetakingOrHolding;
+    const smokeWaitKey = smokeClusterForControl
+        ? `${Math.round(smokeClusterForControl.x / 80)}_${Math.round(smokeClusterForControl.y / 80)}`
+        : null;
     const waitedOutThisSmoke = Boolean(
-        smokeClusterForControl &&
-        Array.isArray(bot._smokeWaitedOut) &&
-        bot._smokeWaitedOut.some(w => world.gameTime < w.until &&
-            Math.hypot(w.x - smokeClusterForControl.x, w.y - smokeClusterForControl.y) <= 220)
+        smokeWaitKey && bot._smokeWaitedOut?.[smokeWaitKey] && world.gameTime < bot._smokeWaitedOut[smokeWaitKey]
     );
-    const evoHoldOutsideSmoke = (rawCanPushSmoke || waitedOutThisSmoke)
-        ? false
-        : shouldBotHoldOutsideSmoke(bot, smokeClusterForControl, {
-            isFriendlyOrCleared: controlClusterIsFriendlyOrCleared,
-            hasFlashThroughSmoke,
-            tContestingActiveDefuse,
-            isActivelyDefusingOrPlanting,
-            trappedInsideSmoke: Boolean(hostileEnclosingCluster)
-        });
-    // Intentional push triggers, waited-out smokes, and any non-AWP rifler that rolled push-through cross cleanly
+    // Intentional push triggers & waited-out smokes always allow entering/crossing smoke (no invisible wall)
     const canPushThroughSmoke = rawCanPushSmoke || waitedOutThisSmoke ||
-        (Boolean(smokeClusterForControl) && !evoHoldOutsideSmoke && bot.getEquippedKey() !== "AWP");
+        (Boolean(smokeClusterForControl) && !evoHoldOutsideSmoke && bot.getEquippedKey() !== "AWP" && bot.archetype === "ENTRY");
     // Record smoked choke & trigger a one-time local lane reroute (3.5s cooldown prevents 60Hz lane flipping)
     if (bot.team === "T" && !c4State.isPlanted && !fastExecuteMode &&
         smokeClusterForControl && !controlClusterIsFriendlyOrCleared && !isTSquadOccupyingSite()) {
@@ -10916,7 +10898,7 @@ export function updateBotAI(bot, dt) {
     const continuingIdleWeave = Boolean(bot.tIdleWeaveUntil && world.gameTime < bot.tIdleWeaveUntil && distToIdleDest <= 46);
     if (!isIntentionalHoldAction &&
         bot.team === "T" && !c4State.isPlanted && !isTClockUnder20s && !isTPlantLockdown &&
-        !bot.hasC4 &&
+        !(bot.hasC4 && inAnySiteBox) &&
         bot.executePhase !== "PLANT_LOCK" &&
         (wantsToHoldPosition || distToIdleDest <= 18 || continuingIdleWeave)) {
         bot.tIdleWeaveUntil = world.gameTime + 0.35;
@@ -11397,7 +11379,7 @@ export function updateBotAI(bot, dt) {
     // Anti-stacking: never stick right next to a teammate when holding (exempt active support/trade swings in transit)
     const isHoldingAnyAngle = !bot.isPostPlantSupportSwing &&
         (wantsToHoldPosition || bot.isADPeeking || bot.isWallHuggingHold || (bot.isHoldingCrossfire && distToGoal <= 42));
-    if (isHoldingAnyAngle && !bot.isDefusing && bot.executePhase !== "PLANT_LOCK" && !(bot.team === "T" && bot.hasC4 && !c4State.isPlanted)) {
+    if (isHoldingAnyAngle && !bot.isDefusing && bot.executePhase !== "PLANT_LOCK") {
         const overlappingHolder = world.allCharacters.find(other => {
             if (!other || other.isDead || other === bot || other.team !== bot.team) return false;
             // Deterministic tie-breaker: yield to human players, AWPers, or lower-ID teammates
