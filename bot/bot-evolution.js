@@ -2702,7 +2702,13 @@ export function shouldBotHoldOutsideSmoke(bot, smokeCluster, opts = {}) {
         trappedInsideSmoke = false
     } = opts;
 
-    if (isFriendlyOrCleared || hasFlashThroughSmoke || tContestingActiveDefuse || isActivelyDefusingOrPlanting || trappedInsideSmoke) {
+    if (isFriendlyOrCleared || hasFlashThroughSmoke || tContestingActiveDefuse ||
+        isActivelyDefusingOrPlanting || trappedInsideSmoke || bot.smokePushCommitted) {
+        return false;
+    }
+
+    const waitKey = `${Math.round(smokeCluster.x / 80)}_${Math.round(smokeCluster.y / 80)}`;
+    if (bot._smokeWaitedOut?.[waitKey] && world.gameTime < bot._smokeWaitedOut[waitKey]) {
         return false;
     }
 
