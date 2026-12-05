@@ -11546,3 +11546,4 @@ export function updateBotAI(bot, dt) {
         });
         updateBotHeadOrientation(bot, desiredLookAngle, bot.isMoving, isHardCombatFocus, dt);
     }
+}
