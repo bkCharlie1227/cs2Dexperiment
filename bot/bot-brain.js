@@ -2682,8 +2682,8 @@ function evaluateInSmokeDecision(bot, rawSmoke, smokeCluster, preferredDest, ctx
     );
 
     if (!mustExitNow) {
-        // Brief tactical pause only if we actually want to hold this spot; advancing bots should keep moving out
-        if (isFriendlyOrCleared && !ctx.wantsToHoldPosition && Math.hypot(preferredDest.x - bot.x, preferredDest.y - bot.y) > 75) {
+        // Only stealth-hold if the bot actually wants to hold this spot; advancing bots push straight through
+        if (!ctx.wantsToHoldPosition && Math.hypot(preferredDest.x - bot.x, preferredDest.y - bot.y) > 65) {
             return { action: "PUSH_THROUGH" };
         }
         return { action: "STEALTH_HOLD" };
@@ -2990,15 +2990,39 @@ function updateSmokeHoldController(bot, smokeCluster, fallbackDest, options, dt)
         isUnarmedC4Carrier
     } = options;
 
-    // Clear state only if smoke dissipated, bot rotated far away, or high-priority combat/push overrides it
+    // Never lock a bot onto a smoke edge inside/near spawn or early T Garden exits
+    if (isNearSpawn(bot.x, bot.y) || (bot.team === "T" && !c4State.isPlanted && bot.x < 920)) {
+        bot.smokeHoldState = null;
+        return null;
+    }
+
+    if (!bot._smokeWaitedOut) bot._smokeWaitedOut = {};
+
+    // Release immediately if the smoke is gone, no longer blocks our path, or our hold window finished
     if (bot.smokeHoldState) {
+        const curSt = bot.smokeHoldState;
         const stillActive = world.smokeClouds.some(c =>
-            c.life > 0.45 &&
-            Math.hypot(c.x - bot.smokeHoldState.clusterX, c.y - bot.smokeHoldState.clusterY) <= (bot.smokeHoldState.clusterRadius + 75)
+            c.life > 1.1 &&
+            Math.hypot(c.x - curSt.clusterX, c.y - curSt.clusterY) <= (curSt.clusterRadius + 75)
         );
-        const stillNearCluster = Math.hypot(bot.x - bot.smokeHoldState.clusterX, bot.y - bot.smokeHoldState.clusterY) <=
-            (bot.smokeHoldState.clusterRadius + 285);
-        if (!stillActive || !stillNearCluster || canPushThrough || isFriendlyOrCleared || hasHigherPriorityCue) {
+        const goalStillAcrossSmoke = Boolean(
+            smokeCluster ||
+            (fallbackDest &&
+                Math.hypot(fallbackDest.x - curSt.clusterX, fallbackDest.y - curSt.clusterY) <
+                Math.hypot(bot.x - curSt.clusterX, bot.y - curSt.clusterY) + 45)
+        );
+
+        // Once one brief edge hold expires, commit to pushing through instead of re-locking forever
+        if (curSt.mode === "HOLD_STANCE" && world.gameTime >= curSt.until) {
+            const doneKey = `${Math.round(curSt.clusterX / 80)}_${Math.round(curSt.clusterY / 80)}`;
+            bot._smokeWaitedOut[doneKey] = world.gameTime + 12.0;
+            bot.smokePushCommitted = true;
+            bot.smokePushCommitUntil = Math.max(bot.smokePushCommitUntil || 0, world.gameTime + 2.8);
+            bot.smokeHoldState = null;
+            return null;
+        }
+
+        if (!stillActive || !goalStillAcrossSmoke || canPushThrough || isFriendlyOrCleared || hasHigherPriorityCue) {
             bot.smokeHoldState = null;
         }
     }
@@ -3012,6 +3036,12 @@ function updateSmokeHoldController(bot, smokeCluster, fallbackDest, options, dt)
         : null);
 
     if (!effectiveCluster || canPushThrough || isFriendlyOrCleared || hasHigherPriorityCue) {
+        return null;
+    }
+
+    const clusterKey = `${Math.round(effectiveCluster.x / 80)}_${Math.round(effectiveCluster.y / 80)}`;
+    if (bot._smokeWaitedOut[clusterKey] && world.gameTime < bot._smokeWaitedOut[clusterKey]) {
+        bot.smokeHoldState = null;
         return null;
     }
 
@@ -3048,8 +3078,8 @@ function updateSmokeHoldController(bot, smokeCluster, fallbackDest, options, dt)
             ? fallbackPlan.watchAngle
             : Math.atan2(effectiveCluster.y - bot.y, effectiveCluster.x - bot.x);
 
-        // Optional pop-flash once when committing to hold an uncleared enemy smoke
-        if (mode === "HOLD_STANCE" && bot.hasFlash && !isNearSpawn(bot.x, bot.y) && !isUnarmedC4Carrier && rnd() < 0.40) {
+        // Optional pop-flash once before pushing/holding an uncleared enemy smoke
+        if (mode === "HOLD_STANCE" && bot.hasFlash && !isNearSpawn(bot.x, bot.y) && !isUnarmedC4Carrier && rnd() < 0.45) {
             const throughAng = Math.atan2(effectiveCluster.y - bot.y, effectiveCluster.x - bot.x);
             const flashX = effectiveCluster.x + Math.cos(throughAng) * (effectiveCluster.radius + 70);
             const flashY = effectiveCluster.y + Math.sin(throughAng) * (effectiveCluster.radius + 70);
@@ -3060,6 +3090,8 @@ function updateSmokeHoldController(bot, smokeCluster, fallbackDest, options, dt)
             }
         }
 
+        // Single brief watch (1.8-2.8s; up to 3.4s for AWP) — after expiry the bot commits through or reroutes
+        const holdDur = bot.getEquippedKey() === "AWP" ? (2.6 + rnd() * 0.8) : (1.8 + rnd() * 1.0);
         bot.smokeHoldState = {
             mode,
             hasWallCover,
@@ -3068,9 +3100,9 @@ function updateSmokeHoldController(bot, smokeCluster, fallbackDest, options, dt)
             clusterRadius: effectiveCluster.radius,
             anchorPos,
             microPos: anchorPos,
-            nextMicroShiftAt: world.gameTime + (2.0 + rnd() * 1.4),
+            nextMicroShiftAt: world.gameTime + (1.4 + rnd() * 0.8),
             watchAngle,
-            until: world.gameTime + (mode === "REROUTE" ? 2.5 : (mode === "SKIRT" ? 1.8 : (4.2 + rnd() * 2.4))),
+            until: world.gameTime + (mode === "REROUTE" ? 1.8 : (mode === "SKIRT" ? 1.8 : holdDur)),
             rearCheckTimer: 3.4 + rnd() * 1.4,
             rearCheckRemaining: 0,
             rearLookAngle: null
@@ -10714,9 +10746,10 @@ export function updateBotAI(bot, dt) {
     }
 
     // Hysteresis-locked smoke hold: smooth A-D-A-D counter-strafing, rear shoulder-checks, or clean route pivot
+    // Only treat the bot as inside smoke once past the rim (c.radius - 6), never 12px outside the edge
     const rawEnclosingSmoke = world.smokeClouds.find(c =>
         c.life > 1.1 &&
-        Math.hypot(bot.x - c.x, bot.y - c.y) <= (c.radius + 12) &&
+        Math.hypot(bot.x - c.x, bot.y - c.y) <= Math.max(24, c.radius - 6) &&
         getMapLineOfSight(c.x, c.y, bot.x, bot.y)
     );
     const enclosingCluster = rawEnclosingSmoke ? getConnectedSmokeCluster(rawEnclosingSmoke) : null;
@@ -10766,7 +10799,15 @@ export function updateBotAI(bot, dt) {
         isStrictlyInsideSite(bot.x, bot.y, tTargetSiteRect) ||
         isActivelyDefusingOrPlanting ||
         isCTRetakingOrHolding;
-    const canPushThroughSmoke = evoHoldOutsideSmoke ? false : rawCanPushSmoke;
+    const smokeWaitKey = smokeClusterForControl
+        ? `${Math.round(smokeClusterForControl.x / 80)}_${Math.round(smokeClusterForControl.y / 80)}`
+        : null;
+    const waitedOutThisSmoke = Boolean(
+        smokeWaitKey && bot._smokeWaitedOut?.[smokeWaitKey] && world.gameTime < bot._smokeWaitedOut[smokeWaitKey]
+    );
+    // Intentional push triggers & waited-out smokes always allow entering/crossing smoke (no invisible wall)
+    const canPushThroughSmoke = rawCanPushSmoke || waitedOutThisSmoke ||
+        (Boolean(smokeClusterForControl) && !evoHoldOutsideSmoke && bot.getEquippedKey() !== "AWP" && bot.archetype === "ENTRY");
     // Record smoked choke & trigger a one-time local lane reroute (3.5s cooldown prevents 60Hz lane flipping)
     if (bot.team === "T" && !c4State.isPlanted && !fastExecuteMode &&
         smokeClusterForControl && !controlClusterIsFriendlyOrCleared && !isTSquadOccupyingSite()) {
@@ -11126,7 +11167,6 @@ export function updateBotAI(bot, dt) {
 
         if (enclosingCluster && !isActivelyDefusingOrPlanting) {
             if (smokeDecision?.action === "BACK_OUT_SAFE" && smokeDecision.dest) {
-                // Retreat briskly to safe cover and latch outside the rim for 2.6s so the bot never ping-pongs back in
                 bot.smokePushCommitted = false;
                 destinationPos = smokeDecision.dest;
                 bot.isExitingSmoke = true;
@@ -11136,12 +11176,12 @@ export function updateBotAI(bot, dt) {
                     clusterY: enclosingCluster.y,
                     clusterRadius: enclosingCluster.radius,
                     watchAngle: Math.atan2(enclosingCluster.y - smokeDecision.dest.y, enclosingCluster.x - smokeDecision.dest.x),
-                    until: world.gameTime + 2.6
+                    until: world.gameTime + 1.4
                 };
             } else {
-                // Commit and push straight through the entire connected smoke cluster to the objective side
+                // Commit smoothly all the way across the smoke cloud without stalling mid-cloud
                 bot.smokePushCommitted = true;
-                bot.smokePushCommitUntil = Math.max(bot.smokePushCommitUntil || 0, world.gameTime + 1.5);
+                bot.smokePushCommitUntil = world.gameTime + 2.6;
                 destinationPos = getSmokeClusterThroughExit(bot, enclosingCluster, preSmokeObjectiveDest);
             }
 
