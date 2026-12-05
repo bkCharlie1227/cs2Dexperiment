@@ -374,13 +374,17 @@ function updateGame(dt) {
 
     const allEntitiesForReload = [world.player, ...world.bots].filter(e => e && !e.isDead);
     allEntitiesForReload.forEach(char => {
-        char.vx = (char.x - (char.prevX !== undefined ? char.prevX : char.x)) / dt;
-        char.vy = (char.y - (char.prevY !== undefined ? char.prevY : char.y)) / dt;
-        char.prevX = char.x;
-        char.prevY = char.y;
-
-        const currentVelocity = Math.hypot(char.vx, char.vy);
-        char.isMoving = currentVelocity > 15;
+        if (!char.isBot) {
+            char.vx = (char.x - (char.prevX !== undefined ? char.prevX : char.x)) / dt;
+            char.vy = (char.y - (char.prevY !== undefined ? char.prevY : char.y)) / dt;
+            char.prevX = char.x;
+            char.prevY = char.y;
+            char.isMoving = Math.hypot(char.vx, char.vy) > 15;
+        } else {
+            char.vx = Number.isFinite(char.vx) ? char.vx : 0;
+            char.vy = Number.isFinite(char.vy) ? char.vy : 0;
+            char.isMoving = Math.hypot(char.vx, char.vy) > 25;
+        }
 
         if (char.blindTimer > 0) char.blindTimer = Math.max(0, char.blindTimer - dt);
         if (char.tagTimer > 0) char.tagTimer = Math.max(0, char.tagTimer - dt);
@@ -535,7 +539,7 @@ function updateGame(dt) {
                 const minDist = a.radius + b.radius + 2;
 
                 if (dist < minDist && dist > 0.5) {
-                    const totalOverlap = minDist - dist;
+                    const totalOverlap = (minDist - dist) * 0.45;
                     const shareA = a.isHoldingSiteGuard ? 0.0 : (b.isHoldingSiteGuard ? 1.0 : 0.5);
                     const shareB = b.isHoldingSiteGuard ? 0.0 : (a.isHoldingSiteGuard ? 1.0 : 0.5);
                     const nx = dx / dist;
