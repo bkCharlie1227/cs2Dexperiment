@@ -442,6 +442,7 @@ export const world = {
     bullets: [],
     grenades: [],
     smokeClouds: [],
+    smokeFireSparks: [],
     shockwaves: [],
     particles: [],
     decals: [],
@@ -1325,11 +1326,10 @@ export class AudioSynthesizer {
         for (const [key, rawBuf] of Object.entries(this.rawAudioBuffers)) {
             if (!this.decodedBuffers[key] && !this.decodingPromises[key]) {
                 this.decodingPromises[key] = this.ctx.decodeAudioData(rawBuf.slice(0))
-                .then(decoded => {
-                    this.decodedBuffers[key] = decoded;
-                    delete this.rawAudioBuffers[key];
-                    delete this.decodingPromises[key];
-                })
+                    .then(decoded => {
+                        this.decodedBuffers[key] = decoded;
+                        delete this.decodingPromises[key];
+                    })
                     .catch(err => {
                         delete this.decodingPromises[key];
                         console.warn(`Decode failed for ${key}:`, err);
@@ -2519,12 +2519,10 @@ export class AudioSynthesizer {
             this._unbindLobbyUnlock();
             this._cancelLobbyFade();
             if (this.lobbyTrack) {
-                this.lobbyTrack.muted = true;
                 this.lobbyTrack.volume = 0;
                 this.lobbyTrack.pause();
             }
         } else if (this.lobbyActive || world.gameState === "START") {
-            if (this.lobbyTrack) this.lobbyTrack.muted = false;
             this.startLobbyMusic(350);
         }
         return this.lobbyMusicMuted;
@@ -2595,7 +2593,6 @@ export class AudioSynthesizer {
             return;
         }
         const track = this._ensureLobbyTrack();
-        track.muted = false;
         const targetVol = this._getLobbyTargetVolume();
 
         const attemptPlay = () => {
@@ -2641,28 +2638,15 @@ export class AudioSynthesizer {
         const track = this.lobbyTrack;
         if (!track || track.paused) {
             this._cancelLobbyFade();
-            if (track) {
-                track.muted = true;
-                track.volume = 0;
-                track.pause();
-                track.currentTime = 0;
-            }
             return;
         }
 
-        const hardStop = () => {
+        this._rampLobbyVolume(0, fadeOutMs, () => {
             if (!this.lobbyActive) {
-                this._cancelLobbyFade();
-                track.muted = true;
-                track.volume = 0;
                 track.pause();
                 track.currentTime = 0;
             }
-        };
-
-        this._rampLobbyVolume(0, fadeOutMs, hardStop);
-        // Fallback timeout guarantees pause even if requestAnimationFrame is throttled
-        setTimeout(hardStop, fadeOutMs + 150);
+        });
     }
 }
 
@@ -3360,27 +3344,7 @@ class ArtAssetManager {
 
             const cw = maxX - minX + 1;
             const ch = maxY - minY + 1;
-
-            const MAX_TD = 256;
-            const scale = Math.min(1, MAX_TD / Math.max(cw, ch));
-            const outW = Math.max(1, Math.round(cw * scale));
-            const outH = Math.max(1, Math.round(ch * scale));
-            const outCanvas = document.createElement("canvas");
-            outCanvas.width = outW;
-            outCanvas.height = outH;
-            const oCtx = outCanvas.getContext("2d");
-            oCtx.imageSmoothingEnabled = scale < 1;
-            oCtx.drawImage(tmp, minX, minY, cw, ch, 0, 0, outW, outH);
-
-            tmp.width = 0;
-            tmp.height = 0;
-
-            const persistentImg = new Image();
-            persistentImg.src = outCanvas.toDataURL("image/png");
-            outCanvas.width = 0;
-            outCanvas.height = 0;
-
-            return { img: persistentImg, sx: 0, sy: 0, sw: outW, sh: outH, width: outW, height: outH };
+            return { img, sx: minX, sy: minY, sw: cw, sh: ch, width: cw, height: ch };
         } catch (_) {
             return { img, sx: 0, sy: 0, sw: w, sh: h, width: w, height: h };
         }
@@ -3482,28 +3446,17 @@ class ArtAssetManager {
             const cw = Math.min(w - cx, (maxX - minX + 1) + pad * 2);
             const ch = Math.min(h - cy, (maxY - minY + 1) + pad * 2);
 
-            const MAX_KB = 512;
-            const kbScale = Math.min(1, MAX_KB / Math.max(cw, ch));
-            const outW = Math.max(1, Math.round(cw * kbScale));
-            const outH = Math.max(1, Math.round(ch * kbScale));
-
             const outCanvas = document.createElement("canvas");
-            outCanvas.width = outW;
-            outCanvas.height = outH;
+            outCanvas.width = cw;
+            outCanvas.height = ch;
             const oCtx = outCanvas.getContext("2d");
-            oCtx.imageSmoothingEnabled = kbScale < 1;
-            oCtx.imageSmoothingQuality = "high";
-            oCtx.drawImage(srcCanvas, cx, cy, cw, ch, 0, 0, outW, outH);
-
-            srcCanvas.width = 0;
-            srcCanvas.height = 0;
+            oCtx.imageSmoothingEnabled = false;
+            oCtx.drawImage(srcCanvas, cx, cy, cw, ch, 0, 0, cw, ch);
 
             const dataUrl = outCanvas.toDataURL("image/png");
             const persistentImg = new Image();
             persistentImg.src = dataUrl;
-            outCanvas.width = 0;
-            outCanvas.height = 0;
-            return { img: persistentImg, sx: 0, sy: 0, sw: outW, sh: outH, width: outW, height: outH, dataUrl };
+            return { img: persistentImg, sx: 0, sy: 0, sw: cw, sh: ch, width: cw, height: ch, dataUrl };
         } catch (err) {
             const w = img.naturalWidth || img.width;
             const h = img.naturalHeight || img.height;
@@ -3573,34 +3526,33 @@ class ArtAssetManager {
         if (this.preloadPromise) return this.preloadPromise;
 
         const allSkins = Object.values(WEAPON_SKINS).flat();
-        this.preloadPromise = (async () => {
-            for (let i = 0; i < allSkins.length; i++) {
-                const skin = allSkins[i];
-                if (!this.hudImages[skin.id]) {
-                    const hudImg = await this._loadImageWithFallback([`${basePath}${skin.hudArt}`]);
-                    if (hudImg) this.hudImages[skin.id] = hudImg;
+        this.preloadPromise = Promise.all(
+            allSkins.map(async (skin) => {
+                const hudImg = await this._loadImageWithFallback([`${basePath}${skin.hudArt}`]);
+                if (hudImg) {
+                    this.hudImages[skin.id] = hudImg;
                 }
 
-                if (!this.killBannerCanvases[skin.id] && !this.killBannerImages[skin.id]) {
-                    const kbImg = await this._loadImageWithFallback([
-                        `${basePath}${skin.killBanner}`,
-                        `${basePath}${skin.killBanner}.jpg`
-                    ]);
-                    if (kbImg) {
-                        const trimmed = this._extractTrimmedKillBanner(kbImg);
-                        if (trimmed) {
-                            this.killBannerCanvases[skin.id] = trimmed;
-                            if (trimmed.dataUrl) {
-                                this.killBannerDataUrls[skin.id] = trimmed.dataUrl;
-                            }
-                            kbImg.src = "";
-                        } else {
-                            this.killBannerImages[skin.id] = kbImg;
+                const kbImg = await this._loadImageWithFallback([
+                    `${basePath}${skin.killBanner}`,
+                    `${basePath}${skin.killBanner}.jpg`
+                ]);
+                if (kbImg) {
+                    this.killBannerImages[skin.id] = kbImg;
+                    const trimmed = this._extractTrimmedKillBanner(kbImg);
+                    if (trimmed) {
+                        this.killBannerCanvases[skin.id] = trimmed;
+                        if (trimmed.dataUrl) {
+                            this.killBannerDataUrls[skin.id] = trimmed.dataUrl;
                         }
                     }
                 }
-            }
-        })();
+            })
+        ).finally(() => {
+            // Allow retry if any skin failed to load on an earlier call
+            const missingAny = allSkins.some(s => !this.killBannerImages[s.id]);
+            if (missingAny) this.preloadPromise = null;
+        });
         return this.preloadPromise;
     }
 }
