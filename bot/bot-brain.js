@@ -10101,12 +10101,25 @@ export function updateBotAI(bot, dt) {
         if (bot.maxPlanIndex === undefined) bot.maxPlanIndex = bot.planIndex;
         bot.planIndex = Math.min(planPath.length - 1, Math.max(bot.planIndex, bot.maxPlanIndex));
 
-        // Advance past waypoints that are reached OR covered by active Molotov flames so bots skirt right past
+        // Advance past waypoints when reaching the centerline, the wall-hugged spread point, or passing the waypoint along the lane
         const currentTargetPt = planPath[bot.planIndex];
+        const currentSpreadPt = currentTargetPt
+            ? getSpreadAttackWaypoint(bot, currentTargetPt, bot.planIndex >= planPath.length - 2)
+            : null;
+        const nextRoutePt = (bot.planIndex < planPath.length - 1) ? planPath[bot.planIndex + 1] : null;
+        const distToCenterWp = currentTargetPt ? Math.hypot(currentTargetPt.x - bot.x, currentTargetPt.y - bot.y) : Infinity;
+        const distToSpreadWp = currentSpreadPt ? Math.hypot(currentSpreadPt.x - bot.x, currentSpreadPt.y - bot.y) : Infinity;
+        const passedWpAlongLane = Boolean(
+            currentTargetPt && nextRoutePt &&
+            distToCenterWp < 165 &&
+            ((bot.x - currentTargetPt.x) * (nextRoutePt.x - currentTargetPt.x) +
+             (bot.y - currentTargetPt.y) * (nextRoutePt.y - currentTargetPt.y)) >= 0 &&
+            getMapLineOfSight(bot.x, bot.y, nextRoutePt.x, nextRoutePt.y)
+        );
         const wpInsideFire = currentTargetPt && world.firePatches.some(f =>
             f.life > 0.45 && Math.hypot(currentTargetPt.x - f.x, currentTargetPt.y - f.y) < (f.radius + 26)
         );
-        if (currentTargetPt && (Math.hypot(currentTargetPt.x - bot.x, currentTargetPt.y - bot.y) < 75 || wpInsideFire) && bot.planIndex < planPath.length - 1) {
+        if (currentTargetPt && (distToCenterWp < 75 || distToSpreadWp < 48 || passedWpAlongLane || wpInsideFire) && bot.planIndex < planPath.length - 1) {
             bot.planIndex++;
             bot.maxPlanIndex = Math.max(bot.maxPlanIndex, bot.planIndex);
         }
@@ -10951,8 +10964,9 @@ export function updateBotAI(bot, dt) {
     const distToIdleDest = Math.hypot(destinationPos.x - bot.x, destinationPos.y - bot.y);
     const continuingIdleWeave = Boolean(bot.tIdleWeaveUntil && world.gameTime < bot.tIdleWeaveUntil && distToIdleDest <= 46);
     if (!isIntentionalHoldAction &&
+        !bot.isFollowingPlanRoute &&
+        !bot.hasC4 &&
         bot.team === "T" && !c4State.isPlanted && !isTClockUnder20s && !isTPlantLockdown &&
-        !(bot.hasC4 && inAnySiteBox) &&
         bot.executePhase !== "PLANT_LOCK" &&
         (wantsToHoldPosition || distToIdleDest <= 18 || continuingIdleWeave)) {
         bot.tIdleWeaveUntil = world.gameTime + 0.35;
