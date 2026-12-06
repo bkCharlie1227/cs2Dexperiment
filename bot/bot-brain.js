@@ -4473,6 +4473,154 @@ function tryEvolvedSuspicionPrefire(bot, desiredLookAngle) {
     return aimAng;
 }
 
+// Fair 540-920px out-of-vision return fire using teammate mutual vision & fresh gunfire cues (no wallbang / no through-smoke)
+function trySuperRangeClueReturnFire(bot, dt) {
+    if (!bot || !bot.isBot || bot.isDead) return false;
+    if (isNearSpawn(bot.x, bot.y) || bot.isDefusing || bot.executePhase === "PLANT_LOCK" ||
+        bot.isReloading || bot.pendingUtilityThrow || bot.postThrowHoldState ||
+        (bot.blindTimer || 0) > 0.5 || (bot.equipTimer || 0) > 0 || isInsideSmoke(bot.x, bot.y, 12)) {
+        bot._superRangeBurst = null;
+        return false;
+    }
+
+    const wepKey = bot.getEquippedKey?.();
+    const wep = bot.getWeapon?.();
+    const isAWP = wepKey === "AWP";
+    const isLongGun = isAWP || wepKey === "DEAGLE" || wep?.category === "rifle";
+    if (!isLongGun) {
+        bot._superRangeBurst = null;
+        return false;
+    }
+    if (isAWP && ((bot.awpBoltTimer || 0) > 0 || bot.getCurrentClip() <= 0)) {
+        bot._superRangeBurst = null;
+        return false;
+    }
+    if (!isAWP && bot.getCurrentClip() <= 6) {
+        bot._superRangeBurst = null;
+        return false;
+    }
+
+    const now = world.gameTime;
+    const enemyTeam = bot.team === "CT" ? world.livingT : world.livingCT;
+    if (!enemyTeam || enemyTeam.length === 0) return false;
+
+    // 1. Gather best fair 540-920px clue (teammate live mutual vision > fresh enemy gunfire trace)
+    let target = null;
+    let bestScore = -Infinity;
+
+    const intelMap = bot.team === "CT" ? world.sharedEnemyIntelCT : world.sharedEnemyIntelT;
+    for (const id in (intelMap || {})) {
+        const intel = intelMap[id];
+        if (!intel || !intel.enemy || intel.enemy.isDead || intel.isSpotCleared) continue;
+        const age = now - intel.time;
+        if (age > 1.25) continue;
+        const ix = intel.x !== undefined ? intel.x : intel.enemy.x;
+        const iy = intel.y !== undefined ? intel.y : intel.enemy.y;
+        const d = Math.hypot(ix - bot.x, iy - bot.y);
+        if (d < 540 || d > 920) continue;
+        if (bot.team === "T" && !c4State.isPlanted && isTSideLaneDistraction(bot, { x: ix, y: iy })) continue;
+        if (isInsideSmoke(ix, iy, 12) || isSegmentObscuredBySmoke(bot.x, bot.y, ix, iy)) continue;
+        if (!getMapLineOfSight(bot.x, bot.y, ix, iy)) continue;
+
+        const score = 200 - age * 60 - d * 0.08;
+        if (score > bestScore) {
+            bestScore = score;
+            target = { x: ix, y: iy, dist: d, spread: 14, sourceTag: "MUTUAL_VISION_920" };
+        }
+    }
+
+    if (!target && bot.lastHeardSound && (now - bot.lastHeardSound.time) <= 1.0) {
+        const s = bot.lastHeardSound;
+        const isGun = s.type === "firing_trace" || s.type === "visual";
+        const validShooter = !s.shooter || (!s.shooter.isDead && s.shooter.team !== bot.team);
+        if (isGun && validShooter && !isHarmlessCourtyardMidSpam(bot, s.x, s.y, s.type)) {
+            const d = Math.hypot(s.x - bot.x, s.y - bot.y);
+            if (d >= 540 && d <= 920 &&
+                !(bot.team === "T" && !c4State.isPlanted && isTSideLaneDistraction(bot, { x: s.x, y: s.y })) &&
+                !isInsideSmoke(s.x, s.y, 12) &&
+                !isSegmentObscuredBySmoke(bot.x, bot.y, s.x, s.y) &&
+                getMapLineOfSight(bot.x, bot.y, s.x, s.y)) {
+                target = { x: s.x, y: s.y, dist: d, spread: 28, sourceTag: "GUNFIRE_CUE_920" };
+            }
+        }
+    }
+
+    if (!target) {
+        bot._superRangeBurst = null;
+        return false;
+    }
+
+    const baseAng = Math.atan2(target.y - bot.y, target.x - bot.x);
+    const mates = bot.team === "CT" ? world.livingCT : world.livingT;
+    const allyInLine = mates.some(m => {
+        if (!m || m === bot || m.isDead) return false;
+        const dMate = Math.hypot(m.x - bot.x, m.y - bot.y);
+        if (dMate >= target.dist) return false;
+        return Math.abs(normalizeAngle(Math.atan2(m.y - bot.y, m.x - bot.x) - baseAng)) < 0.20;
+    });
+    if (allyInLine) {
+        bot._superRangeBurst = null;
+        return false;
+    }
+
+    // 2. Manage disciplined SUPER-range burst state & cooldown
+    const activeBurst = bot._superRangeBurst;
+    const continuing = Boolean(
+        activeBurst &&
+        activeBurst.shotsLeft > 0 &&
+        now < activeBurst.expiresAt &&
+        Math.hypot(activeBurst.x - target.x, activeBurst.y - target.y) < 150
+    );
+
+    if (!continuing) {
+        if (now < (bot._superRangeCooldownUntil || 0)) return false;
+        const superMicro = getBotMicroGenes(bot, target.dist);
+        const shots = isAWP ? 1 : Math.max(1, Math.min(3, superMicro?.burstCap ?? 2));
+        const fuzzAng = rnd() * Math.PI * 2;
+        const fuzzDist = rnd() * target.spread;
+        bot._superRangeBurst = {
+            x: target.x + Math.cos(fuzzAng) * fuzzDist,
+            y: target.y + Math.sin(fuzzAng) * fuzzDist,
+            shotsLeft: shots,
+            sourceTag: target.sourceTag,
+            expiresAt: now + (isAWP ? 0.65 : 0.75)
+        };
+    }
+
+    const b = bot._superRangeBurst;
+    const aimAng = Math.atan2(b.y - bot.y, b.x - bot.x);
+    bot.isPatrolling = false;
+    bot.isSilentWalking = false;
+    bot.isCrouching = false;
+    bot.spotPeekPreAimUntil = now + 0.55;
+    brakeBot(bot, dt);
+    bot.angle = smoothRotateBotAngle(bot, aimAng, isAWP ? 14.5 : 13.5, dt, 13.0, true);
+
+    if (isAWP) {
+        bot.isScoped = true;
+        bot.scopeLevel = 2;
+    }
+
+    const alignTol = isAWP ? 0.08 : 0.14;
+    const nearlyStopped = Math.hypot(bot.vx || 0, bot.vy || 0) < 45;
+    if (nearlyStopped && Math.abs(normalizeAngle(aimAng - bot.angle)) < alignTol) {
+        const clipBefore = bot.getCurrentClip();
+        bot.isPrefiringProbe = true;
+        performAttack(bot, b.x, b.y, false);
+        bot.isPrefiringProbe = false;
+        if (bot.getCurrentClip() < clipBefore) {
+            onEvoPrefireProbe(bot, b.sourceTag);
+            b.shotsLeft -= 1;
+            if (b.shotsLeft <= 0) {
+                bot._superRangeBurst = null;
+                bot._superRangeCooldownUntil = now + (isAWP ? 2.2 : 1.35);
+            }
+        }
+    }
+
+    return true;
+}
+
 const PRESHOOT_AUTO_WEAPONS = new Set(["AK47", "M4A1", "MP5", "VECTOR"]);
 
 // Gathers dangerous/suspicious spots from THIS round first (where enemies killed teammates), then repeat hot spots
@@ -7201,7 +7349,11 @@ export function updateBotAI(bot, dt) {
         updatePreshootPeekController(bot, dt)) {
         return;
     }
- tryTacticalReload(bot);
+    if (!awpNeedsCoverNow && !isBombImminent && !isUnarmedC4Carrier && !urgentDefuseContest && !skipPreshootForDefuse && !isTClockUnder20s &&
+        trySuperRangeClueReturnFire(bot, dt)) {
+        return;
+    }
+    tryTacticalReload(bot);
 
     // First-priority cover retreat for AWP holders waiting on bolt cycle or reload (even after target dies/ducks)
     if (bot.getEquippedKey() === "AWP" && ((bot.awpBoltTimer || 0) > 0 || bot.isReloading) && !isBombImminent && !bot.isDefusing) {
