@@ -946,10 +946,14 @@ function countActiveMutations(b) {
 
 const MAX_EVOLUTION_CLEANS = 3;
 
-export function isGoldAscendedMode() {
-    if (!isEvolutionActive()) return false;
+export function getEvolutionStage() {
+    if (!isEvolutionActive()) return 0;
     const b = loadBrain();
-    return (b.evolutionCleans || 0) >= MAX_EVOLUTION_CLEANS;
+    return clamp(Math.floor(b.evolutionCleans || 0), 0, MAX_EVOLUTION_CLEANS);
+}
+
+export function isGoldAscendedMode() {
+    return getEvolutionStage() >= MAX_EVOLUTION_CLEANS;
 }
 
 export function isGoldApexBot(char) {
@@ -966,6 +970,12 @@ export function getEvolutionUIStatus() {
     const evolutionCleans = clamp(Math.floor(b.evolutionCleans || 0), 0, MAX_EVOLUTION_CLEANS);
     const isGoldAscended = evolutionCleans >= MAX_EVOLUTION_CLEANS;
     const isMaxed = activeMutations >= MAX_ACTIVE_MUTATIONS;
+    const STAGE_LABELS = [
+        'STAGE 0/3: AWAKENING',
+        'STAGE 1/3: SPATIAL PREDATOR',
+        'STAGE 2/3: TACTICAL COUNTERPLAY',
+        'STAGE 3/3: GOLD APEX'
+    ];
     return {
         generation: b.generation || 0,
         activeMutations,
@@ -973,6 +983,7 @@ export function getEvolutionUIStatus() {
         isMaxed,
         evolutionCleans,
         maxCleans: MAX_EVOLUTION_CLEANS,
+        stageLabel: STAGE_LABELS[evolutionCleans] || STAGE_LABELS[0],
         isGoldAscended,
         canEvolveNow: isMaxed && !isGoldAscended,
         totalMutations: b.totalMutations || 0,
@@ -1273,24 +1284,37 @@ function runRotatingGenreClean(b, isPostAscension = false) {
 }
 
 function consolidateAllPools(b, allowBottomCull = true) {
+    const cleanOpts = allowBottomCull
+        ? {
+            allowBottomCull: true,
+            cloneDist: 0.14,
+            floorRatio: 0.56,
+            trashFitnessCutoff: 0.45,
+            decayElites: false,
+            strictRules: true,
+            protectProbation: false,
+            protectWinnerFitness: 0.58,
+            minTrials: PROBATION_TRIALS
+        }
+        : false;
     let removed = 0;
-    removed += consolidateSinglePool(b.macro?.T, MACRO_CAP, allowBottomCull);
-    removed += consolidateSinglePool(b.macro?.CT, MACRO_CAP, allowBottomCull);
+    removed += consolidateSinglePool(b.macro?.T, MACRO_CAP, cleanOpts);
+    removed += consolidateSinglePool(b.macro?.CT, MACRO_CAP, cleanOpts);
     for (const rk of ROLE_KEYS) {
-        removed += consolidateSinglePool(b.roles?.[rk], ROLE_CAP, allowBottomCull);
+        removed += consolidateSinglePool(b.roles?.[rk], ROLE_CAP, cleanOpts);
     }
-    removed += consolidateSinglePool(b.situational?.POST_PLANT_T, POST_PLANT_CAP, allowBottomCull);
-    removed += consolidateSinglePool(b.situational?.RETAKE_CT, RETAKE_CAP, allowBottomCull);
-    removed += consolidateSinglePool(b.situational?.SMOKE_SURVIVAL, SMOKE_SURVIVAL_CAP, allowBottomCull);
+    removed += consolidateSinglePool(b.situational?.POST_PLANT_T, POST_PLANT_CAP, cleanOpts);
+    removed += consolidateSinglePool(b.situational?.RETAKE_CT, RETAKE_CAP, cleanOpts);
+    removed += consolidateSinglePool(b.situational?.SMOKE_SURVIVAL, SMOKE_SURVIVAL_CAP, cleanOpts);
     for (const bucket of ['CLOSE', 'MID', 'LONG']) {
-        removed += consolidateSinglePool(b.micro?.[bucket], MICRO_CAP, allowBottomCull);
+        removed += consolidateSinglePool(b.micro?.[bucket], MICRO_CAP, cleanOpts);
     }
-    removed += consolidateSinglePool(b.emergentRules, EMERGENT_RULE_CAP, allowBottomCull);
-    removed += consolidateSinglePool(b.ctDefuse, CT_DEFUSE_CAP, allowBottomCull);
-    removed += consolidateSinglePool(b.tPlant, T_PLANT_CAP, allowBottomCull);
-    removed += consolidateSinglePool(b.tAntiDefuse, T_ANTIDEFUSE_CAP, allowBottomCull);
-    removed += consolidateSinglePool(b.prefireProbe, PREFIRE_PROBE_CAP, allowBottomCull);
-    removed += consolidateSinglePool(b.smokePunish, SMOKE_PUNISH_CAP, allowBottomCull);
+    removed += consolidateSinglePool(b.emergentRules, EMERGENT_RULE_CAP, cleanOpts);
+    removed += consolidateSinglePool(b.ctDefuse, CT_DEFUSE_CAP, cleanOpts);
+    removed += consolidateSinglePool(b.tPlant, T_PLANT_CAP, cleanOpts);
+    removed += consolidateSinglePool(b.tAntiDefuse, T_ANTIDEFUSE_CAP, cleanOpts);
+    removed += consolidateSinglePool(b.prefireProbe, PREFIRE_PROBE_CAP, cleanOpts);
+    removed += consolidateSinglePool(b.smokePunish, SMOKE_PUNISH_CAP, cleanOpts);
 
     if (allowBottomCull) {
         removed += consolidateSpatialSpots(b, 200, 12);
@@ -1308,9 +1332,12 @@ export function runDoomEvolutionClean() {
     const removed = consolidateAllPools(b, true);
     b.evolutionCleans = clamp((b.evolutionCleans || 0) + 1, 1, MAX_EVOLUTION_CLEANS);
     b.hasReachedMaxMutations = false;
-    b.lastAdaptationNote = b.evolutionCleans >= MAX_EVOLUTION_CLEANS
-        ? 'APEX EVOLUTION COMPLETE — GOLD ENEMIES AWAKENED!'
-        : `EVOLVE CLEAN ${b.evolutionCleans}/${MAX_EVOLUTION_CLEANS} — Purged ${removed} redundant habits`;
+    const UNLOCK_NOTES = {
+        1: `EVOLVE 1/3 — SPATIAL PREDATOR UNLOCKED (Off-Angles & Hot-Angle Probes, purged ${removed})`,
+        2: `EVOLVE 2/3 — TACTICAL COUNTERPLAY UNLOCKED (4-Mode Counters & Objective Mindgames, purged ${removed})`,
+        3: 'APEX EVOLUTION 3/3 — GOLD APEX AWAKENED (Emergent Rules & Distilled Elites)!'
+    };
+    b.lastAdaptationNote = UNLOCK_NOTES[b.evolutionCleans] || `EVOLVE CLEAN ${b.evolutionCleans}/${MAX_EVOLUTION_CLEANS}`;
 
     try {
         if (typeof localStorage !== 'undefined') {
@@ -1334,6 +1361,32 @@ export function resetDoomEvolution() {
             localStorage.setItem(STORAGE_KEY, JSON.stringify(brain));
         }
     } catch (_) {}
+}
+
+export function resetDoomMutationsKeepGoldApex() {
+    const fresh = makeDefaultBrain();
+    fresh.evolutionCleans = MAX_EVOLUTION_CLEANS; // Keep Gold Apex (3/3)
+    fresh.hasReachedMaxMutations = false;
+    fresh.lastAdaptationNote = 'GOLD APEX (3/3) — Mutations reset for fresh distillation';
+    brain = fresh;
+
+    roundCtx.roundKey = null;
+    roundCtx.finalizedKey = null;
+    roundCtx.activeMacro = { T: null, CT: null };
+    roundCtx.activeSit = { POST_PLANT_T: null, RETAKE_CT: null, SMOKE_SURVIVAL: null };
+    roundCtx.activeCTDefuse = null;
+    roundCtx.activeTPlant = null;
+    roundCtx.activeTAntiDefuse = null;
+    roundCtx.activePrefireProbe = null;
+    roundCtx.activeSmokePunish = null;
+
+    try {
+        if (typeof localStorage !== 'undefined') {
+            localStorage.setItem(STORAGE_KEY, JSON.stringify(brain));
+        }
+    } catch (_) {}
+
+    return getEvolutionUIStatus();
 }
 
 function makeFreshRoundCTDefuse() {
@@ -1458,26 +1511,30 @@ function selectFromPool(pool, filterFn = null, currentRound = 0, probationLimit 
     if (!pool || pool.length === 0) return null;
     const candidates = filterFn ? pool.filter(filterFn) : pool;
     const list = candidates.length > 0 ? candidates : pool;
-    const isGold = (brain?.evolutionCleans || 0) >= MAX_EVOLUTION_CLEANS;
+    const stage = clamp(Math.floor(brain?.evolutionCleans || 0), 0, MAX_EVOLUTION_CLEANS);
+    const isGold = stage >= MAX_EVOLUTION_CLEANS;
     const effProbationLimit = isGold ? Math.max(probationLimit, GOLD_PROBATION_TRIALS) : probationLimit;
 
-    // Test active challenger steadily without letting untested genes drown out proven distilled elites
+    // Stage-scaled challenger testing: 28% (0/3) -> 22% (1/3) -> 18% (2/3) -> 14% single-challenger (3/3 Gold Apex)
     const probation = list.filter(s => (s.trials || 0) < effProbationLimit && (s.parentId || s.createdRound !== undefined));
-    const probationChance = isGold ? 0.18 : 0.24;
+    const probationChance = [0.28, 0.22, 0.18, 0.14][stage] ?? 0.22;
     if (probation.length > 0 && rnd() < probationChance) {
         probation.sort((a, b) => (a.trials || 0) - (b.trials || 0));
         return probation[0];
     }
 
-    const temp = isGold ? 7.5 : 5.5;
+    // Stage-scaled selection sharpness: builds steadily from exploratory (4.2) up to elite-locked Gold Apex (9.5)
+    const temp = [4.2, 5.6, 7.0, 9.5][stage] ?? 5.6;
     let totalWeight = 0;
     const weights = list.map(s => {
         const fit = s.fitness ?? 0.5;
         const usedRecently = (currentRound - (s.lastUsedRound ?? -99)) <= 1;
-        // Let proven winners repeat unless in-match counter penalties push the team to switch it up
-        const recentPenalty = usedRecently ? (fit >= 0.64 ? 0.90 : 0.76) : 1.0;
+        const recentPenalty = usedRecently
+            ? (isGold ? (fit >= 0.58 ? 0.94 : 0.72) : (fit >= 0.64 ? 0.88 : 0.74))
+            : 1.0;
+        const eliteBonus = (isGold && (s.trials || 0) >= effProbationLimit && fit >= 0.60) ? 0.08 : 0;
         const counterBonus = bonusFn ? clamp(bonusFn(s), -0.60, 0.55) : 0;
-        const effFit = clamp(fit + counterBonus, 0.05, 1.45);
+        const effFit = clamp(fit + eliteBonus + counterBonus, 0.05, 1.55);
         const w = Math.exp(effFit * temp) * recentPenalty;
         totalWeight += w;
         return w;
@@ -1722,6 +1779,7 @@ export function buildBotContextTags(bot, distToTarget = 320) {
 
 export function evaluateEmergentAction(bot, distToTarget = 320) {
     if (!isEvolutionActive() || !bot || !bot.isBot) return null;
+    if (getEvolutionStage() < 3) return null; // Unlocks at Stage 3/3 (Gold Apex)
     loadBrain();
     const ctxTags = buildBotContextTags(bot, distToTarget);
     const rules = brain.emergentRules || [];
@@ -1899,7 +1957,7 @@ export function getBotMicroGenes(bot, dist = 300) {
 }
 
 export function getDiscoveredOffAngleForBot(bot, refX, refY, maxDist = 420) {
-    if (!isEvolutionActive()) return null;
+    if (!isEvolutionActive() || getEvolutionStage() < 1) return null;
     const roleGene = getBotRoleGenes(bot);
     if (bot.team === 'T' && !c4State.isPlanted && world.livingT.length >= 2) {
         const tCall = world.tActiveTeamCall;
@@ -1926,7 +1984,7 @@ export function getDiscoveredOffAngleForBot(bot, refX, refY, maxDist = 420) {
 }
 
 export function getDiscoveredSniperSpotForBot(bot, refX, refY, maxDist = 640) {
-    if (!isEvolutionActive() || !bot) return null;
+    if (!isEvolutionActive() || !bot || getEvolutionStage() < 1) return null;
     loadBrain();
     const phase = c4State.isPlanted ? 'POST_PLANT' : 'PRE_PLANT';
     const pool = (brain.discoveredSpots || []).filter(sp =>
@@ -1939,9 +1997,8 @@ export function getDiscoveredSniperSpotForBot(bot, refX, refY, maxDist = 640) {
     if (pool.length === 0) return null;
     return selectFromPool(pool, null, brain.roundsProcessed, PROBATION_TRIALS);
 }
-
 export function getDiscoveredZonePockets(bot, refX, refY, maxDist = 520, limit = 2) {
-    if (!isEvolutionActive() || !bot) return [];
+    if (!isEvolutionActive() || !bot || getEvolutionStage() < 1) return [];
     loadBrain();
     const phase = c4State.isPlanted ? 'POST_PLANT' : 'PRE_PLANT';
     const isAWP = bot.getEquippedKey?.() === 'AWP' || bot.archetype === 'AWPER';
@@ -1998,8 +2055,8 @@ export function getEffectiveRetakeConfig() {
     };
 }
 
-// CT-specific defuse decision genome (Fake vs. Insist-Stick on Teammate Cover or Far Enemy)
-export function getActiveCTDefuseTactic() {
+// CT-specific defuse decision genome (Fake vs. Insist-Stick on Teammate Cover or Far Enemy — deploys at Stage 2/3+)
+export function getActiveCTDefuseTactic(forTelemetry = false) {
     if (!isEvolutionActive()) return null;
     ensureRoundContextStarted();
     loadBrain();
@@ -2008,14 +2065,15 @@ export function getActiveCTDefuseTactic() {
         roundCtx.activeCTDefuse = chosen;
         if (chosen) chosen.lastUsedRound = brain.roundsProcessed;
     }
+    if (!forTelemetry && getEvolutionStage() < 2) return null;
     return roundCtx.activeCTDefuse;
 }
 
 export function onEvoCTDefuseDecision(bot, tactic, reason = '') {
     if (!isEvolutionActive() || !bot || bot.team !== 'CT') return;
-    const ctdGene = getActiveCTDefuseTactic();
+    const ctdGene = getActiveCTDefuseTactic(true);
     roundCtx.ctDefuse.attempted = true;
-    if (isEvolvedMutation(ctdGene)) {
+    if (getEvolutionStage() >= 2 && isEvolvedMutation(ctdGene)) {
         triggerBotMutationPopup(bot, 'CT', 'ACTIVATED', `CTD_${ctdGene.id}`);
     }
 
@@ -2029,8 +2087,8 @@ export function onEvoCTDefuseDecision(bot, tactic, reason = '') {
     }
 }
 
-// T-specific plant timing & fake-plant bait genome
-export function getActiveTPlantTactic() {
+// T-specific plant timing & fake-plant bait genome (deploys at Stage 2/3+)
+export function getActiveTPlantTactic(forTelemetry = false) {
     if (!isEvolutionActive()) return null;
     ensureRoundContextStarted();
     loadBrain();
@@ -2039,14 +2097,15 @@ export function getActiveTPlantTactic() {
         roundCtx.activeTPlant = chosen;
         if (chosen) chosen.lastUsedRound = brain.roundsProcessed;
     }
+    if (!forTelemetry && getEvolutionStage() < 2) return null;
     return roundCtx.activeTPlant;
 }
 
 export function onEvoTPlantDecision(bot, tactic, reason = '') {
     if (!isEvolutionActive() || !bot || bot.team !== 'T') return;
-    const tplGene = getActiveTPlantTactic();
+    const tplGene = getActiveTPlantTactic(true);
     roundCtx.tPlant.attempted = true;
-    if (isEvolvedMutation(tplGene) && tactic !== 'PLANT_COMPLETE') {
+    if (getEvolutionStage() >= 2 && isEvolvedMutation(tplGene) && tactic !== 'PLANT_COMPLETE') {
         triggerBotMutationPopup(bot, 'T', 'ACTIVATED', `TPL_${tplGene.id}`);
     }
 
@@ -2061,8 +2120,8 @@ export function onEvoTPlantDecision(bot, tactic, reason = '') {
     }
 }
 
-// T-specific anti-defuse genome (delay vs. scare-peek vs. commit + smoke-spray offset/sweep)
-export function getActiveTAntiDefuseTactic() {
+// T-specific anti-defuse genome (delay vs. scare-peek vs. commit + smoke-spray offset/sweep — deploys at Stage 2/3+)
+export function getActiveTAntiDefuseTactic(forTelemetry = false) {
     if (!isEvolutionActive()) return null;
     ensureRoundContextStarted();
     loadBrain();
@@ -2071,14 +2130,15 @@ export function getActiveTAntiDefuseTactic() {
         roundCtx.activeTAntiDefuse = chosen;
         if (chosen) chosen.lastUsedRound = brain.roundsProcessed;
     }
+    if (!forTelemetry && getEvolutionStage() < 2) return null;
     return roundCtx.activeTAntiDefuse;
 }
 
 export function onEvoTAntiDefuseAction(bot, actionType) {
     if (!isEvolutionActive() || !bot || bot.team !== 'T') return;
-    const tadGene = getActiveTAntiDefuseTactic();
+    const tadGene = getActiveTAntiDefuseTactic(true);
     roundCtx.tAntiDefuse.contested = true;
-    if (isEvolvedMutation(tadGene)) {
+    if (getEvolutionStage() >= 2 && isEvolvedMutation(tadGene)) {
         triggerBotMutationPopup(bot, 'T', 'ACTIVATED', `TAD_${tadGene.id}`);
     }
     bot._evoLastAntiDefuseTime = world.gameTime;
@@ -2091,8 +2151,8 @@ export function onEvoTAntiDefuseAction(bot, actionType) {
     }
 }
 
-// Suspicion Pre-Fire & Player Hot-Angle Probe genome
-export function getActivePrefireProbeTactic() {
+// Suspicion Pre-Fire & Hot-Angle Probe genome (deploys at Stage 1/3+)
+export function getActivePrefireProbeTactic(forTelemetry = false) {
     if (!isEvolutionActive()) return null;
     ensureRoundContextStarted();
     loadBrain();
@@ -2101,11 +2161,12 @@ export function getActivePrefireProbeTactic() {
         roundCtx.activePrefireProbe = chosen;
         if (chosen) chosen.lastUsedRound = brain.roundsProcessed;
     }
+    if (!forTelemetry && getEvolutionStage() < 1) return null;
     return roundCtx.activePrefireProbe;
 }
 
 export function getEvolvedHotAngleTarget(bot, maxRange = null, forwardAxis = null) {
-    if (!isEvolutionActive() || !bot || !bot.isBot) return null;
+    if (!isEvolutionActive() || !bot || !bot.isBot || getEvolutionStage() < 1) return null;
     const gene = getActivePrefireProbeTactic();
     if (!gene) return null;
     loadBrain();
@@ -2142,7 +2203,7 @@ export function getEvolvedHotAngleTarget(bot, maxRange = null, forwardAxis = nul
 
 export function onEvoPrefireProbe(bot, sourceTag = 'HOT_ANGLE') {
     if (!isEvolutionActive() || !bot || !bot.isBot) return;
-    const gene = getActivePrefireProbeTactic();
+    const gene = getActivePrefireProbeTactic(true);
     roundCtx.prefireProbe.probesMade += 1;
     bot._evoLastProbeTime = world.gameTime;
     bot._evoLastProbeSource = sourceTag;
@@ -2184,7 +2245,7 @@ function findOrCreatePrefireSpot(side, x, y, createIfMissing = false) {
 }
 
 export function getEvoPrefireSpotProfile(bot, x, y) {
-    if (!isEvolutionActive() || !bot || !bot.isBot) {
+    if (!isEvolutionActive() || !bot || !bot.isBot || getEvolutionStage() < 2) {
         return { sprayability: 0.55, preferredBurst: 6, chanceMod: 0, isLearned: false };
     }
     const spot = findOrCreatePrefireSpot(bot.team, x, y, false);
@@ -2292,7 +2353,7 @@ function applyCounterplayModeUpdate(spot, modeKey, outcomeFit, posCandidate = nu
 }
 
 export function getEvoSpotCounterplay(bot, enemyX, enemyY) {
-    if (!isEvolutionActive() || !bot || !bot.isBot || !Number.isFinite(enemyX) || !Number.isFinite(enemyY)) {
+    if (!isEvolutionActive() || !bot || !bot.isBot || getEvolutionStage() < 2 || !Number.isFinite(enemyX) || !Number.isFinite(enemyY)) {
         return null;
     }
     const spot = findOrCreateCounterplaySpot(bot.team, enemyX, enemyY, false);
@@ -2369,7 +2430,7 @@ export function onEvoSpotCounterplayStart(bot, enemyX, enemyY, mode = 'PREAIM_OF
 }
 
 // Smoke-Spark Containment & Punish genome (timing, HE/Molotov rim placement & shoot-vs-hold discipline)
-export function getActiveSmokePunishTactic(bot = null, markAttempt = false) {
+export function getActiveSmokePunishTactic(bot = null, markAttempt = false, forTelemetry = false) {
     if (!isEvolutionActive()) return null;
     ensureRoundContextStarted();
     loadBrain();
@@ -2383,11 +2444,12 @@ export function getActiveSmokePunishTactic(bot = null, markAttempt = false) {
         roundCtx.smokePunish.attempted = true;
         if (bot) {
             bot._evoSmokePunishCfg = active;
-            if (isEvolvedMutation(active)) {
+            if (getEvolutionStage() >= 3 && isEvolvedMutation(active)) {
                 triggerBotMutationPopup(bot, 'GEN', 'ACTIVATED', `SPU_${active.id}`);
             }
         }
     }
+    if (!forTelemetry && getEvolutionStage() < 3) return null;
     return active;
 }
 
@@ -2512,7 +2574,7 @@ export function recordContactTimingObservation(observerTeam, enemy, x, y) {
 }
 
 export function getProactiveCounterContactTarget(bot, roundElapsed) {
-    if (!isEvolutionActive() || !bot || !bot.isBot || c4State.isPlanted) return null;
+    if (!isEvolutionActive() || !bot || !bot.isBot || c4State.isPlanted || getEvolutionStage() < 2) return null;
     ensureRoundContextStarted();
     loadBrain();
 
@@ -4541,65 +4603,40 @@ function finalizeRoundReflection() {
         }
     }
 
-    // Background rehearsal ONLY pre-ascension while climbing to cap (disabled post-ascension so Gold Apex pools learn strictly from real combat)
-    if (!isPostAscension && !capLocked) {
-        const graduateProbation = (pool, cap, limit = PROBATION_TRIALS) => {
-            if (!Array.isArray(pool) || pool.length >= cap) return;
+    // Real-experience-first pre-ascension climb: core combat pools (Macro, Roles, Micro) NEVER fake-rehearse;
+    // only genuinely rare/stage-locked pools get a slow 1-in-3-round trickle so progression never soft-locks
+    if (!isPostAscension && !capLocked && brain.roundsProcessed % 3 === 0) {
+        const trickleRarePool = (pool, cap, mutateFn, tags, popupTeam, popupAccent, limit = PROBATION_TRIALS) => {
+            if (!Array.isArray(pool) || pool.length >= cap) return false;
             const prob = pool.find(s => (s.trials || 0) < limit && (s.parentId || s.createdRound !== undefined));
             if (prob) {
                 prob.trials = Number(((prob.trials || 0) + 1.0).toFixed(2));
-                // Never flatten a child that already earned a strong real-combat score back down toward 0.50
-                if ((prob.fitness ?? 0.5) < 0.52) {
-                    prob.fitness = Number((prob.fitness * 0.92 + 0.50 * 0.08).toFixed(3));
-                }
-            }
-        };
-
-        const rehearsePoolIfUnderCap = (pool, cap, mutateFn, activeRef, tags, popupTeam, popupAccent, limit = PROBATION_TRIALS) => {
-            if (!Array.isArray(pool) || pool.length >= cap) return;
-            graduateProbation(pool, cap, limit);
-            if (activeRef && (activeRef.trials || 0) < limit) {
-                activeRef.trials = Number(((activeRef.trials || 0) + 1.0).toFixed(2));
             }
             const m = evolvePool(pool, cap, mutateFn, tags, limit);
             if (m) {
                 newestNote = m.note;
                 triggerTeamMutationPopup(popupTeam, popupAccent, 'GENERATED', `GEN_${m.id}`);
+                return true;
             }
+            return false;
         };
 
-        // Prevent probation deadlocks in Macro, Roles, Micro, and Emergent Rules while below cap
-        rehearsePoolIfUnderCap(brain.macro.T, MACRO_CAP, mutateMacro, roundCtx.activeMacro.T, roundCtx.failureTags.T, 'T', 'T');
-        rehearsePoolIfUnderCap(brain.macro.CT, MACRO_CAP, mutateMacro, roundCtx.activeMacro.CT, roundCtx.failureTags.CT, 'CT', 'CT');
-        for (const rk of ROLE_KEYS) {
-            const roleTags = rk === 'AWPER'
-                ? [...(roundCtx.awpFailureTags || []), ...(roundCtx.failureTagsByRole?.[rk] || [])]
-                : (roundCtx.failureTagsByRole?.[rk] || []);
-            rehearsePoolIfUnderCap(brain.roles[rk], ROLE_CAP, mutateRole(rk), null, roleTags, 'BOTH', 'GEN');
-        }
-        for (const bucket of ['CLOSE', 'MID', 'LONG']) {
-            graduateProbation(brain.micro[bucket], MICRO_CAP, MICRO_PROBATION_TRIALS);
-        }
-        graduateProbation(brain.emergentRules, EMERGENT_RULE_CAP, MICRO_PROBATION_TRIALS);
+        const rareCandidates = [
+            [brain.emergentRules, EMERGENT_RULE_CAP, mutateEmergentRule, allTags, 'BOTH', 'GEN', MICRO_PROBATION_TRIALS],
+            [brain.situational.POST_PLANT_T, POST_PLANT_CAP, mutateSituational('POST_PLANT_T'), roundCtx.failureTags.T, 'T', 'T', PROBATION_TRIALS],
+            [brain.situational.RETAKE_CT, RETAKE_CAP, mutateSituational('RETAKE_CT'), roundCtx.failureTags.CT, 'CT', 'CT', PROBATION_TRIALS],
+            [brain.ctDefuse, CT_DEFUSE_CAP, mutateCTDefuse, roundCtx.failureTags.CT, 'CT', 'CT', PROBATION_TRIALS],
+            [brain.tPlant, T_PLANT_CAP, mutateTPlant, roundCtx.failureTags.T, 'T', 'T', PROBATION_TRIALS],
+            [brain.tAntiDefuse, T_ANTIDEFUSE_CAP, mutateTAntiDefuse, roundCtx.failureTags.T, 'T', 'T', PROBATION_TRIALS],
+            [brain.prefireProbe, PREFIRE_PROBE_CAP, mutatePrefireProbe, allTags, 'BOTH', 'GEN', PROBATION_TRIALS],
+            [brain.smokePunish, SMOKE_PUNISH_CAP, mutateSmokePunish, allTags, 'BOTH', 'GEN', PROBATION_TRIALS]
+        ].filter(entry => Array.isArray(entry[0]) && entry[0].length < entry[1]);
 
-        if (!(c4State.isPlanted || c4State.plantSite)) {
-            rehearsePoolIfUnderCap(brain.situational.POST_PLANT_T, POST_PLANT_CAP, mutateSituational('POST_PLANT_T'), roundCtx.activeSit.POST_PLANT_T, roundCtx.failureTags.T, 'T', 'T');
-            rehearsePoolIfUnderCap(brain.situational.RETAKE_CT, RETAKE_CAP, mutateSituational('RETAKE_CT'), roundCtx.activeSit.RETAKE_CT, roundCtx.failureTags.CT, 'CT', 'CT');
-        }
-        if (!roundCtx.ctDefuse?.attempted) {
-            rehearsePoolIfUnderCap(brain.ctDefuse, CT_DEFUSE_CAP, mutateCTDefuse, roundCtx.activeCTDefuse, roundCtx.failureTags.CT, 'CT', 'CT');
-        }
-        if (!roundCtx.tPlant?.attempted) {
-            rehearsePoolIfUnderCap(brain.tPlant, T_PLANT_CAP, mutateTPlant, roundCtx.activeTPlant, roundCtx.failureTags.T, 'T', 'T');
-        }
-        if (!roundCtx.tAntiDefuse?.contested) {
-            rehearsePoolIfUnderCap(brain.tAntiDefuse, T_ANTIDEFUSE_CAP, mutateTAntiDefuse, roundCtx.activeTAntiDefuse, roundCtx.failureTags.T, 'T', 'T');
-        }
-        if ((roundCtx.prefireProbe?.probesMade || 0) === 0) {
-            rehearsePoolIfUnderCap(brain.prefireProbe, PREFIRE_PROBE_CAP, mutatePrefireProbe, roundCtx.activePrefireProbe, allTags, 'BOTH', 'GEN');
-        }
-        if (!roundCtx.smokePunish?.attempted) {
-            rehearsePoolIfUnderCap(brain.smokePunish, SMOKE_PUNISH_CAP, mutateSmokePunish, roundCtx.activeSmokePunish, allTags, 'BOTH', 'GEN');
+        // Advance at most 2 under-cap rare pools every 3 rounds so real matches drive the majority of mutations
+        for (let rIdx = 0; rIdx < Math.min(2, rareCandidates.length); rIdx++) {
+            const pickIdx = (brain.roundsProcessed + rIdx) % rareCandidates.length;
+            const [pool, cap, fn, tags, pTeam, pAccent, lim] = rareCandidates[pickIdx];
+            trickleRarePool(pool, cap, fn, tags, pTeam, pAccent, lim);
         }
     }
 
@@ -4638,8 +4675,8 @@ function finalizeRoundReflection() {
 
     for (const bucket of ['CLOSE', 'MID', 'LONG']) {
         const pool = brain.micro[bucket];
-        // Light rehearsal ONLY pre-ascension while a rare range bucket (e.g. CLOSE/LONG) is still below cap
-        if (!isPostAscension && !capLocked && Array.isArray(pool) && pool.length < MICRO_CAP && brain.roundsProcessed % 2 === 0) {
+        // Light trickle ONLY for rare CLOSE/LONG buckets every 4 rounds if below cap (MID always learns purely from combat)
+        if (!isPostAscension && !capLocked && bucket !== 'MID' && Array.isArray(pool) && pool.length < MICRO_CAP && brain.roundsProcessed % 4 === 0) {
             const prob = pool.find(s => (s.trials || 0) < MICRO_PROBATION_TRIALS && (s.parentId || s.createdRound !== undefined));
             if (prob) {
                 prob.trials = Number(((prob.trials || 0) + 0.75).toFixed(2));
@@ -4691,16 +4728,17 @@ export function syncEvolutionRoundState() {
         getActiveSituationalTactic('SMOKE_SURVIVAL');
         getActiveSituationalTactic('POST_PLANT_T');
         getActiveSituationalTactic('RETAKE_CT');
-        getActiveCTDefuseTactic();
-        getActiveTPlantTactic();
-        getActiveTAntiDefuseTactic();
-        getActivePrefireProbeTactic();
-        getActiveSmokePunishTactic();
+        getActiveCTDefuseTactic(true);
+        getActiveTPlantTactic(true);
+        getActiveTAntiDefuseTactic(true);
+        getActivePrefireProbeTactic(true);
+        getActiveSmokePunishTactic(null, false, true);
     }
 }
 
 if (typeof window !== 'undefined') {
     window._getEvoSmokePunishCfg = (bot) => getActiveSmokePunishTactic(bot, true);
+    window.resetDoomMutationsKeepGoldApex = resetDoomMutationsKeepGoldApex;
     window.getBotEvolutionReport = () => {
         const b = loadBrain();
         console.log('=== DOOM BOT EVOLUTION REPORT ===', {
