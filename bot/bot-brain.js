@@ -2101,6 +2101,7 @@ function updateAreaControlZone(bot, zoneKey, dt, zoneTable = AREA_CONTROL_ZONES)
     if (!isAWP && distToPocket <= 34) {
         const keepHiddenPt = { x: pocket.watchX, y: pocket.watchY };
         const coverFootwork = getDefenseADStrafeDest(bot, { x: pocket.x, y: pocket.y }, effectiveCoverLook, dt, 24, false, keepHiddenPt);
+        const movedFromAnchor = Math.hypot(coverFootwork.x - pocket.x, coverFootwork.y - pocket.y) > 2;
         return {
             dest: coverFootwork,
             lookAngle: effectiveCoverLook,
