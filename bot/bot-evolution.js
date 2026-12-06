@@ -988,7 +988,7 @@ const STAGE_RIGOR = [
         emaEarly: 0.20, emaMature: 0.12,
         trashCutoff: 0.43, cloneDist: 0.12, floorRatio: 0.60, cleanEvery: 8
     },
-    {{ // 3/3 — Gold Apex (5-trial single-challenger A/B distillation, elite-only execution)
+    { // 3/3 — Gold Apex (5-trial single-challenger A/B distillation, elite-only execution)
         label: 'STAGE 3/3: GOLD APEX',
         minTrials: GOLD_PROBATION_TRIALS, maxProbation: 1, parentTopK: 2,
         probationChance: 0.12, temp: 9.5, activeFloor: 0.50,
