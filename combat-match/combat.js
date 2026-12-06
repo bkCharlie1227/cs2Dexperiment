@@ -1169,19 +1169,10 @@ export function updateBullets(dt) {
             const hitY = b.y + (nextY - b.y) * t;
             let finalDmg = b.damage;
 
-            if (b.startX !== undefined && b.startY !== undefined) {
+            if (!b.isAWP && b.startX !== undefined && b.startY !== undefined) {
                 const travelDist = Math.hypot(hitX - b.startX, hitY - b.startY);
-
-                if (!b.isAWP && b.rangeModifier && b.rangeModifier < 1.0) {
-                    finalDmg *= Math.pow(b.rangeModifier, travelDist / 500.0);
-                }
-
-                const vRange = b.visionRange || FIXED_VISION_RANGE;
-                if (!b.isAWP && travelDist > vRange) {
-                    const excessDist = travelDist - vRange;
-                    const fogMult = Math.max(0.20, 1.0 - (excessDist / 300.0) * 0.80);
-                    finalDmg *= fogMult;
-                }
+                const reduction = Math.min(0.95, travelDist * 0.004);
+                finalDmg *= (1 - reduction);
             }
 
             const killed = target.takeDamage(finalDmg, b.owner, isHeadshot, b.weaponName);
