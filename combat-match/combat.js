@@ -1174,8 +1174,8 @@ export function updateBullets(dt) {
                 const vRange = b.visionRange || FIXED_VISION_RANGE;
                 if (travelDist > vRange) {
                     const excessDist = travelDist - vRange;
-                    const rate = isHeadshot ? 0.036 : 0.008;
-                    const maxReduction = isHeadshot ? 0.85 : 0.85;
+                    const rate = isHeadshot ? 0.054 : 0.012;
+                    const maxReduction = isHeadshot ? 0.90 : 0.90;
                     const reduction = Math.min(maxReduction, excessDist * rate);
                     finalDmg *= (1 - reduction);
                 }
