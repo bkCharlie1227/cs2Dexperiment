@@ -3160,6 +3160,7 @@ export function tryAreaEffectUtilityOnSpot(bot, spot, preferScreenSmoke = false)
     if (runTracked('UTIL_FLUSH', () => tryAreaSplash("HEGRENADE", 4, 105, 2.5))) return true;
     if (runTracked('SMOKE_SCREEN', trySmokeScreen)) return true;
     return false;
+}
 
 function tryFlushSuspiciousSpot(bot) {
     if (!bot || bot.isDead) return false;
