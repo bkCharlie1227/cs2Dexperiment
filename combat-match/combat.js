@@ -549,37 +549,39 @@ export function performAttack(attacker, targetX, targetY, isRightClick = false) 
         dualSide = attacker._dualFireLeft ? "left" : "right";
     }
     const rawMuzzle = getWeaponMuzzleWorldPos(attacker, dualSide, true);
-    const muzzleReach = Math.hypot(rawMuzzle.x - attacker.x, rawMuzzle.y - attacker.y);
-    const distToTarget = Math.hypot(targetX - attacker.x, targetY - attacker.y);
+    const barrelDirX = Math.cos(rawMuzzle.angle);
+    const barrelDirY = Math.sin(rawMuzzle.angle);
+    const forwardReach = Math.max(0, (rawMuzzle.x - attacker.x) * barrelDirX + (rawMuzzle.y - attacker.y) * barrelDirY);
+    const targetForwardProj = (targetX - attacker.x) * barrelDirX + (targetY - attacker.y) * barrelDirY;
     const muzzleBodyClear = !checkWallCollision(rawMuzzle.x, rawMuzzle.y, 2) &&
         getMapLineOfSight(attacker.x, attacker.y, rawMuzzle.x, rawMuzzle.y);
-    const botShotLineClear = !attacker.isBot || (
-        distToTarget > muzzleReach + 12 &&
-        (!getMapLineOfSight(attacker.x, attacker.y, targetX, targetY) ||
-            getMapLineOfSight(rawMuzzle.x, rawMuzzle.y, targetX, targetY))
-    );
-    const hasClearMuzzle = muzzleBodyClear && botShotLineClear;
+    const pastPointBlankTarget = attacker.isBot && targetForwardProj > 0 && targetForwardProj < (forwardReach + 6);
 
     let muzzleX = rawMuzzle.x;
     let muzzleY = rawMuzzle.y;
-    if (!hasClearMuzzle) {
-        const fallbackAng = attacker.isBot
-            ? Math.atan2(targetY - attacker.y, targetX - attacker.x)
-            : attacker.angle;
-        const shortX = attacker.x + Math.cos(fallbackAng) * Math.min(16, distToTarget * 0.5);
-        const shortY = attacker.y + Math.sin(fallbackAng) * Math.min(16, distToTarget * 0.5);
-        const shortClear = !checkWallCollision(shortX, shortY, 2) &&
-            getMapLineOfSight(attacker.x, attacker.y, shortX, shortY) &&
-            (!attacker.isBot ||
-                !getMapLineOfSight(attacker.x, attacker.y, targetX, targetY) ||
-                getMapLineOfSight(shortX, shortY, targetX, targetY));
-        muzzleX = shortClear ? shortX : attacker.x;
-        muzzleY = shortClear ? shortY : attacker.y;
+    if (!muzzleBodyClear || pastPointBlankTarget) {
+        // Slide strictly backward along the gun barrel's straight line so shots never leave the barrel axis
+        const minBack = pastPointBlankTarget ? Math.max(0, forwardReach - Math.max(6, targetForwardProj - 6)) : 4;
+        let foundOnBarrel = false;
+        for (let back = minBack; back <= forwardReach; back += 4) {
+            const cx = rawMuzzle.x - barrelDirX * back;
+            const cy = rawMuzzle.y - barrelDirY * back;
+            if (!checkWallCollision(cx, cy, 2) && getMapLineOfSight(attacker.x, attacker.y, cx, cy)) {
+                muzzleX = cx;
+                muzzleY = cy;
+                foundOnBarrel = true;
+                break;
+            }
+        }
+        if (!foundOnBarrel) {
+            muzzleX = attacker.x;
+            muzzleY = attacker.y;
+        }
     }
 
     let baseAngle;
-    if (attacker === world.player && wepKey === "DUALIES") {
-        // Aim both left & right Dual Berettas barrels onto the dynamic crosshair intercept
+    if (wepKey === "DUALIES") {
+        // Aim both left & right Dual Berettas barrels onto the straight forward intercept for both player and bots
         const leftM = getWeaponMuzzleWorldPos(attacker, "left", true);
         const rightM = getWeaponMuzzleWorldPos(attacker, "right", true);
         const midX = (leftM.x + rightM.x) * 0.5;
@@ -590,11 +592,9 @@ export function performAttack(attacker, targetX, targetY, isRightClick = false) 
         const aimX = midX + dirX * forwardDist;
         const aimY = midY + dirY * forwardDist;
         baseAngle = Math.atan2(aimY - muzzleY, aimX - muzzleX);
-    } else if (attacker === world.player) {
-        // Single-barrel weapons fire straight along the calibrated firing-spot ray through the crosshair
-        baseAngle = rawMuzzle.angle;
     } else {
-        baseAngle = Math.atan2(targetY - muzzleY, targetX - muzzleX);
+        // Single-barrel weapons fire straight along the gun barrel ray for both player and bots
+        baseAngle = rawMuzzle.angle;
     }
 
     const pattern = SPRAY_PATTERNS[wepKey];
