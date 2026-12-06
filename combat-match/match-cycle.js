@@ -39,7 +39,7 @@ import {
 import { getLineOfSight, getMapLineOfSight } from '../js-map-physics/map-physics.js';
 import { WEAPONS } from './weapon-behavior.js';
 import { Character } from './character.js';
-import { getActiveCTCall, isGoldApexBot } from '../bot/bot-evolution.js';
+import { getActiveCTCall, isGoldApexBot, syncEvolutionRoundState } from '../bot/bot-evolution.js';
 import { buildExpertFinisherData } from '../expert-soul-harvest.js';
 import { buildHardCaughtFinisherData } from '../hard-caught.js';
 
@@ -286,6 +286,7 @@ export function startPracticeMatch(selectedTeam = "CT") {
     c4State.carrier = null;
     c4State.isDropped = false;
     c4State.isPlanted = false;
+    c4State.plantSite = null;
     c4State.plantProgress = 0;
     c4State.defuseProgress = 0;
     c4State.designatedDefuser = null;
@@ -590,6 +591,7 @@ export function startRound() {
     c4State.carrier = null;
     c4State.isDropped = false;
     c4State.isPlanted = false;
+    c4State.plantSite = null;
     c4State.timer = C4_DETONATION_TIME;
     c4State.plantProgress = 0;
     c4State.defuseProgress = 0;
@@ -709,7 +711,7 @@ export function startRound() {
         t.executePhase = "BREACH";
         t.assemblyTimer = 0;
         t.siteObjectiveLock = true;
-        const useAlphaRoute = t.squadGroup === "ALPHA" || !activeStrat.isSplit;
+        const useAlphaRoute = t.hasC4 || t.squadGroup === "ALPHA" || !activeStrat.isSplit;
         const planPath = useAlphaRoute ? activeStrat.carrierRoute : activeStrat.supportRoute;
         t.planIndex = getClosestRouteIndex(t.x, t.y, planPath);
         t.maxPlanIndex = t.planIndex;
@@ -751,6 +753,7 @@ export function endRound(winningTeam, reasonText, force = false) {
     }
 
     distributeEconomyRewards(winningTeam);
+    syncEvolutionRoundState();
 
     clearPendingRoundTimeout();
     pendingRoundTimeout = setTimeout(() => {
