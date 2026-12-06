@@ -9894,8 +9894,8 @@ export function updateBotAI(bot, dt) {
             const isCloseKillerGunfire = Boolean(
                 bot.lastHeardSound &&
                 (bot.lastHeardSound.type === "firing_trace" || bot.lastHeardSound.type === "visual") &&
-                (world.gameTime - bot.lastHeardSound.time < 1.8) &&
-                Math.hypot(bot.lastHeardSound.x - bot.x, bot.lastHeardSound.y - bot.y) <= 550
+                (world.gameTime - bot.lastHeardSound.time < 2.4) &&
+                Math.hypot(bot.lastHeardSound.x - bot.x, bot.lastHeardSound.y - bot.y) <= 760
             );
             if (!destinationPos && bot.lastHeardSound && !skipHuntForPlant && !isPrePlantC4Carrier &&
                 (isCloseKillerGunfire || !(bot.team === "T" && !c4State.isPlanted && world.livingT.length <= 4))) {
@@ -10118,8 +10118,40 @@ export function updateBotAI(bot, dt) {
                         desiredLookAngle = aimWatchAng;
                         bot.macroGoal = { type: "SOUND_OFFANGLE", x: anchorPt.x, y: anchorPt.y, lookAngle: aimWatchAng, until: world.gameTime + 1.4 };
                     } else if (isGunfireTrace || isTSideLaneDistraction(bot, { x: threatX, y: threatY })) {
-                        // Only pre-aim if there is a real visible contact point (never stare into a separating wall)
-                        if (lookAng !== null) desiredLookAngle = lookAng;
+                        // Peel 1-2 closest non-carrier Ts to form a counter-attack / crossfire against a flank shooter
+                        const canPeelCounterAttack = bot.team === "T" &&
+                            !c4State.isPlanted &&
+                            !bot.hasC4 &&
+                            isGunfireTrace &&
+                            soundDist <= 760 &&
+                            matchState.roundTimer > 22.0;
+
+                        let assignedFlankPeel = false;
+                        if (canPeelCounterAttack) {
+                            const peelCandidates = world.livingT
+                                .filter(t => t && t.isBot && !t.isDead && !t.hasC4 && t.executePhase !== "PLANT_LOCK")
+                                .sort((a, b) => Math.hypot(threatX - a.x, threatY - a.y) - Math.hypot(threatX - b.x, threatY - b.y));
+                            const maxPeelers = peelCandidates.length >= 3 ? 2 : 1;
+                            const myPeelRank = peelCandidates.indexOf(bot);
+
+                            if (myPeelRank !== -1 && myPeelRank < maxPeelers) {
+                                assignedFlankPeel = true;
+                                const crossPlan = findCrossfireSupportAngle(bot, { x: threatX, y: threatY }, peelCandidates[0] !== bot ? peelCandidates[0] : null);
+                                const attackDest = crossPlan
+                                    ? { x: crossPlan.x, y: crossPlan.y }
+                                    : { x: threatX, y: threatY };
+                                const attackLook = crossPlan
+                                    ? crossPlan.lookAngle
+                                    : (lookAng ?? Math.atan2(threatY - bot.y, threatX - bot.x));
+                                destinationPos = attackDest;
+                                desiredLookAngle = attackLook;
+                                bot.macroGoal = { type: "SUPPORT", x: attackDest.x, y: attackDest.y, lookAngle: attackLook, until: world.gameTime + 1.8 };
+                            }
+                        }
+
+                        if (!assignedFlankPeel && lookAng !== null) {
+                            desiredLookAngle = lookAng;
+                        }
                     } else {
                         destinationPos = { x: threatX, y: threatY };
                         bot.macroGoal = { type: "SOUND", x: threatX, y: threatY, lookAngle: lookAng, until: world.gameTime + 1.0 };
