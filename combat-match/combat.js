@@ -509,7 +509,7 @@ export function performAttack(attacker, targetX, targetY, isRightClick = false) 
     }
 
     wep.sound(attacker.x, attacker.y, attacker);
-    registerGunfireNoise(attacker, wep.category === "sniper" ? 1200 : 800);
+    registerGunfireNoise(attacker, wep.category === "sniper" ? 1200 : 960);
 
     if (isSniper) {
         registerAWPShot(attacker);
