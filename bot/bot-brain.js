@@ -4516,7 +4516,7 @@ function trySuperRangeClueReturnFire(bot, dt) {
         const ix = intel.x !== undefined ? intel.x : intel.enemy.x;
         const iy = intel.y !== undefined ? intel.y : intel.enemy.y;
         const d = Math.hypot(ix - bot.x, iy - bot.y);
-        if (d >= 540 &&
+        if (d < 540) continue;
         if (bot.team === "T" && !c4State.isPlanted && isTSideLaneDistraction(bot, { x: ix, y: iy })) continue;
         const isSmokeSparkIntel = Boolean(intel.fromSmokeSpark);
         if (!isSmokeSparkIntel && (isInsideSmoke(ix, iy, 12) || isSegmentObscuredBySmoke(bot.x, bot.y, ix, iy))) continue;
@@ -4562,7 +4562,7 @@ function trySuperRangeClueReturnFire(bot, dt) {
         if (isGun && validShooter && !isHarmlessCourtyardMidSpam(bot, s.x, s.y, s.type)) {
             const d = Math.hypot(s.x - bot.x, s.y - bot.y);
             const smokeClear = isSmokeSparkCue || (!isInsideSmoke(s.x, s.y, 12) && !isSegmentObscuredBySmoke(bot.x, bot.y, s.x, s.y));
-            if (d >= 540 && d <= 920 &&
+            if (d >= 540 &&
                 !(bot.team === "T" && !c4State.isPlanted && isTSideLaneDistraction(bot, { x: s.x, y: s.y })) &&
                 smokeClear &&
                 getMapLineOfSight(bot.x, bot.y, s.x, s.y)) {
