@@ -59,6 +59,7 @@ import {
     cyclePracticeExpertTier
 } from './display huv/game-ui.js';
 import { emitBotFootstep } from './js-map-physics/map-finding.js';
+import { syncEvolutionRoundState } from './bot/bot-evolution.js';
 
 
 /* ==========================================================================
@@ -480,6 +481,7 @@ function updateGame(dt) {
         if (world.corpses.length > 8) world.corpses.splice(0, world.corpses.length - 8);
         if (world.droppedWeapons.length > 20) world.droppedWeapons.splice(0, world.droppedWeapons.length - 20);
     } else {
+        syncEvolutionRoundState();
         updateDesignatedRetriever();
         updateDesignatedDefuser();
         if (matchState.roundPhase === "COMBAT") {
@@ -487,7 +489,6 @@ function updateGame(dt) {
             assignSquadTacticalOrders();
             updateCTRetakeMacro(dt);
         }
-
         if (matchState.roundPhase === "BUY_TIME") {
             matchState.freezeTimer -= dt;
             if (matchState.freezeTimer <= 0) {
