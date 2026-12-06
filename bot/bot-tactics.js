@@ -357,12 +357,10 @@ export function isTReadyToPlantAtSite(siteKey = null) {
     // Inside any active smoke, carrier commits to planting naturally
     if (isInsideSmoke(carrier.x, carrier.y, 4)) return true;
 
-    // Only block planting if a CT actually has direct unsmoked LOS onto the carrier or is point-blank (< 165px) with LOS
+    // Only block planting if a CT is actually in the carrier's sightline or point-blank (< 165px); avoids blind freezes on unseen CTs
     const ctsThreateningPlant = world.livingCT.filter(c => {
         if (!c || c.isDead) return false;
         const distToCarrier = Math.hypot(c.x - carrier.x, c.y - carrier.y);
-        const hasDirectLOS = !isInsideSmoke(c.x, c.y, 10) && getLineOfSight(c.x, c.y, carrier.x, carrier.y);
-        if (hasDirectLOS && distToCarrier < 420) return true;
         if (distToCarrier < 165 && getMapLineOfSight(c.x, c.y, carrier.x, carrier.y)) return true;
         return false;
     }).length;
