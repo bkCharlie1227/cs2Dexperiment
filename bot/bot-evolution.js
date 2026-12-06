@@ -1245,9 +1245,9 @@ function runRotatingGenreClean(b, isPostAscension = false) {
         }
         : {
             allowBottomCull: false,
-            cloneDist: 0.06,
+            cloneDist: 0.08,
             floorRatio: 0.85,
-            trashFitnessCutoff: 0.26,
+            trashFitnessCutoff: 0.34,
             decayElites: false,
             strictRules: false,
             protectProbation: true,
@@ -1356,11 +1356,24 @@ export function runDoomEvolutionClean() {
 
 export function resetDoomEvolution() {
     brain = makeDefaultBrain();
+    roundCtx.roundKey = null;
+    roundCtx.finalizedKey = null;
+    roundCtx.activeMacro = { T: null, CT: null };
+    roundCtx.activeSit = { POST_PLANT_T: null, RETAKE_CT: null, SMOKE_SURVIVAL: null };
+    roundCtx.activeCTDefuse = null;
+    roundCtx.activeTPlant = null;
+    roundCtx.activeTAntiDefuse = null;
+    roundCtx.activePrefireProbe = null;
+    roundCtx.activeSmokePunish = null;
+    matchCounter.seed = null;
+
     try {
         if (typeof localStorage !== 'undefined') {
             localStorage.setItem(STORAGE_KEY, JSON.stringify(brain));
         }
     } catch (_) {}
+
+    return getEvolutionUIStatus();
 }
 
 export function resetDoomMutationsKeepGoldApex() {
@@ -4316,6 +4329,9 @@ function finalizeRoundReflection() {
         if (brain.roundsProcessed % 10 === 0) {
             runRotatingGenreClean(brain, true);
         }
+    } else if (!capLocked && brain.roundsProcessed % 6 === 0) {
+        // Pre-ascension (0/3, 1/3, 2/3): purge proven losing strategies (< 0.34) & clones while climbing; stops once 122/122 cap locks
+        runRotatingGenreClean(brain, false);
     }
 
     // Decay untouched enemy contact-timing spots every 3 rounds so abandoned rush lanes reset cleanly
@@ -4738,6 +4754,7 @@ export function syncEvolutionRoundState() {
 
 if (typeof window !== 'undefined') {
     window._getEvoSmokePunishCfg = (bot) => getActiveSmokePunishTactic(bot, true);
+    window.resetDoomEvolution = resetDoomEvolution;
     window.resetDoomMutationsKeepGoldApex = resetDoomMutationsKeepGoldApex;
     window.getBotEvolutionReport = () => {
         const b = loadBrain();
