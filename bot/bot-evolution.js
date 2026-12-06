@@ -111,7 +111,10 @@ export function isEvolutionActive() {
     return world.gameMode !== 'PRACTICE' && Boolean(getDifficultyConfig().allowEvolution);
 }
 
-export { getReflectionDirectives };
+export function getReflectionDirectives() {
+    if (!isEvolutionActive()) return null;
+    return getRawReflectionDirectives();
+}
 
 /* ==========================================================================
    LIVE DNA HEAD POP-UP VFX (FOLLOWS BOT CHARACTER; VISIBILITY-GATED BY RENDERER)
