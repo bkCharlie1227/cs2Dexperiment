@@ -17,7 +17,8 @@ import {
     normalizeAngle,
     rotateTowardsDamped,
     audio,
-    showAnnouncerBanner
+    showAnnouncerBanner,
+    getWeaponMuzzleWorldPos
 } from '../state.js';
 import {
     MAP,
@@ -6503,7 +6504,7 @@ export function executeAWPTactics(bot, dt, activeTarget, aimAngle, distToTarget,
         bot.scopeLevel = (awpEvoCfg?.scopeZoomPref >= 2 && distToTarget >= 460) ? 2 : 1;
         brakeBot(bot, dt);
 
-        if (alignedDiff < 0.14 && !bot.isMoving) {
+        if (alignedDiff < 0.05 && !bot.isMoving) {
             performAttack(bot, fireTargetX, fireTargetY, false);
         }
         return true;
@@ -6572,7 +6573,19 @@ export function executeBotGunplay(bot, activeTarget, aimPoint, distToTarget, dt,
         }
     }
 
-    const aimAngle = Math.atan2(aimPoint.y - bot.y, aimPoint.x - bot.x);
+    // Compensate for right-hand barrel offset so the straight barrel ray passes dead-center through aimPoint
+    const rawAimAngle = Math.atan2(aimPoint.y - bot.y, aimPoint.x - bot.x);
+    let aimAngle = rawAimAngle;
+    if (bot.getEquippedKey() !== "DUALIES" && distToTarget >= 24) {
+        const mPos = getWeaponMuzzleWorldPos(bot, null, true);
+        const bCos = Math.cos(bot.angle || 0);
+        const bSin = Math.sin(bot.angle || 0);
+        const localMuzzleY = -(mPos.x - bot.x) * bSin + (mPos.y - bot.y) * bCos;
+        if (Math.abs(localMuzzleY) > 0.1) {
+            const ratio = Math.max(-0.45, Math.min(0.45, localMuzzleY / distToTarget));
+            aimAngle = normalizeAngle(rawAimAngle - Math.asin(ratio));
+        }
+    }
     const primaryKey = bot.primaryKey;
     const primaryTotalAmmo = primaryKey ? ((bot.clips?.[primaryKey] || 0) + (bot.reserves?.[primaryKey] || 0)) : 0;
 
@@ -7225,7 +7238,7 @@ export function executeBotGunplay(bot, activeTarget, aimPoint, distToTarget, dt,
 
         if (!threwUtilityNow) {
             const deagleReadyToTap = !isDeagle || distToTarget <= 195 || (world.gameTime - (bot.lastShotTime || -99)) >= 0.92;
-            if ((bot.equipTimer || 0) <= 0 && !isFlickSettling && deagleReadyToTap && alignedDiff < 0.15) {
+            if ((bot.equipTimer || 0) <= 0 && !isFlickSettling && deagleReadyToTap && alignedDiff < 0.085) {
                 performAttack(bot, aimPoint.x, aimPoint.y, false);
             }
         }
