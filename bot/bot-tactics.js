@@ -430,6 +430,23 @@ export function isTSideLaneDistraction(bot, threatPos) {
     const distThreatToSite = Math.hypot(siteX - threatPos.x, siteY - threatPos.y);
     const distBotToThreat = Math.hypot(threatPos.x - bot.x, threatPos.y - bot.y);
 
+    // 0. Never ignore an active flanker/shooter who just hit a T or has direct LOS within combat range
+    const botJustHitByThreat = Boolean(
+        bot.lastHitBy && !bot.lastHitBy.isDead &&
+        (world.gameTime - (bot.lastHitTime || -99)) < 2.5 &&
+        Math.hypot((bot.lastDamageSourcePos?.x ?? bot.lastHitBy.x) - threatPos.x, (bot.lastDamageSourcePos?.y ?? bot.lastHitBy.y) - threatPos.y) < 180
+    );
+    const squadJustHitHere = (world.squadHelpSignals || []).some(sig =>
+        sig && sig.team === "T" &&
+        (world.gameTime - sig.time) < 2.8 &&
+        (!sig.targetEnemy || !sig.targetEnemy.isDead) &&
+        Math.hypot((sig.approxPos || sig.enemyPos).x - threatPos.x, (sig.approxPos || sig.enemyPos).y - threatPos.y) < 180
+    );
+    const directLineShooter = distBotToThreat <= 680 && getMapLineOfSight(bot.x, bot.y, threatPos.x, threatPos.y);
+    if (botJustHitByThreat || squadJustHitHere || directLineShooter) {
+        return false;
+    }
+
     // 1. Clear enemies inside the site — EXCEPT on Site B pre-plant, watch far-north B Doors CTs from bottom cover instead of chasing north
     if (isInsideExpandedSite(threatPos.x, threatPos.y, siteRect)) {
         const isFarNorthBDoorsThreat = targetSiteKey === "B" &&
