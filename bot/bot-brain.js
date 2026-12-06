@@ -4504,7 +4504,7 @@ function trySuperRangeClueReturnFire(bot, dt) {
     const enemyTeam = bot.team === "CT" ? world.livingT : world.livingCT;
     if (!enemyTeam || enemyTeam.length === 0) return false;
 
-    // 1. Gather best fair 540-920px clue (teammate live mutual vision > fresh enemy gunfire trace)
+    // 1. Gather best fair 540-920px clue (teammate mutual vision > visible smoke spark > fresh enemy gunfire trace)
     let target = null;
     let bestScore = -Infinity;
 
@@ -4519,28 +4519,61 @@ function trySuperRangeClueReturnFire(bot, dt) {
         const d = Math.hypot(ix - bot.x, iy - bot.y);
         if (d < 540 || d > 920) continue;
         if (bot.team === "T" && !c4State.isPlanted && isTSideLaneDistraction(bot, { x: ix, y: iy })) continue;
-        if (isInsideSmoke(ix, iy, 12) || isSegmentObscuredBySmoke(bot.x, bot.y, ix, iy)) continue;
+        const isSmokeSparkIntel = Boolean(intel.fromSmokeSpark);
+        if (!isSmokeSparkIntel && (isInsideSmoke(ix, iy, 12) || isSegmentObscuredBySmoke(bot.x, bot.y, ix, iy))) continue;
         if (!getMapLineOfSight(bot.x, bot.y, ix, iy)) continue;
 
-        const score = 200 - age * 60 - d * 0.08;
+        const score = (isSmokeSparkIntel ? 185 : 200) - age * 60 - d * 0.08;
         if (score > bestScore) {
             bestScore = score;
-            target = { x: ix, y: iy, dist: d, spread: 14, sourceTag: "MUTUAL_VISION_920" };
+            target = {
+                x: ix,
+                y: iy,
+                dist: d,
+                spread: isSmokeSparkIntel ? 34 : 14,
+                sourceTag: isSmokeSparkIntel ? "SMOKE_SPARK_920" : "MUTUAL_VISION_920"
+            };
+        }
+    }
+
+    // Visual gunfire sparks inside smoke (540-920px, clear wall LOS only)
+    const sparks = world.smokeFireSparks || [];
+    for (let i = 0; i < sparks.length; i++) {
+        const sp = sparks[i];
+        if (!sp || (sp.shooter && (sp.shooter.isDead || sp.shooter.team === bot.team))) continue;
+        const age = sp.age ?? (sp.time !== undefined ? (now - sp.time) : 0);
+        if (age > 0.85) continue;
+        const d = Math.hypot(sp.x - bot.x, sp.y - bot.y);
+        if (d < 540 || d > 920) continue;
+        if (bot.team === "T" && !c4State.isPlanted && isTSideLaneDistraction(bot, { x: sp.x, y: sp.y })) continue;
+        if (!getMapLineOfSight(bot.x, bot.y, sp.x, sp.y)) continue;
+
+        const score = 190 - age * 70 - d * 0.08;
+        if (score > bestScore) {
+            bestScore = score;
+            target = { x: sp.x, y: sp.y, dist: d, spread: 34, sourceTag: "SMOKE_SPARK_920" };
         }
     }
 
     if (!target && bot.lastHeardSound && (now - bot.lastHeardSound.time) <= 1.0) {
         const s = bot.lastHeardSound;
-        const isGun = s.type === "firing_trace" || s.type === "visual";
+        const isSmokeSparkCue = s.type === "smoke_spark";
+        const isGun = s.type === "firing_trace" || s.type === "visual" || isSmokeSparkCue;
         const validShooter = !s.shooter || (!s.shooter.isDead && s.shooter.team !== bot.team);
         if (isGun && validShooter && !isHarmlessCourtyardMidSpam(bot, s.x, s.y, s.type)) {
             const d = Math.hypot(s.x - bot.x, s.y - bot.y);
+            const smokeClear = isSmokeSparkCue || (!isInsideSmoke(s.x, s.y, 12) && !isSegmentObscuredBySmoke(bot.x, bot.y, s.x, s.y));
             if (d >= 540 && d <= 920 &&
                 !(bot.team === "T" && !c4State.isPlanted && isTSideLaneDistraction(bot, { x: s.x, y: s.y })) &&
-                !isInsideSmoke(s.x, s.y, 12) &&
-                !isSegmentObscuredBySmoke(bot.x, bot.y, s.x, s.y) &&
+                smokeClear &&
                 getMapLineOfSight(bot.x, bot.y, s.x, s.y)) {
-                target = { x: s.x, y: s.y, dist: d, spread: 28, sourceTag: "GUNFIRE_CUE_920" };
+                target = {
+                    x: s.x,
+                    y: s.y,
+                    dist: d,
+                    spread: isSmokeSparkCue ? 34 : 28,
+                    sourceTag: isSmokeSparkCue ? "SMOKE_SPARK_920" : "GUNFIRE_CUE_920"
+                };
             }
         }
     }
