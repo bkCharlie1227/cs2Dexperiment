@@ -1171,10 +1171,13 @@ export function updateBullets(dt) {
 
             if (!b.isAWP && b.startX !== undefined && b.startY !== undefined) {
                 const travelDist = Math.hypot(hitX - b.startX, hitY - b.startY);
-                const reduction = Math.min(0.95, travelDist * 0.004);
-                finalDmg *= (1 - reduction);
+                const vRange = b.visionRange || FIXED_VISION_RANGE;
+                if (travelDist > vRange) {
+                    const excessDist = travelDist - vRange;
+                    const reduction = Math.min(0.85, excessDist * 0.004);
+                    finalDmg *= (1 - reduction);
+                }
             }
-
             const killed = target.takeDamage(finalDmg, b.owner, isHeadshot, b.weaponName);
             onEvoCombatHit(b.owner, target, finalDmg, killed, isHeadshot, b.weaponKey);
 
