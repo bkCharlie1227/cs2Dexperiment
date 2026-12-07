@@ -514,10 +514,12 @@ export function assignBotArchetypes() {
         bot.archetype = ctArchetypes[idx % ctArchetypes.length];
         bot.aggroFactor = bot.archetype === "ENTRY" ? 0.9 : (bot.archetype === "AWPER" ? 0.35 : 0.65);
         bot.retakeGroup = (idx % 2 === 0) ? "RAMP" : "CATWALK";
-        const ctDiffMult = getDifficultyConfig().reactionMult;
-        bot.humanReactionDelay = ((bot.archetype === "AWPER" || bot.archetype === "ENTRY")
-            ? (0.1575 + rnd() * 0.03)
-            : (0.1675 + rnd() * 0.04)) * ctDiffMult;
+        const ctDiffCfg = getDifficultyConfig();
+        bot.humanReactionDelay = (ctDiffCfg.reactionMin !== undefined && ctDiffCfg.reactionMax !== undefined)
+            ? (ctDiffCfg.reactionMin + rnd() * (ctDiffCfg.reactionMax - ctDiffCfg.reactionMin))
+            : (((bot.archetype === "AWPER" || bot.archetype === "ENTRY")
+                ? (0.1575 + rnd() * 0.03)
+                : (0.1675 + rnd() * 0.04)) * ctDiffCfg.reactionMult);
 
         let assignedStratKey = chosenFormation[idx % chosenFormation.length];
         bot.midOptionKey = null;
@@ -556,15 +558,17 @@ export function assignBotArchetypes() {
         }
     });
 
-    const tDiffMult = getDifficultyConfig().reactionMult;
+    const tDiffCfg = getDifficultyConfig();
     const tArchetypes = ["ENTRY", "AWPER", "SUPPORT", "ANCHOR", "ANCHOR"];
     tBots.forEach((bot, idx) => {
         bot.archetype = tArchetypes[idx % tArchetypes.length];
         bot.aggroFactor = bot.archetype === "ENTRY" ? 0.95 : (bot.archetype === "AWPER" ? 0.30 : 0.7);
         bot.squadGroup = (idx % 2 === 0) ? "ALPHA" : "BRAVO";
-        bot.humanReactionDelay = ((bot.archetype === "AWPER" || bot.archetype === "ENTRY")
-            ? (0.1575 + rnd() * 0.03)
-            : (0.1675 + rnd() * 0.04)) * tDiffMult;
+        bot.humanReactionDelay = (tDiffCfg.reactionMin !== undefined && tDiffCfg.reactionMax !== undefined)
+            ? (tDiffCfg.reactionMin + rnd() * (tDiffCfg.reactionMax - tDiffCfg.reactionMin))
+            : (((bot.archetype === "AWPER" || bot.archetype === "ENTRY")
+                ? (0.1575 + rnd() * 0.03)
+                : (0.1675 + rnd() * 0.04)) * tDiffCfg.reactionMult);
     });
 }
 
