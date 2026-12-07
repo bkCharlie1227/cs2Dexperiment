@@ -369,6 +369,14 @@ export function dropEquippedWeapon(char) {
     }
 }
 
+function recordSmokeHitFollowup(attacker, victim) {
+    if (!attacker || !attacker.isBot || attacker.isDead || !victim) return;
+    if (isInsideSmoke(victim.x, victim.y, 14) || isInsideSmoke(attacker.x, attacker.y, 14)) {
+        attacker._smokeHitFollowupUntil = world.gameTime + 1.15;
+        attacker._smokeHitFollowupPos = { x: victim.x, y: victim.y };
+    }
+}
+
 export function performAttack(attacker, targetX, targetY, isRightClick = false) {
     if (!attacker || attacker.isDead || attacker.isReloading) return;
     const wep = attacker.getWeapon();
@@ -521,6 +529,7 @@ export function performAttack(attacker, targetX, targetY, isRightClick = false) 
             const target = targets[i];
             if (Math.hypot(target.x - attacker.x, target.y - attacker.y) < 45) {
                 const killed = target.takeDamage(wep.damage, attacker, false, "KNIFE");
+                recordSmokeHitFollowup(attacker, target);
                 onEvoCombatHit(attacker, target, wep.damage, killed, false, "KNIFE");
                 if (killed && attacker.team !== target.team && (attacker === world.player || (target === world.player && !isGoldApexBot(attacker)))) {
                     triggerStreakKillShowcase(attacker, target, false);
@@ -704,6 +713,7 @@ function detonateHEGrenade(g, dt) {
         if (d < blastRadius && getMapLineOfSight(g.x, g.y, ent.x, ent.y)) {
             const dmg = (1 - d / blastRadius) * g.damage;
             const killed = ent.takeDamage(dmg, g.owner, false, "HE GRENADE");
+            recordSmokeHitFollowup(g.owner, ent);
             onEvoCombatHit(g.owner, ent, dmg, killed, false, "HEGRENADE");
             if (killed && g.owner && g.owner.team !== ent.team && (g.owner === world.player || (ent === world.player && !isGoldApexBot(g.owner)))) {
                 triggerStreakKillShowcase(g.owner, ent, false);
@@ -900,6 +910,7 @@ export function updateGrenades(dt) {
                 const ent = world.allCharacters[j];
                 if (ent && !ent.isDead && isPointInFire(ent.x, ent.y, fire)) {
                     const killed = ent.takeDamage(8, fire.owner, false, "MOLOTOV");
+                    recordSmokeHitFollowup(fire.owner, ent);
                     onEvoCombatHit(fire.owner, ent, 8, killed, false, "MOLOTOV");
                     if (killed && fire.owner && fire.owner.team !== ent.team && (fire.owner === world.player || (ent === world.player && !isGoldApexBot(fire.owner)))) {
                         triggerStreakKillShowcase(fire.owner, ent, false);
@@ -1180,6 +1191,7 @@ export function updateBullets(dt) {
                 }
             }
             const killed = target.takeDamage(finalDmg, b.owner, isHeadshot, b.weaponName);
+            recordSmokeHitFollowup(b.owner, target);
             onEvoCombatHit(b.owner, target, finalDmg, killed, isHeadshot, b.weaponKey);
 
             if (killed && b.owner.team !== target.team) {
