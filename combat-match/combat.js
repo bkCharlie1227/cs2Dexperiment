@@ -1113,8 +1113,7 @@ export function updateBullets(dt) {
                 const originY = b.startY !== undefined ? b.startY : b.owner.y;
                 const originAng = Math.atan2(originY - ent.y, originX - ent.x);
                 if (getDifficultyConfig().allowRearSnap &&
-                    getMapLineOfSight(ent.x, ent.y, originX, originY) &&
-                    Math.abs(normalizeAngle(originAng - ent.angle)) > (95 * Math.PI / 180)) {
+                    getMapLineOfSight(ent.x, ent.y, originX, originY)) {
                     ent.rearBulletSweepTimer = 0.55;
                     ent.rearBulletTargetAngle = originAng;
                 }
