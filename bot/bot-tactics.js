@@ -57,13 +57,11 @@ import {
     getRelevantSuspiciousSpot,
     getSensoryDistraction,
     getTacticalBlackboardThreat,
-    getCornerPeekPrefireTarget,
     isSectorRecentlyCleared,
     recordClearedSector,
     getDeducedAWPTarget,
     isSpotTemporarilyCleared,
-    markSpotTemporarilyCleared,
-    getVisibleSmokeFireSpark
+    markSpotTemporarilyCleared
 } from './bot-sensor.js';
 import { predictUtilityLandingSpot } from '../display huv/game-render.js';
 import {
@@ -144,6 +142,57 @@ function evaluateSoloClutchSiteChoice(bot, lookbackSec = 20.0) {
         site: chosenSite,
         stratKey: candidates[0] || (T_STRATEGIES[fallbackKey] ? fallbackKey : curKey)
     };
+}
+
+function getCornerPeekPrefireTarget(bot, targetX, targetY, vx = 0, vy = 0) {
+    if (!bot || !Number.isFinite(targetX) || !Number.isFinite(targetY)) return null;
+    if (getMapLineOfSight(bot.x, bot.y, targetX, targetY)) {
+        return { x: targetX + (vx || 0) * 0.12, y: targetY + (vy || 0) * 0.12 };
+    }
+
+    let bestPt = null;
+    let bestScore = -Infinity;
+    for (let i = 0; i < TACTICAL_CORNERS.length; i++) {
+        const c = TACTICAL_CORNERS[i];
+        const dBot = Math.hypot(c.x - bot.x, c.y - bot.y);
+        if (dBot < 35 || dBot > 650) continue;
+        if (!getMapLineOfSight(bot.x, bot.y, c.x, c.y)) continue;
+        if (!getMapLineOfSight(c.x, c.y, targetX, targetY)) continue;
+
+        const score = -dBot * 0.25 - Math.hypot(c.x - targetX, c.y - targetY) * 0.15;
+        if (score > bestScore) {
+            bestScore = score;
+            bestPt = { x: c.x, y: c.y };
+        }
+    }
+    return bestPt;
+}
+
+function getVisibleSmokeFireSpark(bot) {
+    if (!bot || bot.isDead || !Array.isArray(world.smokeFireSparks) || world.smokeFireSparks.length === 0) {
+        return null;
+    }
+    const now = world.gameTime || 0;
+    let bestSpark = null;
+    let bestDist = 820;
+
+    for (let i = 0; i < world.smokeFireSparks.length; i++) {
+        const sp = world.smokeFireSparks[i];
+        if (!sp || sp.team === bot.team || now < sp.firstShotTime || now >= sp.expiresAt) continue;
+        if (sp.shooter && sp.shooter.isDead) continue;
+
+        const d = Math.hypot(sp.x - bot.x, sp.y - bot.y);
+        if (d > bestDist) continue;
+        if (!getMapLineOfSight(bot.x, bot.y, sp.x, sp.y)) continue;
+
+        bestDist = d;
+        bestSpark = {
+            ...sp,
+            age: Math.max(0, now - (sp.lastShotTime || now)),
+            uncertaintyRadius: sp.approxRadius ?? 72
+        };
+    }
+    return bestSpark;
 }
 
 const T_ROTATION_COOLDOWN = 8.5;
