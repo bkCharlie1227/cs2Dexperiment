@@ -3831,15 +3831,11 @@ function evaluateRearBulletFlyby(bot, dt) {
         const dBullet = Math.hypot(b.x - bot.x, b.y - bot.y);
         if (dBullet > 340) continue;
 
-        // Bullet must be visible in front of the bot's gaze cone
-        const angToBullet = Math.atan2(b.y - bot.y, b.x - bot.x);
-        if (Math.abs(normalizeAngle(angToBullet - bot.angle)) > (85 * Math.PI / 180)) continue;
         if (!getMapLineOfSight(bot.x, bot.y, b.x, b.y)) continue;
 
-        // Check if the bullet's origin/reverse travel vector came from behind the bot (> 105° off gaze)
         const bulletTravelAng = Math.atan2(b.vy || 0, b.vx || 0);
         const bulletOriginAng = normalizeAngle(bulletTravelAng + Math.PI);
-        if (Math.abs(normalizeAngle(bulletOriginAng - bot.angle)) > (105 * Math.PI / 180)) {
+        if (getDifficultyConfig().allowRearSnap) {
             bot.rearBulletSweepTimer = 0.55;
             bot.rearBulletTargetAngle = bulletOriginAng;
             break;
@@ -4474,7 +4470,7 @@ function tryEvolvedSuspicionPrefire(bot, desiredLookAngle) {
 
 // Fair 540-920px out-of-vision return fire using teammate mutual vision & fresh gunfire cues (no wallbang / no through-smoke)
 function trySuperRangeClueReturnFire(bot, dt) {
-    if (!bot || !bot.isBot || bot.isDead || !getDifficultyConfig().allowOutOfVisionFire) return false;
+    if (!bot || !bot.isBot || bot.isDead) return false;
     if (isNearSpawn(bot.x, bot.y) || bot.isDefusing || bot.executePhase === "PLANT_LOCK" ||
         bot.isReloading || bot.pendingUtilityThrow || bot.postThrowHoldState ||
         (bot.blindTimer || 0) > 0.5 || (bot.equipTimer || 0) > 0 || isInsideSmoke(bot.x, bot.y, 12)) {
@@ -7006,8 +7002,7 @@ export function updateBotAI(bot, dt) {
         bot.lastHeardSound &&
         (bot.lastHeardSound.type === "firing_trace" || bot.lastHeardSound.type === "smoke_spark")
     );
-    const hasActiveSmokeCue = getDifficultyConfig().allowOutOfVisionFire &&
-        !smokeCueBehindApproach &&
+    const hasActiveSmokeCue = !smokeCueBehindApproach &&
         smokeEnemyTarget &&
         smokeSoundIsFresh &&
         (isSmokeGunfireCue ||
@@ -7141,7 +7136,7 @@ export function updateBotAI(bot, dt) {
         : null;
 
     if (bot.lastHitBy && !bot.lastHitBy.isDead && (world.gameTime - bot.lastHitTime < 1.2)) {
-        const timeSinceHit = world.gameTime - (bot.firstHitTime ?? bot.lastHitTime);
+        const timeSinceHit = world.gameTime - bot.lastHitTime;
         const threatX = bot.lastDamageSourcePos ? bot.lastDamageSourcePos.x : bot.lastHitBy.x;
         const threatY = bot.lastDamageSourcePos ? bot.lastDamageSourcePos.y : bot.lastHitBy.y;
         const threatAngle = Math.atan2(threatY - bot.y, threatX - bot.x);
@@ -7179,10 +7174,8 @@ export function updateBotAI(bot, dt) {
             const canWallbang = canBulletPenetrateTo(bot.x, bot.y, threatX, threatY, wep.piercingPower);
             const hasDirectSight = getMapLineOfSight(bot.x, bot.y, threatX, threatY);
 
-            const canRetaliateBlind = Boolean(getDifficultyConfig().allowOutOfVisionFire);
-            const inVisionForRetaliation = hasDirectSight && Math.hypot(threatX - bot.x, threatY - bot.y) <= 520;
             if ((bot.equipTimer || 0) <= 0 && wep.category !== "sniper" && wep.category !== "knife" && wep.category !== "grenade" && bot.getCurrentClip() > 0) {
-                if (alignedDiff < 0.26 && (canRetaliateBlind ? (hasDirectSight || canWallbang) : inVisionForRetaliation)) {
+                if (alignedDiff < 0.26 && (hasDirectSight || canWallbang)) {
                     performAttack(bot, threatX, threatY, false);
                 }
             }
