@@ -174,8 +174,16 @@ function syncMouseWorldCoordinates() {
 }
 
 window.addEventListener('mousemove', (e) => {
-    mouse.x = e.clientX;
-    mouse.y = e.clientY;
+    if (canvas) {
+        const rect = canvas.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) {
+            mouse.x = (e.clientX - rect.left) * (screenWidth / rect.width);
+            mouse.y = (e.clientY - rect.top) * (screenHeight / rect.height);
+        }
+    } else {
+        mouse.x = e.clientX;
+        mouse.y = e.clientY;
+    }
     syncMouseWorldCoordinates();
 });
 
@@ -188,15 +196,21 @@ if (canvas) {
     canvas.addEventListener('contextrestored', () => resizeCanvas());
 }
 
-let screenWidth = window.innerWidth;
-let screenHeight = window.innerHeight;
+const LOGICAL_WIDTH = 1920;
+const LOGICAL_HEIGHT = 1080;
+let screenWidth = LOGICAL_WIDTH;
+let screenHeight = LOGICAL_HEIGHT;
 
 function resizeCanvas() {
-    screenWidth = window.innerWidth;
-    screenHeight = window.innerHeight;
+    screenWidth = LOGICAL_WIDTH;
+    screenHeight = LOGICAL_HEIGHT;
     if (canvas) {
-        canvas.width = screenWidth;
-        canvas.height = screenHeight;
+        canvas.width = LOGICAL_WIDTH;
+        canvas.height = LOGICAL_HEIGHT;
+
+        const scale = Math.min(window.innerWidth / LOGICAL_WIDTH, window.innerHeight / LOGICAL_HEIGHT);
+        canvas.style.width = `${Math.floor(LOGICAL_WIDTH * scale)}px`;
+        canvas.style.height = `${Math.floor(LOGICAL_HEIGHT * scale)}px`;
     }
     if (radarCanvas) {
         radarCanvas.width = 160;
