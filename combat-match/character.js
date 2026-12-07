@@ -629,6 +629,14 @@ export class Character {
                     type: "firing_trace",
                     isApproximate: true
                 };
+                if (isInsideSmoke(this.x, this.y, 12)) {
+                    this._smokeHitReturnUntil = world.gameTime + 1.3;
+                    this._smokeHitReturnPos = {
+                        x: approxOriginX,
+                        y: approxOriginY,
+                        angle: incomingBulletAng
+                    };
+                }
             }
 
             // Record approximate enemy zone in team suspicion memory so teammates react to the callout
