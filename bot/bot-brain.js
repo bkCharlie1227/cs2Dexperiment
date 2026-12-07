@@ -7141,7 +7141,7 @@ export function updateBotAI(bot, dt) {
         : null;
 
     if (bot.lastHitBy && !bot.lastHitBy.isDead && (world.gameTime - bot.lastHitTime < 1.2)) {
-        const timeSinceHit = world.gameTime - bot.lastHitTime;
+        const timeSinceHit = world.gameTime - (bot.firstHitTime ?? bot.lastHitTime);
         const threatX = bot.lastDamageSourcePos ? bot.lastDamageSourcePos.x : bot.lastHitBy.x;
         const threatY = bot.lastDamageSourcePos ? bot.lastDamageSourcePos.y : bot.lastHitBy.y;
         const threatAngle = Math.atan2(threatY - bot.y, threatX - bot.x);
