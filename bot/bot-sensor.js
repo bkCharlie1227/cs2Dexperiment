@@ -116,7 +116,11 @@ export function isPointVisibleToBot(bot, targetX, targetY) {
     if (!bot || bot.isDead) return false;
     const isScoped = bot.isScoped && bot.getEquippedKey() === "AWP";
     const scopeCfg = isScoped ? getAWPScopeConfig(bot.scopeLevel, bot.isBot) : null;
+    const maxRange = scopeCfg ? scopeCfg.visionRange : FIXED_VISION_RANGE;
     const halfFov = scopeCfg ? scopeCfg.halfFov : FIXED_VISION_HALF_FOV;
+
+    const dist = Math.hypot(targetX - bot.x, targetY - bot.y);
+    if (dist > maxRange) return false;
 
     const angleToTarget = Math.atan2(targetY - bot.y, targetX - bot.x);
     const diff = Math.abs(normalizeAngle(angleToTarget - bot.angle));
@@ -1520,8 +1524,8 @@ export function scanBotSensors(bot, dt) {
         let priorityEnemy = null;
         let closestEnemy = null;
         let bestThreatScore = -Infinity;
-        let priorityDist = Infinity;
-        let minDist = Infinity;
+        let priorityDist = botVisionMaxRange;
+        let minDist = botVisionMaxRange;
         let smokeEnemyTarget = null;
         let smokeCueType = null;
 
@@ -1530,6 +1534,7 @@ export function scanBotSensors(bot, dt) {
             if (!enemy || enemy.isDead || bot.blindTimer > 1.2) continue;
 
             const d = Math.hypot(enemy.x - bot.x, enemy.y - bot.y);
+            if (d > botVisionMaxRange) continue;
 
             const angleToEnemy = Math.atan2(enemy.y - bot.y, enemy.x - bot.x);
             const diff = Math.abs(normalizeAngle(angleToEnemy - bot.angle));
