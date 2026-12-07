@@ -61,11 +61,9 @@ import {
     isSectorRecentlyCleared,
     recordClearedSector,
     getDeducedAWPTarget,
-    evaluateAWPNestPinchability,
     evaluateSoloClutchSiteChoice,
     isSpotTemporarilyCleared,
     markSpotTemporarilyCleared,
-    isPointInAWPSightline,
     getVisibleSmokeFireSpark
 } from './bot-sensor.js';
 import { predictUtilityLandingSpot } from '../display huv/game-render.js';
@@ -97,6 +95,33 @@ import {
     getLearnedUtilityLineupForBot,
     claimLearnedUtilityLineup
 } from './bot-evolution.js';
+function evaluateAWPNestPinchability(nestX, nestY) {
+    let openDirections = 0;
+    const sampleRadius = 210;
+    const dirs = 8;
+    for (let i = 0; i < dirs; i++) {
+        const ang = (i * Math.PI * 2) / dirs;
+        const px = nestX + Math.cos(ang) * sampleRadius;
+        const py = nestY + Math.sin(ang) * sampleRadius;
+        if (!checkWallCollision(px, py, TORSO_RADIUS) && getMapLineOfSight(nestX, nestY, px, py)) {
+            openDirections++;
+        }
+    }
+    return { isOpenMultiAngle: openDirections >= 3, openDirections };
+}
+
+function isPointInAWPSightline(observerTeam, px, py) {
+    const nests = world.tacticalIntel?.deducedAWPNests?.[observerTeam] || [];
+    for (let i = 0; i < nests.length; i++) {
+        const n = nests[i];
+        if (!n || world.gameTime >= n.expiresAt) continue;
+        if (Math.hypot(px - n.x, py - n.y) <= 880 && getMapLineOfSight(n.x, n.y, px, py)) {
+            return n;
+        }
+    }
+    return null;
+}
+
 const T_ROTATION_COOLDOWN = 8.5;
 const EARLY_MID_DOOR_LOCK_SECONDS = 22.0;
 
