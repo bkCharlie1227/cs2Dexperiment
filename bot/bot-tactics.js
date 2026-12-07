@@ -61,7 +61,6 @@ import {
     isSectorRecentlyCleared,
     recordClearedSector,
     getDeducedAWPTarget,
-    evaluateSoloClutchSiteChoice,
     isSpotTemporarilyCleared,
     markSpotTemporarilyCleared,
     getVisibleSmokeFireSpark
@@ -120,6 +119,31 @@ function isPointInAWPSightline(observerTeam, px, py) {
         }
     }
     return null;
+}
+
+function evaluateSoloClutchSiteChoice(bot, lookbackSec = 20.0) {
+    const curKey = world.currentTStrategyKey;
+    const curStrat = T_STRATEGIES[curKey];
+    const curSite = curStrat?.targetSite || bot?.assignedSite || "A";
+    const oppSite = curSite === "A" ? "B" : "A";
+
+    const ctAtCur = countDistinctCTPresence(curSite);
+    const ctAtOpp = countDistinctCTPresence(oppSite);
+    const useOpp = ctAtOpp < ctAtCur && (bot ? Math.hypot((oppSite === "B" ? MAP.siteB.safeSpot.x : MAP.siteA.safeSpot.x) - bot.x, (oppSite === "B" ? MAP.siteB.safeSpot.y : MAP.siteA.safeSpot.y) - bot.y) < 1100 : true);
+    const chosenSite = useOpp ? oppSite : curSite;
+
+    if (chosenSite === curSite && curStrat) {
+        return { site: curSite, stratKey: curKey };
+    }
+
+    const candidates = Object.keys(T_STRATEGIES).filter(
+        k => T_STRATEGIES[k]?.targetSite === chosenSite && !isCTHalfOrMidDoorsStrategy(k)
+    );
+    const fallbackKey = chosenSite === "B" ? "MAZE_MID_LANE_RUSH" : "GARDEN_A_SHORT";
+    return {
+        site: chosenSite,
+        stratKey: candidates[0] || (T_STRATEGIES[fallbackKey] ? fallbackKey : curKey)
+    };
 }
 
 const T_ROTATION_COOLDOWN = 8.5;
