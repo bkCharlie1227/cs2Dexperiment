@@ -6989,6 +6989,205 @@ export function updateBotAI(bot, dt) {
         (world.gameTime - bot.lastHeardSound.time < 2.2) &&
         !isSectorRecentlyCleared(bot.team, bot.lastHeardSound.x, bot.lastHeardSound.y, 130);
 
+    // Hit-direction return fire from inside smoke (using directional hit cue without smoke-spark vision)
+    const smokeEvoGene = (typeof window !== "undefined" && typeof window._getEvoSmokeBlindCfg === "function")
+        ? window._getEvoSmokeBlindCfg(bot)
+        : (bot?._evoSmokeBlindCfg || null);
+    const smokeEmergent = evaluateEmergentAction(bot, 320);
+    const blindFanRad = Math.max(0.14, Math.min(0.45,
+        (smokeEvoGene?.smokeBlindFanRad ?? 0.28) + (smokeEmergent === "WIDE_SWING" ? 0.06 : 0)
+    ));
+    const blindLeadBias = Math.max(-0.25, Math.min(0.25, smokeEvoGene?.smokeBlindLeadBias ?? 0.14));
+    const stepTestCooldown = Math.max(0.30, Math.min(1.40,
+        (smokeEvoGene?.smokeStepTestCooldown ?? 0.55) - (smokeEmergent === "PREFIRE_PROBE" ? 0.12 : 0)
+    ));
+    const stepMaxDist = Math.max(180, Math.min(360, smokeEvoGene?.smokeStepMaxDist ?? 300));
+    const stepBaseWait = Math.max(0.15, Math.min(0.80, smokeEvoGene?.smokeStepWaitSec ?? 0.32));
+    const noShootRiskBias = Math.max(0.10, Math.min(0.85, smokeEvoGene?.smokeNoShootRiskBias ?? 0.38));
+
+    const riskyBlindCondition = (bot.health || 100) < 55 ||
+        isInsideSmoke(bot.x, bot.y, 12) ||
+        smokeEmergent === "SILENT_HOLD" ||
+        smokeEmergent === "KITE_COVER";
+    const holdFireInsteadOfBlindShot = riskyBlindCondition &&
+        getBotRoundRoll(bot, `smokeHold_${Math.floor(world.gameTime * 2)}`) < noShootRiskBias;
+
+    // Hit-direction return fire from inside smoke (evolved fan & lead offset, not locked to hit point)
+    const hitInSmokeActive = Boolean(
+        isInsideSmoke(bot.x, bot.y, 12) &&
+        bot._smokeHitReturnPos &&
+        world.gameTime < (bot._smokeHitReturnUntil || 0) &&
+        !isUnarmedC4Carrier &&
+        !isBombImminent &&
+        !bot.isDefusing
+    );
+    if (hitInSmokeActive) {
+        const wep = bot.getWeapon?.();
+        const canSmokeReturnGun = wep &&
+            wep.category !== "sniper" &&
+            wep.category !== "knife" &&
+            wep.category !== "grenade" &&
+            wep.category !== "c4" &&
+            bot.getCurrentClip() > 4 &&
+            (bot.equipTimer || 0) <= 0;
+
+        if (canSmokeReturnGun) {
+            const hitInfo = bot._smokeHitReturnPos;
+            const baseHitAng = Number.isFinite(hitInfo.angle)
+                ? hitInfo.angle
+                : Math.atan2(hitInfo.y - bot.y, hitInfo.x - bot.x);
+            const rawDist = Math.hypot(hitInfo.x - bot.x, hitInfo.y - bot.y);
+            const depthMult = smokeEmergent === "SHORT_BURST" ? 0.92 : (0.85 + 0.30 * Math.sin(world.gameTime * 2.3 + (bot.weaveSeed || 0)));
+            const sprayDist = Math.max(150, Math.min(680, rawDist * depthMult));
+
+            const strafeSign = (bot.id % 2 === 0) ? 1 : -1;
+            const lateralLead = strafeSign * blindLeadBias;
+            const wideFan = Math.sin(world.gameTime * 4.2 + (bot.weaveSeed || 0)) * blindFanRad;
+            const returnAng = normalizeAngle(baseHitAng + lateralLead + wideFan);
+
+            const aimX = bot.x + Math.cos(returnAng) * sprayDist;
+            const aimY = bot.y + Math.sin(returnAng) * sprayDist;
+
+            bot.isPatrolling = false;
+            bot.isSilentWalking = false;
+            bot.isCrouching = false;
+
+            const strafeAng = normalizeAngle(returnAng + ((bot.counterStrafeDir || 1) * (Math.PI / 2)));
+            if (!checkWallCollision(bot.x + Math.cos(strafeAng) * 28, bot.y + Math.sin(strafeAng) * 28, bot.radius + 3)) {
+                moveBotWithSliding(bot, strafeAng, 165, dt, false);
+            } else {
+                brakeBot(bot, dt);
+            }
+
+            bot.angle = rotateTowardsDamped(bot.angle, returnAng, 11.5, dt, 10.5);
+            if (!holdFireInsteadOfBlindShot && Math.abs(normalizeAngle(returnAng - bot.angle)) < 0.28) {
+                const clipBefore = bot.getCurrentClip();
+                bot.isPrefiringProbe = true;
+                performAttack(bot, aimX, aimY, false);
+                bot.isPrefiringProbe = false;
+                if (bot.getCurrentClip() < clipBefore) {
+                    bot._evoLastBlindSmokeShotAt = world.gameTime;
+                }
+            }
+            return;
+        }
+    }
+
+    // Nearby enemy step test-bullets around smoke (distance-scaled wait delay + max dist, skips if blocked by a wall)
+    const sCue = bot.lastHeardSound;
+    const rawStepDist = sCue ? Math.hypot(sCue.x - bot.x, sCue.y - bot.y) : Infinity;
+    const stepAge = sCue ? (world.gameTime - sCue.time) : Infinity;
+    const distRatio = Math.max(0.15, Math.min(1.2, rawStepDist / Math.max(1, stepMaxDist)));
+    const requiredStepWait = stepBaseWait * (0.70 + 0.55 * distRatio);
+
+    const heardEnemyStepCue = Boolean(
+        sCue &&
+        (sCue.type === "footstep" || sCue.type === "ripple") &&
+        (!sCue.shooter || (!sCue.shooter.isDead && sCue.shooter.team !== bot.team)) &&
+        stepAge >= requiredStepWait &&
+        stepAge <= 1.35 &&
+        rawStepDist <= stepMaxDist &&
+        (isInsideSmoke(bot.x, bot.y, 14) || isInsideSmoke(sCue.x, sCue.y, 24))
+    );
+
+    if (heardEnemyStepCue && !holdFireInsteadOfBlindShot && !isUnarmedC4Carrier && !isBombImminent && !bot.isDefusing) {
+        const wep = bot.getWeapon?.();
+        const canStepTestGun = wep &&
+            wep.category !== "sniper" &&
+            wep.category !== "knife" &&
+            wep.category !== "grenade" &&
+            wep.category !== "c4" &&
+            bot.getCurrentClip() > 6 &&
+            (bot.equipTimer || 0) <= 0;
+
+        if (canStepTestGun && world.gameTime >= (bot._smokeStepTestCooldownUntil || 0)) {
+            const testDist = Math.max(110, Math.min(440, rawStepDist * (0.85 + 0.30 * Math.sin(world.gameTime * 3.1 + (bot.weaveSeed || 0)))));
+            const baseStepAng = Math.atan2(sCue.y - bot.y, sCue.x - bot.x);
+            const stepFan = Math.min(0.42, blindFanRad * 0.95);
+            const fanOffset = Math.sin(world.gameTime * 5.0 + (bot.weaveSeed || 0)) * stepFan;
+            const testAng = normalizeAngle(baseStepAng + fanOffset);
+            const aimX = bot.x + Math.cos(testAng) * testDist;
+            const aimY = bot.y + Math.sin(testAng) * testDist;
+
+            const clearOfWall = !checkWallCollision(aimX, aimY, 8) &&
+                getMapLineOfSight(bot.x, bot.y, aimX, aimY);
+
+            if (clearOfWall) {
+                bot.angle = rotateTowardsDamped(bot.angle, testAng, 11.5, dt, 10.5);
+                if (Math.abs(normalizeAngle(testAng - bot.angle)) < 0.26) {
+                    const clipBefore = bot.getCurrentClip();
+                    bot.isPrefiringProbe = true;
+                    performAttack(bot, aimX, aimY, false);
+                    bot.isPrefiringProbe = false;
+                    if (bot.getCurrentClip() < clipBefore) {
+                        bot._smokeStepTestCooldownUntil = world.gameTime + stepTestCooldown;
+                        bot._evoLastBlindSmokeShotAt = world.gameTime;
+                    }
+                }
+            }
+        }
+    }
+
+    // Continue spraying if a smoke shot/test-bullet just hit inside smoke (evolved off-center sweep, no wall shots)
+    const smokeHitSprayActive = Boolean(
+        bot._smokeHitFollowupPos &&
+        world.gameTime < (bot._smokeHitFollowupUntil || 0) &&
+        !isUnarmedC4Carrier &&
+        !isBombImminent &&
+        !bot.isDefusing
+    );
+    if (smokeHitSprayActive) {
+        const wep = bot.getWeapon?.();
+        const canFollowupSpray = wep &&
+            wep.category !== "sniper" &&
+            wep.category !== "knife" &&
+            wep.category !== "grenade" &&
+            wep.category !== "c4" &&
+            bot.getCurrentClip() > 4 &&
+            (bot.equipTimer || 0) <= 0;
+
+        if (canFollowupSpray) {
+            const hitPt = bot._smokeHitFollowupPos;
+            const rawDist = Math.hypot(hitPt.x - bot.x, hitPt.y - bot.y);
+            const slowOffset = Math.sin((bot.weaveSeed || 0) * 2.3) * blindLeadBias;
+            const sprayDist = Math.max(110, Math.min(540, rawDist * (0.86 + 0.24 * Math.sin(world.gameTime * 3.1 + (bot.weaveSeed || 0)))));
+            const baseAng = Math.atan2(hitPt.y - bot.y, hitPt.x - bot.x);
+            const followupFan = Math.max(0.14, Math.min(0.42, blindFanRad * 0.90));
+            const sweepFan = slowOffset + Math.sin(world.gameTime * 5.2 + (bot.weaveSeed || 0)) * followupFan;
+            const sprayAng = normalizeAngle(baseAng + sweepFan);
+            const aimX = bot.x + Math.cos(sprayAng) * sprayDist;
+            const aimY = bot.y + Math.sin(sprayAng) * sprayDist;
+
+            const clearSpray = !checkWallCollision(aimX, aimY, 8) &&
+                getMapLineOfSight(bot.x, bot.y, aimX, aimY);
+
+            if (clearSpray) {
+                bot.isPatrolling = false;
+                bot.isSilentWalking = false;
+                bot.isCrouching = false;
+
+                const strafeAng = normalizeAngle(sprayAng + ((bot.counterStrafeDir || 1) * (Math.PI / 2)));
+                if (!checkWallCollision(bot.x + Math.cos(strafeAng) * 28, bot.y + Math.sin(strafeAng) * 28, bot.radius + 3)) {
+                    moveBotWithSliding(bot, strafeAng, 160, dt, false);
+                } else {
+                    brakeBot(bot, dt);
+                }
+
+                bot.angle = rotateTowardsDamped(bot.angle, sprayAng, 13.0, dt, 11.5);
+                if (!holdFireInsteadOfBlindShot && Math.abs(normalizeAngle(sprayAng - bot.angle)) < 0.25) {
+                    const clipBefore = bot.getCurrentClip();
+                    bot.isPrefiringProbe = true;
+                    performAttack(bot, aimX, aimY, false);
+                    bot.isPrefiringProbe = false;
+                    if (bot.getCurrentClip() < clipBefore) {
+                        bot._evoLastBlindSmokeShotAt = world.gameTime;
+                    }
+                }
+                return;
+            }
+        }
+    }
+
     // Expert+ Asymmetric Smoke-Spark Punish: outside bots see firing sparks and contain/kill the shooter;
     // bots inside smoke receive visibleSmokeSpark === null and remain completely blind
     const activeSmokeSpark = visibleSmokeSpark || (!isInsideSmoke(bot.x, bot.y, 10) ? getVisibleSmokeFireSpark(bot) : null);
