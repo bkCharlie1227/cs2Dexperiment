@@ -4474,7 +4474,7 @@ function tryEvolvedSuspicionPrefire(bot, desiredLookAngle) {
 
 // Fair 540-920px out-of-vision return fire using teammate mutual vision & fresh gunfire cues (no wallbang / no through-smoke)
 function trySuperRangeClueReturnFire(bot, dt) {
-    if (!bot || !bot.isBot || bot.isDead) return false;
+    if (!bot || !bot.isBot || bot.isDead || !getDifficultyConfig().allowOutOfVisionFire) return false;
     if (isNearSpawn(bot.x, bot.y) || bot.isDefusing || bot.executePhase === "PLANT_LOCK" ||
         bot.isReloading || bot.pendingUtilityThrow || bot.postThrowHoldState ||
         (bot.blindTimer || 0) > 0.5 || (bot.equipTimer || 0) > 0 || isInsideSmoke(bot.x, bot.y, 12)) {
@@ -7006,7 +7006,8 @@ export function updateBotAI(bot, dt) {
         bot.lastHeardSound &&
         (bot.lastHeardSound.type === "firing_trace" || bot.lastHeardSound.type === "smoke_spark")
     );
-    const hasActiveSmokeCue = !smokeCueBehindApproach &&
+    const hasActiveSmokeCue = getDifficultyConfig().allowOutOfVisionFire &&
+        !smokeCueBehindApproach &&
         smokeEnemyTarget &&
         smokeSoundIsFresh &&
         (isSmokeGunfireCue ||
@@ -7178,8 +7179,10 @@ export function updateBotAI(bot, dt) {
             const canWallbang = canBulletPenetrateTo(bot.x, bot.y, threatX, threatY, wep.piercingPower);
             const hasDirectSight = getMapLineOfSight(bot.x, bot.y, threatX, threatY);
 
+            const canRetaliateBlind = Boolean(getDifficultyConfig().allowOutOfVisionFire);
+            const inVisionForRetaliation = hasDirectSight && Math.hypot(threatX - bot.x, threatY - bot.y) <= 520;
             if ((bot.equipTimer || 0) <= 0 && wep.category !== "sniper" && wep.category !== "knife" && wep.category !== "grenade" && bot.getCurrentClip() > 0) {
-                if (alignedDiff < 0.26 && (hasDirectSight || canWallbang)) {
+                if (alignedDiff < 0.26 && (canRetaliateBlind ? (hasDirectSight || canWallbang) : inVisionForRetaliation)) {
                     performAttack(bot, threatX, threatY, false);
                 }
             }
