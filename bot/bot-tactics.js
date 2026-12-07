@@ -1263,6 +1263,10 @@ function assignTSuperDeadAreaOrders(aliveBots, scheduler) {
 
     // BRANCH 1: Safe multi-angle + utility flush synchronized clear
     if (utilBot && safePinchPlans.length >= 1) {
+        onEvoSpotCounterplayStart(utilBot, deadArea.x, deadArea.y, 'UTIL_FLUSH', { x: utilBot.x, y: utilBot.y });
+        safePinchPlans.forEach(p => {
+            onEvoSpotCounterplayStart(p.bot, deadArea.x, deadArea.y, 'PREAIM_OFFANGLE', p.targetPos);
+        });
         const syncReadyAt = world.gameTime + 1.45;
         scheduler.setOrder(utilBot, {
             role: "DEAD_AREA_UTILITY",
@@ -1290,6 +1294,7 @@ function assignTSuperDeadAreaOrders(aliveBots, scheduler) {
 
     // BRANCH 2: Multi-angle is unsafe/blocked -> control with safe area-effect utility (Smoke/Molotov/Flash) and continue attack
     if (utilBot) {
+        onEvoSpotCounterplayStart(utilBot, deadArea.x, deadArea.y, 'UTIL_FLUSH', { x: utilBot.x, y: utilBot.y });
         scheduler.setOrder(utilBot, {
             role: "DEAD_AREA_UTILITY",
             targetPos: { x: utilBot.x, y: utilBot.y },
@@ -3255,10 +3260,13 @@ function tryFlushSuspiciousSpot(bot) {
 
     // Unified DOOM counterplay: honor learned best counter-mode for this spot instead of blindly dumping utility
  const cp = getEvoSpotCounterplay(bot, spot.x, spot.y);
+ const chosenMode = cp?.mode || (bot.hasSmoke && !bot.hasMolotov && !bot.hasHE && !bot.hasFlash ? 'SMOKE_SCREEN' : 'UTIL_FLUSH');
+ onEvoSpotCounterplayStart(bot, spot.x, spot.y, chosenMode, { x: bot.x, y: bot.y });
+
  if (cp && cp.isLearned && (cp.mode === 'PREAIM_OFFANGLE' || cp.mode === 'PRESHOOT_SWING') && cp.fitness >= 0.58) {
-     return false;
+     return true;
  }
- const preferSmoke = Boolean(cp && cp.mode === 'SMOKE_SCREEN');
+ const preferSmoke = chosenMode === 'SMOKE_SCREEN';
  bot._pendingCounterplayMeta = { x: spot.x, y: spot.y, mode: preferSmoke ? 'SMOKE_SCREEN' : 'UTIL_FLUSH' };
  const threw = tryAreaEffectUtilityOnSpot(bot, spot, preferSmoke);
  if (!threw) bot._pendingCounterplayMeta = null;
