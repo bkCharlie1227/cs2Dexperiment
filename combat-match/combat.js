@@ -886,7 +886,7 @@ export function updateGrenades(dt) {
         fire.life -= dt;
         fire.damageTimer += dt;
 
-        if (rnd() < 0.85) {
+        if (rnd() < 0.45) {
             const pAng = rnd() * Math.PI * 2;
             const pDist = Math.sqrt(rnd()) * fire.radius * 0.96;
             const px = fire.x + Math.cos(pAng) * pDist;
