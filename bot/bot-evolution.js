@@ -29,12 +29,13 @@ const MICRO_CAP = 12;          // 12 per engagement range = 48 total (40 evolved
 const MICRO_BUCKETS = ['CLOSE', 'MID', 'LONG', 'SUPER'];
 const EMERGENT_RULE_CAP = 19;  // 19 total (16 evolved + 3 seeds)
 const CT_DEFUSE_CAP = 12;      // 12 CT-only defuse genomes (10 evolved + 2 seeds)
-const T_PLANT_CAP = 8;         // 8 T-only plant timing & fake-plant genomes (6 evolved + 2 seeds)
+const T_PLANT_CAP = 4;         // 4 T-only plant timing & fake-plant genomes (2 evolved + 2 seeds)
 const T_ANTIDEFUSE_CAP = 8;    // 8 T-only anti-defuse & smoke-spray genomes (6 evolved + 2 seeds)
 const PREFIRE_PROBE_CAP = 8;   // 8 suspicion pre-fire & hot-angle probe genomes (6 evolved + 2 seeds)
 const SMOKE_PUNISH_CAP = 8;    // 8 smoke-spark containment & punish genomes (6 evolved + 2 seeds)
+const SMOKE_BLIND_CAP = 6;     // 6 inside-smoke hit/step blind-spray genomes (4 evolved + 2 seeds)
 const ROLE_CAP = 6;            // 6 per role (ENTRY, SUPPORT, ANCHOR, AWPER) = 24 total (16 evolved + 8 seeds)
-const SEED_BASELINE = 43;
+const SEED_BASELINE = 45;
 const MAX_ACTIVE_MUTATIONS = (
     (MACRO_CAP * 2) +
     POST_PLANT_CAP +
@@ -47,8 +48,9 @@ const MAX_ACTIVE_MUTATIONS = (
     T_ANTIDEFUSE_CAP +
     PREFIRE_PROBE_CAP +
     SMOKE_PUNISH_CAP +
+    SMOKE_BLIND_CAP +
     (ROLE_CAP * 4)
-) - SEED_BASELINE; // 132
+) - SEED_BASELINE; // 134
 const SPATIAL_SPOT_CAP = 18;
 const PROBATION_TRIALS = 2;
 const MICRO_PROBATION_TRIALS = 2;
@@ -554,6 +556,39 @@ function makeDefaultSmokePunish() {
     ];
 }
 
+function makeDefaultSmokeBlindSpray() {
+    return [
+        {
+            id: 'SBS_1',
+            smokeBlindFanRad: 0.28,
+            smokeBlindLeadBias: 0.14,
+            smokeStepTestCooldown: 0.55,
+            smokeFollowupSec: 1.15,
+            smokeStepMaxDist: 320,
+            smokeStepWaitSec: 0.28,
+            smokeNoShootRiskBias: 0.30,
+            trials: 0,
+            fitness: 0.52,
+            lastUsedRound: -99,
+            note: 'Seed: Wide Off-Angle Smoke Spray'
+        },
+        {
+            id: 'SBS_2',
+            smokeBlindFanRad: 0.20,
+            smokeBlindLeadBias: 0.08,
+            smokeStepTestCooldown: 0.75,
+            smokeFollowupSec: 0.90,
+            smokeStepMaxDist: 250,
+            smokeStepWaitSec: 0.45,
+            smokeNoShootRiskBias: 0.55,
+            trials: 0,
+            fitness: 0.50,
+            lastUsedRound: -99,
+            note: 'Seed: Patient Close-Step & Hold'
+        }
+    ];
+}
+
 function makeDefaultMacroT() {
     const tStrats = VALID_T_STRATS();
     return [
@@ -634,6 +669,7 @@ function makeDefaultBrain() {
         prefireSpotMemory: [],
         spotCounterplay: [],
         smokePunish: makeDefaultSmokePunish(),
+        smokeBlindSpray: makeDefaultSmokeBlindSpray(),
         reloadDiscipline: {
             safeDist: 380,
             lullTopOffRatio: 0.55,
@@ -781,6 +817,10 @@ function hydrateBrainUpgrade(parsed) {
             p.fakeBaitHoldSec = Number(clamp(p.fakeBaitHoldSec ?? 1.25, 0.85, 1.40).toFixed(2));
             p.smokeBeforePlantBias = Number(clamp(p.smokeBeforePlantBias ?? 0.50, 0.15, 0.60).toFixed(2));
         });
+        if (parsed.tPlant.length > T_PLANT_CAP) {
+            parsed.tPlant.sort((a, b) => (b.fitness || 0) - (a.fitness || 0));
+            parsed.tPlant.length = T_PLANT_CAP;
+        }
     }
 
     if (!Array.isArray(parsed.tAntiDefuse) || parsed.tAntiDefuse.length === 0) {
@@ -802,6 +842,10 @@ function hydrateBrainUpgrade(parsed) {
     }
     if (!Array.isArray(parsed.smokePunish) || parsed.smokePunish.length === 0) {
         parsed.smokePunish = makeDefaultSmokePunish();
+        parsed.hasReachedMaxMutations = false;
+    }
+    if (!Array.isArray(parsed.smokeBlindSpray) || parsed.smokeBlindSpray.length === 0) {
+        parsed.smokeBlindSpray = makeDefaultSmokeBlindSpray();
         parsed.hasReachedMaxMutations = false;
     }
 
@@ -970,6 +1014,7 @@ function countActiveMutations(b) {
         (b.tAntiDefuse?.length || 0) +
         (b.prefireProbe?.length || 0) +
         (b.smokePunish?.length || 0) +
+        (b.smokeBlindSpray?.length || 0) +
         roleCount;
 }
 
@@ -1284,7 +1329,8 @@ function runRotatingGenreClean(b, isPostAscension = false) {
                 [b.situational?.POST_PLANT_T, POST_PLANT_CAP],
                 [b.situational?.RETAKE_CT, RETAKE_CAP],
                 [b.situational?.SMOKE_SURVIVAL, SMOKE_SURVIVAL_CAP],
-                [b.smokePunish, SMOKE_PUNISH_CAP]
+                [b.smokePunish, SMOKE_PUNISH_CAP],
+                [b.smokeBlindSpray, SMOKE_BLIND_CAP]
             ]
         },
         {
@@ -1373,6 +1419,7 @@ function consolidateAllPools(b, allowBottomCull = true) {
     removed += consolidateSinglePool(b.tAntiDefuse, T_ANTIDEFUSE_CAP, cleanOpts);
     removed += consolidateSinglePool(b.prefireProbe, PREFIRE_PROBE_CAP, cleanOpts);
     removed += consolidateSinglePool(b.smokePunish, SMOKE_PUNISH_CAP, cleanOpts);
+    removed += consolidateSinglePool(b.smokeBlindSpray, SMOKE_BLIND_CAP, cleanOpts);
 
     if (allowBottomCull) {
         removed += consolidateSpatialSpots(b, 200, 12);
@@ -1423,6 +1470,8 @@ export function resetDoomEvolution() {
     roundCtx.activeTAntiDefuse = null;
     roundCtx.activePrefireProbe = null;
     roundCtx.activeSmokePunish = null;
+    roundCtx.activeSmokeBlindSpray = null;
+    roundCtx.ctDefuse = makeFreshRoundCTDefuse();
     matchCounter.seed = null;
 
     try {
@@ -1450,6 +1499,7 @@ export function resetDoomMutationsKeepGoldApex() {
     roundCtx.activeTAntiDefuse = null;
     roundCtx.activePrefireProbe = null;
     roundCtx.activeSmokePunish = null;
+    roundCtx.activeSmokeBlindSpray = null;
 
     try {
         if (typeof localStorage !== 'undefined') {
@@ -1533,6 +1583,7 @@ const roundCtx = {
     activeTAntiDefuse: null,
     activePrefireProbe: null,
     activeSmokePunish: null,
+    activeSmokeBlindSpray: null,
     ctDefuse: makeFreshRoundCTDefuse(),
     tPlant: makeFreshRoundTPlant(),
     tAntiDefuse: makeFreshRoundTAntiDefuse(),
@@ -1670,6 +1721,7 @@ function ensureRoundContextStarted() {
     roundCtx.activeTAntiDefuse = null;
     roundCtx.activePrefireProbe = null;
     roundCtx.activeSmokePunish = null;
+    roundCtx.activeSmokeBlindSpray = null;
     roundCtx.ctDefuse = makeFreshRoundCTDefuse();
     roundCtx.tPlant = makeFreshRoundTPlant();
     roundCtx.tAntiDefuse = makeFreshRoundTAntiDefuse();
@@ -2539,6 +2591,28 @@ export function getActiveSmokePunishTactic(bot = null, markAttempt = false, forT
             if (isEvolvedMutation(active)) {
                 triggerBotMutationPopup(bot, 'GEN', 'ACTIVATED', `SPU_${active.id}`);
             }
+        }
+    }
+    return active;
+}
+
+export function getActiveSmokeBlindSprayTactic(bot = null, markAttempt = false) {
+    if (!isEvolutionActive()) return null;
+    ensureRoundContextStarted();
+    loadBrain();
+    if (!Array.isArray(brain.smokeBlindSpray) || brain.smokeBlindSpray.length === 0) {
+        brain.smokeBlindSpray = makeDefaultSmokeBlindSpray();
+    }
+    if (!roundCtx.activeSmokeBlindSpray) {
+        const chosen = selectFromPool(brain.smokeBlindSpray, null, brain.roundsProcessed, PROBATION_TRIALS);
+        roundCtx.activeSmokeBlindSpray = chosen;
+        if (chosen) chosen.lastUsedRound = brain.roundsProcessed;
+    }
+    const active = roundCtx.activeSmokeBlindSpray;
+    if (markAttempt && active && bot) {
+        bot._evoSmokeBlindCfg = active;
+        if (isEvolvedMutation(active)) {
+            triggerBotMutationPopup(bot, 'GEN', 'ACTIVATED', `SBS_${active.id}`);
         }
     }
     return active;
@@ -3569,6 +3643,22 @@ export function onEvoCombatHit(attacker, victim, damage, killed, isHeadshot, wea
         const st = getBotStat(attacker);
         st.dmgDealt += damage;
 
+        if (isInsideSmoke(victim.x, victim.y, 14) || isInsideSmoke(attacker.x, attacker.y, 14)) {
+            const blindCfg = getActiveSmokeBlindSprayTactic(attacker, false);
+            const fSec = clamp(blindCfg?.smokeFollowupSec ?? 1.15, 0.65, 1.75);
+            attacker._smokeHitFollowupUntil = world.gameTime + fSec;
+            attacker._smokeHitFollowupPos = { x: victim.x, y: victim.y };
+            if (blindCfg) {
+                blindCfg.trials = (blindCfg.trials || 0) + 0.40;
+                blindCfg.fitness = Number(clamp((blindCfg.fitness ?? 0.52) + (killed ? 0.06 : 0.025), 0.08, 0.96).toFixed(3));
+            }
+            if (attacker._evoActiveRule) {
+                const r = attacker._evoActiveRule;
+                r.trials = (r.trials || 0) + 0.35;
+                r.fitness = Number(clamp((r.fitness ?? 0.52) + (killed ? 0.04 : 0.015), 0.05, 0.98).toFixed(3));
+            }
+        }
+
         // T Anti-Defuse smoke-spray hit credit
         if (attacker.team === 'T' && c4State.isPlanted &&
             attacker._evoLastAntiDefuseMode === 'SMOKE_SPRAY' &&
@@ -3945,6 +4035,19 @@ function reflectOnBotDeath(bot, killer, weaponKey, duelWeight = 1.0) {
     );
     if (diedPushingSmoke) {
         tags.push('PUSHED_SMOKE_DIED');
+    }
+
+    // Inside-smoke blind shot penalty: if bot died right after firing a hit-return, step-test, or smoke-followup shot,
+    // penalize active smokeBlindSpray gene so it learns to wait longer, limit step distance, or hold fire
+    if (bot._evoLastBlindSmokeShotAt && (now - bot._evoLastBlindSmokeShotAt) <= 1.6) {
+        tags.push('SMOKE_SHOT_PUNISHED');
+        const blindCfg = getActiveSmokeBlindSprayTactic(bot, false);
+        if (blindCfg) {
+            const punW = isPlayerKill ? 1.0 : 0.65;
+            blindCfg.trials = (blindCfg.trials || 0) + punW;
+            blindCfg.fitness = Number(clamp((blindCfg.fitness ?? 0.52) * (1 - 0.28 * punW) + 0.12 * (0.28 * punW), 0.08, 0.96).toFixed(3));
+        }
+        bot._evoLastBlindSmokeShotAt = 0;
     }
 
     // Smoke-Spark Punish Forensics: died immediately after spraying back or while throwing containment utility
@@ -4572,6 +4675,45 @@ function mutateSmokePunish(parent, tags, nextId) {
     return child;
 }
 
+function mutateSmokeBlindSpray(parent, tags, nextId) {
+    const child = {
+        ...parent,
+        id: `SBS_${nextId}`,
+        trials: 0,
+        fitness: 0.50,
+        lastUsedRound: -99,
+        parentId: parent.id
+    };
+
+    if (tags.includes('SMOKE_SHOT_PUNISHED') || tags.includes('PUSHED_SMOKE_DIED') || tags.includes('SPARK_SPRAY_LEAKED')) {
+        child.smokeBlindFanRad = Number(clamp((parent.smokeBlindFanRad ?? 0.26) - 0.05, 0.14, 0.42).toFixed(2));
+        child.smokeStepTestCooldown = Number(clamp((parent.smokeStepTestCooldown ?? 0.60) + 0.20, 0.35, 1.20).toFixed(2));
+        child.smokeFollowupSec = Number(clamp((parent.smokeFollowupSec ?? 1.10) - 0.20, 0.65, 1.75).toFixed(2));
+        child.smokeStepMaxDist = Math.round(clamp((parent.smokeStepMaxDist ?? 290) - 45, 180, 360));
+        child.smokeStepWaitSec = Number(clamp((parent.smokeStepWaitSec ?? 0.35) + 0.14, 0.18, 0.75).toFixed(2));
+        child.smokeNoShootRiskBias = Number(clamp((parent.smokeNoShootRiskBias ?? 0.40) + 0.16, 0.15, 0.85).toFixed(2));
+        child.note = `Smoke Spray: Wait ${child.smokeStepWaitSec}s / Hold ${Math.round(child.smokeNoShootRiskBias * 100)}%`;
+    } else if (tags.includes('TAGGED_THEN_SPRAYED') || tags.includes('ELIMINATION_READ')) {
+        child.smokeBlindFanRad = Number(clamp((parent.smokeBlindFanRad ?? 0.26) + 0.07, 0.14, 0.42).toFixed(2));
+        child.smokeBlindLeadBias = Number(clamp((parent.smokeBlindLeadBias ?? 0.12) + (rnd() < 0.5 ? 0.06 : -0.06), -0.22, 0.22).toFixed(2));
+        child.smokeFollowupSec = Number(clamp((parent.smokeFollowupSec ?? 1.10) + 0.22, 0.65, 1.75).toFixed(2));
+        child.smokeStepMaxDist = Math.round(clamp((parent.smokeStepMaxDist ?? 290) + 25, 180, 360));
+        child.smokeStepWaitSec = Number(clamp((parent.smokeStepWaitSec ?? 0.35) - 0.05, 0.18, 0.75).toFixed(2));
+        child.smokeNoShootRiskBias = Number(clamp((parent.smokeNoShootRiskBias ?? 0.40) - 0.08, 0.15, 0.85).toFixed(2));
+        child.note = `Smoke Spray: Wider Sweep & Followup (${child.smokeBlindFanRad})`;
+    } else {
+        child.smokeBlindFanRad = Number(clamp((parent.smokeBlindFanRad ?? 0.26) + (rnd() - 0.5) * 0.14, 0.14, 0.42).toFixed(2));
+        child.smokeBlindLeadBias = Number(clamp((parent.smokeBlindLeadBias ?? 0.12) + (rnd() - 0.5) * 0.14, -0.22, 0.22).toFixed(2));
+        child.smokeStepTestCooldown = Number(clamp((parent.smokeStepTestCooldown ?? 0.60) + (rnd() - 0.5) * 0.35, 0.35, 1.20).toFixed(2));
+        child.smokeFollowupSec = Number(clamp((parent.smokeFollowupSec ?? 1.10) + (rnd() - 0.5) * 0.45, 0.65, 1.75).toFixed(2));
+        child.smokeStepMaxDist = Math.round(clamp((parent.smokeStepMaxDist ?? 290) + (rnd() - 0.5) * 70, 180, 360));
+        child.smokeStepWaitSec = Number(clamp((parent.smokeStepWaitSec ?? 0.35) + (rnd() - 0.5) * 0.22, 0.18, 0.75).toFixed(2));
+        child.smokeNoShootRiskBias = Number(clamp((parent.smokeNoShootRiskBias ?? 0.40) + (rnd() - 0.5) * 0.24, 0.15, 0.85).toFixed(2));
+        child.note = `Smoke Spray Trial #${nextId} (Wait ${child.smokeStepWaitSec}s / Max ${child.smokeStepMaxDist}px)`;
+    }
+    return child;
+}
+
 function evaluateActiveSmokeSparkPunishes(forceFlush = false) {
     if (!isEvolutionActive() || !Array.isArray(world.bots)) return;
     const now = world.gameTime;
@@ -5128,7 +5270,8 @@ function finalizeRoundReflection() {
             [brain.tPlant, T_PLANT_CAP, mutateTPlant, roundCtx.failureTags.T, 'T', 'T', PROBATION_TRIALS],
             [brain.tAntiDefuse, T_ANTIDEFUSE_CAP, mutateTAntiDefuse, roundCtx.failureTags.T, 'T', 'T', PROBATION_TRIALS],
             [brain.prefireProbe, PREFIRE_PROBE_CAP, mutatePrefireProbe, allTags, 'BOTH', 'GEN', PROBATION_TRIALS],
-            [brain.smokePunish, SMOKE_PUNISH_CAP, mutateSmokePunish, allTags, 'BOTH', 'GEN', PROBATION_TRIALS]
+            [brain.smokePunish, SMOKE_PUNISH_CAP, mutateSmokePunish, allTags, 'BOTH', 'GEN', PROBATION_TRIALS],
+            [brain.smokeBlindSpray, SMOKE_BLIND_CAP, mutateSmokeBlindSpray, allTags, 'BOTH', 'GEN', PROBATION_TRIALS]
         ].filter(entry => Array.isArray(entry[0]) && entry[0].length < entry[1]);
 
         // Advance at most 2 under-cap rare pools every 3 rounds so real matches drive the majority of mutations
@@ -5233,11 +5376,13 @@ export function syncEvolutionRoundState() {
         getActiveTAntiDefuseTactic(true);
         getActivePrefireProbeTactic(true);
         getActiveSmokePunishTactic(null, false, true);
+        getActiveSmokeBlindSprayTactic(null, false);
     }
 }
 
 if (typeof window !== 'undefined') {
     window._getEvoSmokePunishCfg = (bot) => getActiveSmokePunishTactic(bot, true);
+    window._getEvoSmokeBlindCfg = (bot) => getActiveSmokeBlindSprayTactic(bot, true);
     window.resetDoomEvolution = resetDoomEvolution;
     window.resetDoomMutationsKeepGoldApex = resetDoomMutationsKeepGoldApex;
     window.getBotEvolutionReport = () => {
@@ -5253,6 +5398,7 @@ if (typeof window !== 'undefined') {
             topTAntiDefuse: (b.tAntiDefuse || []).slice(0, 5),
             topPrefireProbe: (b.prefireProbe || []).slice(0, 5),
             topSmokePunish: (b.smokePunish || []).slice(0, 5),
+            topSmokeBlindSpray: (b.smokeBlindSpray || []).slice(0, 5),
             reloadDiscipline: b.reloadDiscipline,
             utilityDiscipline: b.utilityDiscipline,
             contactTimings: b.contactTimings,
