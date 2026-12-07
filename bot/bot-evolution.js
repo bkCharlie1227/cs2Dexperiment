@@ -33,7 +33,7 @@ const T_PLANT_CAP = 4;         // 4 T-only plant timing & fake-plant genomes (2 
 const T_ANTIDEFUSE_CAP = 8;    // 8 T-only anti-defuse & smoke-spray genomes (6 evolved + 2 seeds)
 const PREFIRE_PROBE_CAP = 8;   // 8 suspicion pre-fire & hot-angle probe genomes (6 evolved + 2 seeds)
 const SMOKE_PUNISH_CAP = 8;    // 8 smoke-spark containment & punish genomes (6 evolved + 2 seeds)
-const SMOKE_BLIND_CAP = 6;     // 6 inside-smoke hit/step blind-spray genomes (4 evolved + 2 seeds)
+const SMOKE_BLIND_CAP = 8;     // 8 inside-smoke hit/step blind-spray genomes (6 evolved + 2 seeds)
 const ROLE_CAP = 6;            // 6 per role (ENTRY, SUPPORT, ANCHOR, AWPER) = 24 total (16 evolved + 8 seeds)
 const SEED_BASELINE = 45;
 const MAX_ACTIVE_MUTATIONS = (
@@ -50,7 +50,7 @@ const MAX_ACTIVE_MUTATIONS = (
     SMOKE_PUNISH_CAP +
     SMOKE_BLIND_CAP +
     (ROLE_CAP * 4)
-) - SEED_BASELINE; // 134
+) - SEED_BASELINE; // 134 (179 total - 45 seeds)
 const SPATIAL_SPOT_CAP = 18;
 const PROBATION_TRIALS = 2;
 const MICRO_PROBATION_TRIALS = 2;
@@ -4154,7 +4154,7 @@ function reflectOnBotDeath(bot, killer, weaponKey, duelWeight = 1.0) {
 function evolvePool(pool, maxCap, mutateFn, directedTags, probationLimit = PROBATION_TRIALS) {
     if (!pool || pool.length === 0) return null;
 
-    // Before 3 Evolves: once 132/132 is reached, stop all cleaning, expiry, and replacement until player presses EVOLVE
+    // Before 3 Evolves: once 134/134 is reached, stop all cleaning, expiry, and replacement until player presses EVOLVE
     if (isPreAscensionCapLocked(brain)) return null;
 
     const isPostAscension = (brain.evolutionCleans || 0) >= MAX_EVOLUTION_CLEANS;
