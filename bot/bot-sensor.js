@@ -1439,7 +1439,7 @@ export function scanBotSensors(bot, dt) {
             const isLoudSniper = intensity >= 0.85;
 
             const maxHearDist = hasDirectLine
-                ? Infinity
+                ? (isLoudSniper ? 1200 : 960)
                 : (dist <= 520 ? 520 : (isLoudSniper ? 950 : 720));
             if (dist > maxHearDist) continue;
 
