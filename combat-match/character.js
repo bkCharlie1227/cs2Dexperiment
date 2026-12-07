@@ -26,6 +26,7 @@ import {
     triggerStreakKillShowcase
 } from '../state.js';
 import { recordHeatmapEvent } from '../js-map-physics/map-finding.js';
+import { isInsideSmoke } from '../js-map-physics/map-physics.js';
 import { WEAPONS } from './weapon-behavior.js';
 
 export class Character {
