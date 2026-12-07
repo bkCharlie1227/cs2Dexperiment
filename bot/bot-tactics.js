@@ -1139,7 +1139,7 @@ function isPinchRouteDangerous(bot, destPos, ignoreHotzone) {
         }
 
         // 3. Active Molotov fire or recent T death zone on the flank path
-        if (world.firePatches.some(f => f.life > 0.5 && isPointInFire(px, py, f, 28))) {
+        if (world.firePatches.some(f => f.life > 0.5 && Math.hypot(px - f.x, py - f.y) <= (f.radius + 28) && isPointInFire(px, py, f, 28))) {
             return true;
         }
         if (deathZones.some(dz => !dz.cleared && world.gameTime < dz.expiresAt &&
@@ -1593,6 +1593,7 @@ function isRetakePortalBlockedByFire(bot, portal) {
 
         for (let pIdx = 0; pIdx < checkPoints.length; pIdx++) {
             const pt = checkPoints[pIdx];
+            if (Math.hypot(pt.x - f.x, pt.y - f.y) > (f.radius + 32)) continue;
             if (isPointInFire(pt.x, pt.y, f, 32) &&
                 !canBotSafelyTraverseFire(bot, f, bot.x, bot.y, pt.x, pt.y)) {
                 return true;
