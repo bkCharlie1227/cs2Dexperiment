@@ -11165,7 +11165,17 @@ export function updateBotAI(bot, dt) {
     }
 
     // Detect active Molotovs either on destinationPos OR blocking the immediate path segment ahead, with hysteresis to prevent jiggling
-    if (world.firePatches.length > 0 && !isBombImminent && !bot.isDefusing) {
+    const botNearAnyFire = world.firePatches.some(f =>
+        f && f.life > 0.45 && Math.hypot(bot.x - f.x, bot.y - f.y) <= (f.radius + bot.radius + 36)
+    );
+    const canScanFireNow = botNearAnyFire ||
+        Boolean(bot.fireHoldState && world.gameTime < bot.fireHoldState.until) ||
+        world.gameTime >= (bot._fireScanNextAt || 0);
+    if (canScanFireNow) {
+        bot._fireScanNextAt = world.gameTime + 0.24;
+    }
+
+    if (canScanFireNow && world.firePatches.length > 0 && !isBombImminent && !bot.isDefusing) {
         const nextNavPt = (bot.currentPath && bot.currentPath.length > 0) ? bot.currentPath[0] : destinationPos;
         const stepDx = nextNavPt.x - bot.x;
         const stepDy = nextNavPt.y - bot.y;
