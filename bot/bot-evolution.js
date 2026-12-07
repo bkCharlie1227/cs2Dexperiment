@@ -2409,33 +2409,15 @@ function findOrCreateCounterplaySpot(side, x, y, createIfMissing = false) {
     };
     list.push(entry);
 
-    const scoreCounterplaySpot = (spot) => {
-        if (spot === entry) return Infinity; // Never evict the brand-new spot
-        let bestFit = 0.45;
-        let totalTrials = 0;
-        let hasProvenPos = false;
-        for (let i = 0; i < COUNTERPLAY_MODES.length; i++) {
-            const m = spot.modes?.[COUNTERPLAY_MODES[i]];
-            if (!m) continue;
-            totalTrials += (m.trials || 0);
-            if ((m.fitness ?? 0) > bestFit) bestFit = m.fitness;
-            if (m.bestPos) hasProvenPos = true;
-        }
-        const ageRounds = Math.max(0, (brain.roundsProcessed + 1) - (spot.lastRound || 0));
-        const agePenalty = Math.min(0.45, ageRounds * 0.015);
-        const provenBonus = (hasProvenPos ? 0.08 : 0) + Math.min(0.10, totalTrials * 0.015);
-        return bestFit + provenBonus - agePenalty;
-    };
-
     // Per-sector density cap (max 3 tracked spots per 260px on same side/phase) + global cap
     const sectorPeers = list.filter(s => s.side === side && s.phase === phase && Math.hypot(s.x - x, s.y - y) < 260);
     if (sectorPeers.length > 3) {
-        const weakest = sectorPeers.sort((a, b) => scoreCounterplaySpot(a) - scoreCounterplaySpot(b))[0];
+        const weakest = sectorPeers.sort((a, b) => (a.lastRound || 0) - (b.lastRound || 0))[0];
         const wIdx = list.indexOf(weakest);
         if (wIdx !== -1 && weakest !== entry) list.splice(wIdx, 1);
     }
     if (list.length > SPOT_COUNTERPLAY_CAP) {
-        list.sort((a, b) => scoreCounterplaySpot(b) - scoreCounterplaySpot(a));
+        list.sort((a, b) => (b.lastRound || 0) - (a.lastRound || 0));
         list.length = SPOT_COUNTERPLAY_CAP;
     }
     return entry;
@@ -2532,7 +2514,6 @@ export function onEvoSpotCounterplayStart(bot, enemyX, enemyY, mode = 'PREAIM_OF
         resolved: false
     };
 
-    spot.lastRound = brain.roundsProcessed + 1;
     const totalTrials = COUNTERPLAY_MODES.reduce((sum, k) => sum + (spot.modes[k]?.trials || 0), 0);
     if (totalTrials >= 2) {
         triggerBotMutationPopup(bot, bot.team, 'ACTIVATED', `SCP_${spot.id}_${mode}`);
@@ -4015,14 +3996,6 @@ function reflectOnBotDeath(bot, killer, weaponKey, duelWeight = 1.0) {
             r.fitness = clamp(r.fitness * (1 - alpha) + duelFitness * alpha, 0.05, 0.98);
         }
     });
-
-    // Record the killer spot for the victim's team so bots remember where they were picked even without a trade kill
-    if (killer && killer.team !== bot.team) {
-        const killerAngToVictim = Math.atan2(bot.y - killer.y, bot.x - killer.x);
-        const isAwpKill = weaponKey === 'AWP' || killer.getEquippedKey?.() === 'AWP';
-        recordDiscoveredSpot(killer.x, killer.y, killerAngToVictim, bot.team, 0.56, isAwpKill, dist);
-        findOrCreateCounterplaySpot(bot.team, killer.x, killer.y, true);
-    }
 
     // Track repeated killer angles from BOTH players AND enemy bots (only after a kill occurs there)
     if (killer && killer.team !== bot.team) {
