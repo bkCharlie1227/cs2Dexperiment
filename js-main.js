@@ -48,6 +48,7 @@ import {
 } from './bot/bot-tactics.js';
 import { renderGame, renderLobbyBackdrop } from './display huv/game-render.js';
 import {
+    matchTelemetry,
     updateHUD,
     initHUDListeners,
     toggleBuyMenu,
