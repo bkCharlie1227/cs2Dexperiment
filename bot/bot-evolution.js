@@ -2409,15 +2409,33 @@ function findOrCreateCounterplaySpot(side, x, y, createIfMissing = false) {
     };
     list.push(entry);
 
+    const scoreCounterplaySpot = (spot) => {
+        if (spot === entry) return Infinity; // Never evict the brand-new spot
+        let bestFit = 0.45;
+        let totalTrials = 0;
+        let hasProvenPos = false;
+        for (let i = 0; i < COUNTERPLAY_MODES.length; i++) {
+            const m = spot.modes?.[COUNTERPLAY_MODES[i]];
+            if (!m) continue;
+            totalTrials += (m.trials || 0);
+            if ((m.fitness ?? 0) > bestFit) bestFit = m.fitness;
+            if (m.bestPos) hasProvenPos = true;
+        }
+        const ageRounds = Math.max(0, (brain.roundsProcessed + 1) - (spot.lastRound || 0));
+        const agePenalty = Math.min(0.45, ageRounds * 0.015);
+        const provenBonus = (hasProvenPos ? 0.08 : 0) + Math.min(0.10, totalTrials * 0.015);
+        return bestFit + provenBonus - agePenalty;
+    };
+
     // Per-sector density cap (max 3 tracked spots per 260px on same side/phase) + global cap
     const sectorPeers = list.filter(s => s.side === side && s.phase === phase && Math.hypot(s.x - x, s.y - y) < 260);
     if (sectorPeers.length > 3) {
-        const weakest = sectorPeers.sort((a, b) => (a.lastRound || 0) - (b.lastRound || 0))[0];
+        const weakest = sectorPeers.sort((a, b) => scoreCounterplaySpot(a) - scoreCounterplaySpot(b))[0];
         const wIdx = list.indexOf(weakest);
         if (wIdx !== -1 && weakest !== entry) list.splice(wIdx, 1);
     }
     if (list.length > SPOT_COUNTERPLAY_CAP) {
-        list.sort((a, b) => (b.lastRound || 0) - (a.lastRound || 0));
+        list.sort((a, b) => scoreCounterplaySpot(b) - scoreCounterplaySpot(a));
         list.length = SPOT_COUNTERPLAY_CAP;
     }
     return entry;
