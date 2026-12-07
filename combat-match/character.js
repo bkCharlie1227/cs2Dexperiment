@@ -606,6 +606,10 @@ export class Character {
             const approxOriginY = Math.max(80, Math.min(1920, attacker.y + Math.sin(fuzzAng) * fuzzRadius));
             const incomingBulletAng = Math.atan2(attacker.y - this.y, attacker.x - this.x);
 
+            const isNewHitEpisode = this.lastHitBy !== attacker || (world.gameTime - (this.lastHitTime || -99)) >= 1.2;
+            if (isNewHitEpisode) {
+                this.firstHitTime = world.gameTime;
+            }
             this.lastHitBy = attacker;
             this.lastHitTime = world.gameTime;
             this.lastDamageSourcePos = {
