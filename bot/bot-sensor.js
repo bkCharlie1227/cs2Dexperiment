@@ -168,6 +168,7 @@ export function getVisibleSmokeFireSpark(bot, maxAge = 2.6) {
         if (age < 0 || age > maxAge) continue;
 
         const dist = Math.hypot(sp.x - bot.x, sp.y - bot.y);
+        if (dist > maxRange) continue;
 
         // Walls & crates still block spark visibility; smoke does not for outside observers
         if (!getMapLineOfSight(bot.x, bot.y, sp.x, sp.y)) continue;
@@ -1546,7 +1547,7 @@ export function scanBotSensors(bot, dt) {
 
             const isPeripheralContact = (d <= 95) && !botInSmoke && !enemyInSmoke;
 
-            if (hasFullVision && (diff <= botVisionHalfFov || isPeripheralContact)) {
+            if (d <= botVisionMaxRange && hasFullVision && (diff <= botVisionHalfFov || isPeripheralContact)) {
                 const threatScore = calculateEnemyThreatScore(bot, enemy, d);
                 if (threatScore > bestThreatScore) {
                     bestThreatScore = threatScore;
