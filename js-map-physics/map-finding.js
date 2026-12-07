@@ -7,17 +7,20 @@ import {
     c4State,
     TORSO_RADIUS,
     FOOTSTEP_LISTEN_RADIUS,
-    getAWPScopeConfig,
+    getAWPScopeConfig,import { MAP, isInsideExpandedSite } from './dedust2map.js';
+import { isPointInAWPSightline } from '../bot/bot-sensor.js';
     rnd,
     normalizeAngle,
     rotateTowardsDamped,
     audio
 } from '../state.js';
 import { MAP, isInsideExpandedSite } from './dedust2map.js';
+import { isPointInAWPSightline } from '../bot/bot-sensor.js';
 import {
     checkWallCollision,
     ejectFromWall,
-    getMapLineOfSight,
+    getMapLineOfSight,import { MAP, isInsideExpandedSite } from './dedust2map.js';
+import { isPointInAWPSightline } from '../bot/bot-sensor.js';
     hasBodyClearance,
     isInsideSmoke,
     getWallRepulsionVector,
