@@ -14,7 +14,6 @@ import {
     audio
 } from '../state.js';
 import { MAP, isInsideExpandedSite } from './dedust2map.js';
-import { isPointInAWPSightline } from '../bot/bot-sensor.js';
 import {
     checkWallCollision,
     ejectFromWall,
