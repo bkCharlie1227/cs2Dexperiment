@@ -4027,12 +4027,39 @@ function applyUniversalFreeLook(bot, primaryAngle, isMoving, hasThreat, dt) {
     ) * 0.105;
     return normalizeAngle(primaryAngle + handDrift);
 }
+function getUrgentNearbySound(bot, maxRange = 260, maxAge = 0.85) {
+    if (!bot || bot.isDead) return null;
+    const sound = bot.lastHeardSound;
+    if (!sound || !Number.isFinite(sound.time)) return null;
 
+    const age = world.gameTime - sound.time;
+    if (age < 0 || age > maxAge) return null;
+
+    // Ignore sounds made by the bot's own team
+    if (sound.shooter && (!sound.shooter.isDead && sound.shooter.team === bot.team)) return null;
+
+    // Ignore harmless CT courtyard mid-spam when no real threat exists
+    if (bot.team === "CT" && !c4State.isPlanted && isHarmlessCourtyardMidSpam(bot, sound.x, sound.y, sound.type)) {
+        return null;
+    }
+
+    const dist = Math.hypot(sound.x - bot.x, sound.y - bot.y);
+    if (dist > maxRange) return null;
+
+    return { ...sound, dist, age };
+}
 export function updateBotHeadOrientation(bot, lookAngle, isMoving, hasThreat, dt) {
     if (bot.antiFlashTimer > 0) {
         bot.postSmokeSweepTimer = 0;
         bot.rearBulletSweepTimer = 0;
         bot.angle = smoothRotateBotAngle(bot, bot.antiFlashAngle, 16.0, dt, 15.0, true);
+        return;
+    }
+    if (!hasThreat && bot._urgentSoundLookAngle !== undefined && world.gameTime < (bot._urgentSoundLookUntil || 0)) {
+        const urgentLook = isInsideSmoke(bot.x, bot.y, 12)
+            ? bot._urgentSoundLookAngle
+            : sanitizeOpenLookAngle(bot, bot._urgentSoundLookAngle, 65);
+        bot.angle = smoothRotateBotAngle(bot, urgentLook, 11.5, dt, 10.5, true);
         return;
     }
 
@@ -6243,6 +6270,57 @@ export function updateBotAI(bot, dt) {
     if (processPendingUtilityThrow(bot, dt, abortUtilityForSight)) {
         return;
     }
+
+    const hasActiveVisualOrGunfight = Boolean(
+        bot.targetEnemy && !bot.targetEnemy.isDead &&
+        getMapLineOfSight(bot.x, bot.y, bot.targetEnemy.x, bot.targetEnemy.y) &&
+        !isInsideSmoke(bot.targetEnemy.x, bot.targetEnemy.y, 12)
+    );
+    const urgentNearbySound = (!hasActiveVisualOrGunfight &&
+        (bot.blindTimer || 0) <= 0.35 &&
+        !bot.isDefusing &&
+        bot.executePhase !== "PLANT_LOCK" &&
+        !bot.pendingUtilityThrow &&
+        !bot.postThrowHoldState)
+        ? getUrgentNearbySound(bot, 260, 0.85)
+        : null;
+
+    if (urgentNearbySound) {
+        bot.holdStartTime = null;
+        bot.hasHeldWaypoint = false;
+        bot.isHoldingCrossfire = false;
+        bot.isWallHuggingHold = false;
+        bot.isADPeeking = false;
+        bot.isScoped = false;
+        bot.areaControlState = null;
+        bot.tSiteGuardSlot = null;
+        bot.isolatedRearCheckRemaining = 0;
+        bot.nearbySoundFocusUntil = world.gameTime + 0.75;
+
+        if (bot.lastReactedNearbySoundTime !== urgentNearbySound.time) {
+            bot.lastReactedNearbySoundTime = urgentNearbySound.time;
+            bot.nearbySoundReactionTimer = 0.14 + rnd() * 0.12;
+        }
+
+        if (bot.nearbySoundReactionTimer > 0) {
+            bot.nearbySoundReactionTimer -= dt;
+            brakeBot(bot, dt);
+            return;
+        }
+
+        const baseSoundAng = Math.atan2(urgentNearbySound.y - bot.y, urgentNearbySound.x - bot.x);
+        const isSmokeCue = urgentNearbySound.type === "smoke_rumble" ||
+            isInsideSmoke(urgentNearbySound.x, urgentNearbySound.y, 16);
+        const sweepOffset = isSmokeCue ? Math.sin(world.gameTime * 7.0 + (bot.id || 0)) * 0.26 : 0;
+        const targetAlertAng = normalizeAngle(baseSoundAng + sweepOffset);
+
+        bot._urgentSoundLookAngle = targetAlertAng;
+        bot._urgentSoundLookUntil = world.gameTime + 0.55;
+        bot.angle = smoothRotateBotAngle(bot, targetAlertAng, 11.5, dt, 10.5, true);
+        bot.gazeCueLock = { angle: baseSoundAng, isUrgent: true, until: world.gameTime + 1.1 };
+    }
+
+    // 2. Immediate CT Stick-Defuse & Passive World Checks
 
     // 2. Immediate CT Stick-Defuse & Passive World Checks
     const allTerroristsDead = c4State.isPlanted && world.livingT.length === 0;
