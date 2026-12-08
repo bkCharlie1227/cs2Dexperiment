@@ -369,7 +369,7 @@ function hasActiveDefuseInfoForT(bot = null) {
     }
 
     const defuseAge = world.gameTime - lastDefuseTime;
-    if (defuseAge < 0 || defuseAge >= 5.0) return false;
+    if (defuseAge < 0 || defuseAge >= 45.0) return false;
 
     if ((world.tDefuseInfoClearedAt ?? -99) >= lastDefuseTime) {
         return false;
@@ -434,7 +434,7 @@ function findNearestDefuseCheckSpot(bot) {
     const bombY = c4State.plantY;
     const bombSmoked = isInsideSmoke(bombX, bombY, 18);
     const isAWP = bot.getEquippedKey?.() === "AWP";
-    const maxCheckDist = bombSmoked ? 260 : (isAWP ? 720 : 435);
+    const maxCheckDist = isAWP ? 720 : 435;
 
     const hasFireAt = (x, y) => world.firePatches.some(f =>
         f.life > 0.5 && Math.hypot(f.x - x, f.y - y) < (f.radius + 28)
@@ -8201,10 +8201,14 @@ export function updateBotAI(bot, dt) {
             const maxContesters = (c4State.timer <= 13.0 && !hasFlankSound && !hasFlankSquadCall) ? 2 : 1;
 
             const isLastStandingT = world.livingT.length === 1;
+            const noActiveContesterYet = !rankedTBots.some((t, idx) =>
+                idx < maxContesters && (t.isDefuseBlindPush || t.tAntiDefuseState || Math.hypot(c4State.plantX - t.x, c4State.plantY - t.y) <= 460)
+            );
+            const isFallbackContester = noActiveContesterYet && rankedTBots[0] === bot;
             // Always guarantee at least Rank 0 (and any last-man-standing T at any distance) contests an active defuse
-            const shouldContestBomb = heardDefuseRecently && (distToPlantedC4 <= 1050 || isLastStandingT) &&
-                contestRank !== -1 && contestRank < maxContesters &&
-                (contestRank === 0 || !(hasFlankSound && Math.hypot(bot.lastHeardSound.x - bot.x, bot.lastHeardSound.y - bot.y) < 340));
+            const shouldContestBomb = heardDefuseRecently && (distToPlantedC4 <= 1250 || isLastStandingT || isFallbackContester) &&
+                ((contestRank !== -1 && contestRank < maxContesters &&
+                (contestRank === 0 || !(hasFlankSound && Math.hypot(bot.lastHeardSound.x - bot.x, bot.lastHeardSound.y - bot.y) < 340))) || isFallbackContester);
             if (shouldContestBomb) {
                 bot.isPatrolling = false;
                 const defuseCheckSpot = findNearestDefuseCheckSpot(bot);
@@ -8224,16 +8228,16 @@ export function updateBotAI(bot, dt) {
                     isSegmentObscuredBySmoke(bot.x, bot.y, c4State.plantX, c4State.plantY);
                 const isCriticalTimer = c4State.timer <= 8.5;
 
-                // Evolved anti-fake delay: wait before swinging so CT 0.45s fake-defuse traps don't get free kills
+                // Evolved anti-fake delay: keep response within ~2s so T bots react promptly to defuses
                 bot.defuseReactionTimer = (bot.defuseReactionTimer || 0) + dt;
                 const walkTimeEst = defuseCheckSpot
-                    ? (Math.hypot(defuseCheckSpot.x - bot.x, defuseCheckSpot.y - bot.y) / 170)
-                    : 0.8;
-                const maxSafeDelay = Math.max(0.20, 3.1 - walkTimeEst);
+                    ? (Math.hypot(defuseCheckSpot.x - bot.x, defuseCheckSpot.y - bot.y) / 190)
+                    : 0.6;
+                const maxSafeDelay = Math.max(0.10, Math.min(0.85, 1.45 - walkTimeEst));
                 const evoPeekDelay = (tAntiDefuseEvo && !isCriticalTimer && !bombIsSmoked)
-                    ? Math.min(maxSafeDelay, tAntiDefuseEvo.peekDelaySec ?? 0.45)
+                    ? Math.min(maxSafeDelay, Math.min(0.75, tAntiDefuseEvo.peekDelaySec ?? 0.35))
                     : 0;
-                const defuseReactDelay = (bot.humanReactionDelay || 0.1775) + 0.08 + evoPeekDelay;
+                const defuseReactDelay = Math.min(0.95, (bot.humanReactionDelay || 0.1775) + 0.06 + evoPeekDelay);
                 if (bot.defuseReactionTimer < defuseReactDelay) {
                     brakeBot(bot, dt);
                     bot.angle = rotateTowardsDamped(bot.angle, bombAngleFromBot, 10.0, dt);
