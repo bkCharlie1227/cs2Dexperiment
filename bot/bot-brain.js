@@ -11277,7 +11277,7 @@ export function updateBotAI(bot, dt) {
         world.gameTime >= (bot._molotovRerouteNextAt || 0);
 
     if (canRunMolotovReroute) {
-        bot._molotovRerouteNextAt = world.gameTime + 0.10;
+        bot._molotovRerouteNextAt = world.gameTime + 0.20;
     }
     const canScanFireNow = botNearAnyFire ||
         Boolean(bot.fireHoldState && world.gameTime < bot.fireHoldState.until) ||
