@@ -11264,10 +11264,21 @@ export function updateBotAI(bot, dt) {
         wantsToHoldPosition = false;
         bot.isPatrolling = false;
     }
-    // Detect active Molotovs either on destinationPos OR blocking the immediate path segment ahead, with hysteresis to prevent jiggling
-    const botNearAnyFire = world.firePatches.some(f =>
-        f && f.life > 0.45 && Math.hypot(bot.x - f.x, bot.y - f.y) <= (f.radius + bot.radius + 36)
+    // Detect active Molotovs either on destinationPos OR blocking the immediate path segment ahead (~0.3s cadence to prevent reroute traffic)
+    const botStandingInFire = world.firePatches.some(f =>
+        f && f.life > 0.35 && Math.hypot(bot.x - f.x, bot.y - f.y) <= (f.radius + (bot.radius || 18) + 6)
     );
+    const botNearAnyFire = world.firePatches.some(f =>
+        f && f.life > 0.45 && Math.hypot(bot.x - f.x, bot.y - f.y) <= (f.radius + (bot.radius || 18) + 36)
+    );
+    const hasLatchedFireMove = Boolean(bot.fireHoldState && world.gameTime < bot.fireHoldState.until);
+    const canRunMolotovReroute = botStandingInFire ||
+        hasLatchedFireMove ||
+        world.gameTime >= (bot._molotovRerouteNextAt || 0);
+
+    if (canRunMolotovReroute) {
+        bot._molotovRerouteNextAt = world.gameTime + 0.10;
+    }
     const canScanFireNow = botNearAnyFire ||
         Boolean(bot.fireHoldState && world.gameTime < bot.fireHoldState.until) ||
         world.gameTime >= (bot._fireScanNextAt || 0);
@@ -11390,7 +11401,7 @@ export function updateBotAI(bot, dt) {
         } else {
             bot.fireHoldState = null;
         }
-    } else {
+    } else if (canRunMolotovReroute) {
         bot.fireHoldState = null;
     }
 
