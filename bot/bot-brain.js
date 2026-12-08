@@ -11243,9 +11243,15 @@ export function updateBotAI(bot, dt) {
 
     if (!destinationPos) {
         destinationPos = { x: bot.x, y: bot.y };
-        wantsToHoldPosition = true;
+        wantsToHoldPosition = !(bot.nearbySoundFocusUntil && world.gameTime < bot.nearbySoundFocusUntil);
+    } else if (bot.nearbySoundFocusUntil && world.gameTime < bot.nearbySoundFocusUntil && !bot.isDefusing && bot.executePhase !== "PLANT_LOCK") {
+        wantsToHoldPosition = false;
+        bot.isPatrolling = false;
     }
-
+    } else if (bot.nearbySoundFocusUntil && world.gameTime < bot.nearbySoundFocusUntil && !bot.isDefusing && bot.executePhase !== "PLANT_LOCK") {
+        wantsToHoldPosition = false;
+        bot.isPatrolling = false;
+    }
     // Detect active Molotovs either on destinationPos OR blocking the immediate path segment ahead, with hysteresis to prevent jiggling
     const botNearAnyFire = world.firePatches.some(f =>
         f && f.life > 0.45 && Math.hypot(bot.x - f.x, bot.y - f.y) <= (f.radius + bot.radius + 36)
