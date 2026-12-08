@@ -2834,8 +2834,10 @@ function processPostUtilityPopWait(bot, dt, abortForCloseCombat = false) {
     if (!holdState) return false;
 
     const wasJustHit = bot.lastHitBy && !bot.lastHitBy.isDead && (world.gameTime - (bot.lastHitTime || -99) < 0.45);
+    const tDefuseAlert = c4State.isPlanted && bot.team === "T" &&
+        (c4State.isBeingDefused || ((world.gameTime - (c4State.lastDefuseSoundTime ?? -99)) >= 0 && (world.gameTime - (c4State.lastDefuseSoundTime ?? -99)) < 5.0));
     const isUrgentClock = (c4State.isPlanted && bot.team === "CT" && c4State.timer <= (bot.hasDefuseKit ? 7.5 : 12.5)) ||
-        (c4State.isPlanted && bot.team === "T" && c4State.isBeingDefused) ||
+        tDefuseAlert ||
         (!c4State.isPlanted && bot.team === "T" && matchState.roundTimer <= 18.0);
 
     // Abort wait immediately if peeked/shot, planting/defusing, or clock becomes critical
