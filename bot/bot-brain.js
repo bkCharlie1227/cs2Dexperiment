@@ -7090,65 +7090,81 @@ export function updateBotAI(bot, dt) {
     const holdFireInsteadOfBlindShot = riskyBlindCondition &&
         getBotRoundRoll(bot, `smokeHold_${Math.floor(world.gameTime * 2)}`) < noShootRiskBias;
 
-    // Hit-direction return fire from inside smoke (evolved fan & lead offset, not locked to hit point)
+    // Hit inside smoke: immediately switch to aggressive full-speed engagement toward enemy/hit source
     const hitInSmokeActive = Boolean(
         isInsideSmoke(bot.x, bot.y, 12) &&
-        bot._smokeHitReturnPos &&
-        world.gameTime < (bot._smokeHitReturnUntil || 0) &&
+        ((bot._smokeHitReturnPos && world.gameTime < (bot._smokeHitReturnUntil || 0)) ||
+            (bot.lastHitBy && !bot.lastHitBy.isDead && (world.gameTime - (bot.lastHitTime || -99)) < 2.2)) &&
         !isUnarmedC4Carrier &&
         !isBombImminent &&
         !bot.isDefusing
     );
     if (hitInSmokeActive) {
+        const hitInfo = bot._smokeHitReturnPos;
+        const killerRef = (bot.lastHitBy && !bot.lastHitBy.isDead) ? bot.lastHitBy : null;
+        const engageTarget = killerRef ||
+            (hitInfo && Number.isFinite(hitInfo.x) && Number.isFinite(hitInfo.y) ? { x: hitInfo.x, y: hitInfo.y } : null);
+        const engageAng = engageTarget
+            ? Math.atan2(engageTarget.y - bot.y, engageTarget.x - bot.x)
+            : (hitInfo && Number.isFinite(hitInfo.angle) ? hitInfo.angle : bot.angle);
+        const engageDist = engageTarget ? Math.hypot(engageTarget.x - bot.x, engageTarget.y - bot.y) : 320;
+        const aimX = engageTarget ? engageTarget.x : (bot.x + Math.cos(engageAng) * 320);
+        const aimY = engageTarget ? engageTarget.y : (bot.y + Math.sin(engageAng) * 320);
+
+        bot.isPatrolling = false;
+        bot.isSilentWalking = false;
+        bot.isCrouching = false;
+        bot.smokeHoldState = null;
+        bot.smokeBackoutHold = null;
+        bot.smokePushCommitted = true;
+        bot.smokePushCommitUntil = Math.max(bot.smokePushCommitUntil || 0, world.gameTime + 2.4);
+        bot.forwardProgressAngle = engageAng;
+
         const wep = bot.getWeapon?.();
-        const canSmokeReturnGun = wep &&
-            wep.category !== "sniper" &&
-            wep.category !== "knife" &&
-            wep.category !== "grenade" &&
-            wep.category !== "c4" &&
-            bot.getCurrentClip() > 4 &&
-            (bot.equipTimer || 0) <= 0;
-
-        if (canSmokeReturnGun) {
-            const hitInfo = bot._smokeHitReturnPos;
-            const baseHitAng = Number.isFinite(hitInfo.angle)
-                ? hitInfo.angle
-                : Math.atan2(hitInfo.y - bot.y, hitInfo.x - bot.x);
-            const rawDist = Math.hypot(hitInfo.x - bot.x, hitInfo.y - bot.y);
-            const depthMult = smokeEmergent === "SHORT_BURST" ? 0.92 : (0.85 + 0.30 * Math.sin(world.gameTime * 2.3 + (bot.weaveSeed || 0)));
-            const sprayDist = Math.max(150, Math.min(680, rawDist * depthMult));
-
-            const strafeSign = (bot.id % 2 === 0) ? 1 : -1;
-            const lateralLead = strafeSign * blindLeadBias;
-            const wideFan = Math.sin(world.gameTime * 4.2 + (bot.weaveSeed || 0)) * blindFanRad;
-            const returnAng = normalizeAngle(baseHitAng + lateralLead + wideFan);
-
-            const aimX = bot.x + Math.cos(returnAng) * sprayDist;
-            const aimY = bot.y + Math.sin(returnAng) * sprayDist;
-
-            bot.isPatrolling = false;
-            bot.isSilentWalking = false;
-            bot.isCrouching = false;
-
-            const strafeAng = normalizeAngle(returnAng + ((bot.counterStrafeDir || 1) * (Math.PI / 2)));
-            if (!checkWallCollision(bot.x + Math.cos(strafeAng) * 28, bot.y + Math.sin(strafeAng) * 28, bot.radius + 3)) {
-                moveBotWithSliding(bot, strafeAng, 165, dt, false);
-            } else {
-                brakeBot(bot, dt);
-            }
-
-            bot.angle = rotateTowardsDamped(bot.angle, returnAng, 11.5, dt, 10.5);
-            if (!holdFireInsteadOfBlindShot && Math.abs(normalizeAngle(returnAng - bot.angle)) < 0.28) {
-                const clipBefore = bot.getCurrentClip();
-                bot.isPrefiringProbe = true;
-                performAttack(bot, aimX, aimY, false);
-                bot.isPrefiringProbe = false;
-                if (bot.getCurrentClip() < clipBefore) {
-                    bot._evoLastBlindSmokeShotAt = world.gameTime;
-                }
-            }
-            return;
+        if (bot.activeSlot === 3 || (wep && (wep.category === "grenade" || wep.category === "c4"))) {
+            const hasPri = bot.primaryKey && ((bot.clips?.[bot.primaryKey] || 0) + (bot.reserves?.[bot.primaryKey] || 0)) > 0;
+            bot.selectSlot(hasPri ? 1 : (bot.secondaryKey ? 2 : 3));
         }
+
+        const weaveDir = bot.counterStrafeDir || 1;
+        if ((bot._smokeHitWeaveNextAt || 0) <= world.gameTime) {
+            bot.counterStrafeDir = -weaveDir;
+            bot._smokeHitWeaveNextAt = world.gameTime + (0.28 + rnd() * 0.20);
+        }
+        const activeWeaveDir = bot.counterStrafeDir || 1;
+        const weaveOffset = activeWeaveDir * (Math.PI * 0.34) + Math.sin(world.gameTime * 8.5 + (bot.weaveSeed || 0)) * 0.18;
+        const weaveMoveAng = normalizeAngle(engageAng + weaveOffset);
+        const canWeaveStep = !checkWallCollision(
+            bot.x + Math.cos(weaveMoveAng) * 28,
+            bot.y + Math.sin(weaveMoveAng) * 28,
+            bot.radius + 3
+        );
+
+        if (canWeaveStep) {
+            moveBotWithSliding(bot, weaveMoveAng, 205, dt, false);
+        } else if (engageTarget && engageDist > 24) {
+            steerBotToDestination(bot, engageTarget.x, engageTarget.y, 205, dt, { stopRadius: 16, autoAim: false });
+        } else {
+            moveBotWithSliding(bot, engageAng, 205, dt, false);
+        }
+
+        bot.angle = rotateTowardsDamped(bot.angle, engageAng, 14.5, dt, 13.0, true);
+        const activeWep = bot.getWeapon?.();
+        const canAttackNow = activeWep &&
+            activeWep.category !== "c4" &&
+            (bot.equipTimer || 0) <= 0 &&
+            !bot.isReloading &&
+            (activeWep.category === "knife" || bot.getCurrentClip() > 0);
+        if (canAttackNow && Math.abs(normalizeAngle(engageAng - bot.angle)) < 0.28) {
+            const clipBefore = bot.getCurrentClip?.() ?? 0;
+            bot.isPrefiringProbe = true;
+            performAttack(bot, aimX, aimY, false);
+            bot.isPrefiringProbe = false;
+            if (typeof clipBefore === "number" && (bot.getCurrentClip?.() ?? clipBefore) < clipBefore) {
+                bot._evoLastBlindSmokeShotAt = world.gameTime;
+            }
+        }
+        return;
     }
 
     // Nearby enemy step test-bullets around smoke (distance-scaled wait delay + max dist, skips if blocked by a wall)
