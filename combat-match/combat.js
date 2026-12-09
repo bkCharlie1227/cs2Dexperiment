@@ -1,12 +1,16 @@
 /* ==========================================================================
    COMBAT ACTIONS, ACOUSTIC ALERTS, BULLET BALLISTICS & GRENADE PHYSICS
    ========================================================================== */
-import {
+   import {
     world,
     matchState,
     c4State,
     mouse,
     FIXED_VISION_RANGE,
+    FIXED_VISION_HALF_FOV,
+    getAWPScopeConfig,
+    apocalypseState,
+    APOCALYPSE_ABILITY_META,
     rnd,
     audio,
     createMuzzleFlash,
@@ -36,7 +40,12 @@ import {
     getFuzzedAcousticPos
 } from '../js-map-physics/map-physics.js';
 import { WEAPONS, SPRAY_PATTERNS, getMovementInaccuracy } from './weapon-behavior.js';
-import { onEvoCombatHit, onEvoBotAction, isGoldApexBot } from '../bot/bot-evolution.js';
+import {
+    onEvoCombatHit,
+    onEvoBotAction,
+    isGoldApexBot,
+    recordApocalypseAbilityEvent
+} from '../bot/bot-evolution.js';
 
 /* ==========================================================================
    ACOUSTIC & THREAT BROADCASTS
@@ -65,6 +74,23 @@ export function registerAWPShot(awper) {
     }
 }
 
+function hasHigherPriorityCloseFootstep(bot, newDist, newShooter = null) {
+    const prev = bot?.lastHeardSound;
+    if (!prev) return false;
+    if (prev.type !== "footstep" && prev.type !== "ripple") return false;
+    if (prev.shooter && prev.shooter.isDead) return false;
+    if (newShooter && prev.shooter === newShooter) return false;
+
+    const age = world.gameTime - (prev.time ?? -99);
+    if (age < 0 || age >= 1.45) return false;
+
+    const prevDist = Math.hypot(prev.x - bot.x, prev.y - bot.y);
+    if (prevDist <= 320 && newDist > Math.min(240, prevDist + 35)) {
+        return true;
+    }
+    return (prevDist + 180) < newDist;
+}
+
 export function registerVulnerabilityNoise(character, type, radius = 620) {
     if (!character) return;
 
@@ -85,16 +111,18 @@ export function registerVulnerabilityNoise(character, type, radius = 620) {
         if (!b || b.isDead || b.team === character.team) continue;
         const dist = Math.hypot(character.x - b.x, character.y - b.y);
         if (dist <= radius) {
-            const fuzzed = isInsideSmoke(character.x, character.y, 12)
-                ? getFuzzedAcousticPos(character.x, character.y, 65)
-                : { x: character.x, y: character.y, inSmoke: false };
-            b.lastHeardSound = {
-                x: fuzzed.x,
-                y: fuzzed.y,
-                shooter: fuzzed.inSmoke ? null : character,
-                time: world.gameTime,
-                type
-            };
+            if (!hasHigherPriorityCloseFootstep(b, dist, character)) {
+                const fuzzed = isInsideSmoke(character.x, character.y, 12)
+                    ? getFuzzedAcousticPos(character.x, character.y, 65)
+                    : { x: character.x, y: character.y, inSmoke: false };
+                b.lastHeardSound = {
+                    x: fuzzed.x,
+                    y: fuzzed.y,
+                    shooter: fuzzed.inSmoke ? null : character,
+                    time: world.gameTime,
+                    type
+                };
+            }
             b.vulnerableTarget = {
                 target: character,
                 time: world.gameTime,
@@ -123,6 +151,8 @@ export function registerGunfireNoise(shooter, radius) {
 
         const dist = Math.hypot(shooter.x - ent.x, shooter.y - ent.y);
         if (dist <= radius) {
+            if (hasHigherPriorityCloseFootstep(ent, dist, shooter)) continue;
+
             const prev = ent.lastHeardSound;
             const prevAlive = prev && (!prev.shooter || !prev.shooter.isDead);
             const prevFresh = prevAlive && (world.gameTime - prev.time) < 1.25;
@@ -370,11 +400,70 @@ export function dropEquippedWeapon(char) {
 }
 
 function recordSmokeHitFollowup(attacker, victim) {
-    if (!attacker || !attacker.isBot || attacker.isDead || !victim) return;
+    if (!attacker || !attacker.isBot || attacker.isDead || !victim || victim.isApocalypseClone) return;
     if (isInsideSmoke(victim.x, victim.y, 14) || isInsideSmoke(attacker.x, attacker.y, 14)) {
         attacker._smokeHitFollowupUntil = world.gameTime + 1.15;
         attacker._smokeHitFollowupPos = { x: victim.x, y: victim.y };
     }
+}
+
+function getAllActiveClones() {
+    const list = apocalypseState.clones || [];
+    if (list.length === 0) return [];
+    return list.filter(c => c && !c.isDead && !c.fadingOut);
+}
+
+function getActiveEnemyClones(team) {
+    const list = apocalypseState.clones || [];
+    if (list.length === 0) return [];
+    return list.filter(c => c && !c.isDead && !c.fadingOut && c.team !== team);
+}
+
+function onApocalypseCombatKill(attacker, victim) {
+    if (!attacker || !victim || attacker.team === victim.team || victim.isApocalypseClone) return;
+    const now = world.gameTime;
+    // 獵人本能: scoring a kill immediately ends the buff
+    if ((attacker.hunterInstinctUntil || 0) > now) {
+        attacker.hunterInstinctUntil = 0;
+        attacker.hunterInstinctCastAt = 0;
+    }
+    // 腎上腺素: scoring a kill during active window extends duration by +0.5s
+    if ((attacker.adrenalineUntil || 0) > now) {
+        attacker.adrenalineUntil += (APOCALYPSE_ABILITY_META.ADRENALINE.killExtendSec ?? 0.5);
+    }
+}
+
+function findHunterHomingTarget(shooter, originX, originY, aimAngle, visionRange, halfFov) {
+    if (!shooter) return null;
+    const enemies = shooter.team === "CT" ? world.livingT : world.livingCT;
+    const clones = getActiveEnemyClones(shooter.team);
+    const pool = clones.length > 0 ? [...enemies, ...clones] : enemies;
+    const shooterInSmoke = isInsideSmoke(originX, originY, 12);
+
+    let bestTarget = null;
+    let bestScore = Infinity;
+
+    for (let i = 0; i < pool.length; i++) {
+        const target = pool[i];
+        if (!target || target.isDead || target.fadingOut) continue;
+
+        const dist = Math.hypot(target.x - originX, target.y - originY);
+        if (dist > visionRange || dist < 1) continue;
+
+        const angToTarget = Math.atan2(target.y - originY, target.x - originX);
+        const angDiff = Math.abs(normalizeAngle(angToTarget - aimAngle));
+        if (angDiff > halfFov) continue;
+
+        if (!getMapLineOfSight(originX, originY, target.x, target.y)) continue;
+        if (!shooterInSmoke && isInsideSmoke(target.x, target.y, 12)) continue;
+
+        const score = angDiff * 360 + dist * 0.25;
+        if (score < bestScore) {
+            bestScore = score;
+            bestTarget = target;
+        }
+    }
+    return bestTarget;
 }
 
 export function performAttack(attacker, targetX, targetY, isRightClick = false) {
@@ -443,6 +532,11 @@ export function performAttack(attacker, targetX, targetY, isRightClick = false) 
             spawnY = attacker.y + Math.sin(throwAngle) * spawnDist;
         }
 
+        const isPrimeUtility = Boolean(attacker.primeUtilityCharged);
+        if (isPrimeUtility) {
+            attacker.primeUtilityCharged = false;
+        }
+
         world.grenades.push({
             x: spawnX,
             y: spawnY,
@@ -453,6 +547,7 @@ export function performAttack(attacker, targetX, targetY, isRightClick = false) 
             owner: attacker,
             fuse: 1.5,
             isExtended,
+            isPrimeUtility,
             hasLanded: false,
             landTimer: 0.5,
             soundTriggered: false
@@ -524,15 +619,22 @@ export function performAttack(attacker, targetX, targetY, isRightClick = false) 
     }
 
     if (wep.category === "knife") {
-        const targets = attacker.team === "CT" ? world.livingT : world.livingCT;
+        const baseTargets = attacker.team === "CT" ? world.livingT : world.livingCT;
+        const cloneTargets = getActiveEnemyClones(attacker.team);
+        const targets = cloneTargets.length > 0 ? [...baseTargets, ...cloneTargets] : baseTargets;
         for (let i = 0; i < targets.length; i++) {
             const target = targets[i];
             if (Math.hypot(target.x - attacker.x, target.y - attacker.y) < 45) {
                 const killed = target.takeDamage(wep.damage, attacker, false, "KNIFE");
-                recordSmokeHitFollowup(attacker, target);
-                onEvoCombatHit(attacker, target, wep.damage, killed, false, "KNIFE");
-                if (killed && attacker.team !== target.team && (attacker === world.player || (target === world.player && !isGoldApexBot(attacker)))) {
-                    triggerStreakKillShowcase(attacker, target, false);
+                if (!target.isApocalypseClone) {
+                    recordSmokeHitFollowup(attacker, target);
+                    onEvoCombatHit(attacker, target, wep.damage, killed, false, "KNIFE");
+                    if (killed && attacker.team !== target.team) {
+                        onApocalypseCombatKill(attacker, target);
+                        if (attacker === world.player || (target === world.player && !isGoldApexBot(attacker))) {
+                            triggerStreakKillShowcase(attacker, target, false);
+                        }
+                    }
                 }
                 break;
             }
@@ -641,6 +743,27 @@ export function performAttack(attacker, targetX, targetY, isRightClick = false) 
     if (wepKey === "AWP") {
         createAWPMuzzleDust(muzzleX, muzzleY, attacker.angle);
     }
+    if (wepKey === "AWP" && (attacker.hunterInstinctUntil || 0) > world.gameTime) {
+        const awpCap = (attacker.hunterInstinctCastAt || world.gameTime) + (APOCALYPSE_ABILITY_META.HUNTER_INSTINCT.awpDuration ?? 0.5);
+        if (attacker.hunterInstinctUntil > awpCap) {
+            attacker.hunterInstinctUntil = awpCap;
+        }
+        if (attacker.hunterInstinctUntil <= world.gameTime) {
+            attacker.hunterInstinctUntil = 0;
+            attacker.hunterInstinctCastAt = 0;
+        }
+    }
+    const hunterActive = Boolean((attacker.hunterInstinctUntil || 0) > world.gameTime);
+    if (hunterActive && attacker.isBot) {
+        recordApocalypseAbilityEvent(attacker, 'HUNTER_SHOT', { count: 1 });
+    }
+    const homingHalfFov = isScopedAWP
+        ? getAWPScopeConfig(attacker.scopeLevel || 1, attacker.isBot).halfFov
+        : FIXED_VISION_HALF_FOV;
+    const homingTarget = hunterActive
+        ? findHunterHomingTarget(attacker, attacker.x, attacker.y, attacker.angle || spreadAngle, effectiveVisionRange, homingHalfFov)
+        : null;
+
     world.bullets.push({
         x: muzzleX,
         y: muzzleY,
@@ -650,7 +773,7 @@ export function performAttack(attacker, targetX, targetY, isRightClick = false) 
         vy: Math.sin(spreadAngle) * wep.speed,
         damage: wep.damage,
         piercingPower: wep.piercingPower,
-        hsMult: wep.hsMult,
+        hsMult: hunterActive ? 1.0 : wep.hsMult,
         armorPen: wep.armorPen,
         helmetPen: wep.helmetPen,
         rangeModifier: wep.rangeModifier,
@@ -660,6 +783,11 @@ export function performAttack(attacker, targetX, targetY, isRightClick = false) 
         weaponName: wep.name,
         life: 1.0,
         isAWP: wepKey === "AWP",
+        isHunterHoming: hunterActive,
+        noHeadshot: hunterActive,
+        homingTarget,
+        homingVisionRange: effectiveVisionRange,
+        homingHalfFov,
         tracerTheme: attacker === world.player ? getActiveStreakThemeKey() : null,
         tracerSeed: rnd() * 100,
         penetratedObstacles: new Set()
@@ -697,35 +825,59 @@ function detonateHEGrenade(g, dt) {
         time: world.gameTime
     });
 
-    const blastRadius = g.isExtended ? 260 : 220;
+    const primeScale = g.isPrimeUtility ? (APOCALYPSE_ABILITY_META.PRIME_UTILITY.effectMult || 1.5) : 1.0;
+    const blastRadius = (g.isExtended ? 260 : 220) * primeScale;
     world.shockwaves.push({
         x: g.x,
         y: g.y,
         radius: 10,
         maxRadius: blastRadius,
-        alpha: 1.0
+        alpha: 1.0,
+        isPrimeUtility: Boolean(g.isPrimeUtility)
     });
 
-    for (let j = 0; j < world.allCharacters.length; j++) {
-        const ent = world.allCharacters[j];
+    const heClones = getAllActiveClones();
+    const heTargets = heClones.length > 0 ? [...world.allCharacters, ...heClones] : world.allCharacters;
+    for (let j = 0; j < heTargets.length; j++) {
+        const ent = heTargets[j];
         if (!ent || ent.isDead) continue;
         const d = Math.hypot(ent.x - g.x, ent.y - g.y);
         if (d < blastRadius && getMapLineOfSight(g.x, g.y, ent.x, ent.y)) {
-            const dmg = (1 - d / blastRadius) * g.damage;
+            const dmg = (1 - d / blastRadius) * (g.damage * primeScale);
             const killed = ent.takeDamage(dmg, g.owner, false, "HE GRENADE");
-            recordSmokeHitFollowup(g.owner, ent);
-            onEvoCombatHit(g.owner, ent, dmg, killed, false, "HEGRENADE");
-            if (killed && g.owner && g.owner.team !== ent.team && (g.owner === world.player || (ent === world.player && !isGoldApexBot(g.owner)))) {
-                triggerStreakKillShowcase(g.owner, ent, false);
+            if (!ent.isApocalypseClone) {
+                recordSmokeHitFollowup(g.owner, ent);
+                onEvoCombatHit(g.owner, ent, dmg, killed, false, "HEGRENADE");
+                if (killed && g.owner && g.owner.team !== ent.team) {
+                    onApocalypseCombatKill(g.owner, ent);
+                    if (g.owner === world.player || (ent === world.player && !isGoldApexBot(g.owner))) {
+                        triggerStreakKillShowcase(g.owner, ent, false);
+                    }
+                }
             }
 
-            const knockback = (1 - d / blastRadius) * 320;
+            const knockback = (1 - d / blastRadius) * (320 * primeScale);
             const kbAngle = Math.atan2(ent.y - g.y, ent.x - g.x);
             const pushX = Math.cos(kbAngle) * knockback * dt;
             const pushY = Math.sin(kbAngle) * knockback * dt;
             if (!checkWallCollision(ent.x + pushX, ent.y, ent.radius)) ent.x += pushX;
             if (!checkWallCollision(ent.x, ent.y + pushY, ent.radius)) ent.y += pushY;
         }
+    }
+
+    if (g.isPrimeUtility && g.owner?.isBot) {
+        let enemyDmg = 0;
+        for (let j = 0; j < world.allCharacters.length; j++) {
+            const ent = world.allCharacters[j];
+            if (!ent || ent.team === g.owner.team) continue;
+            const d = Math.hypot(ent.x - g.x, ent.y - g.y);
+            if (d < blastRadius && getMapLineOfSight(g.x, g.y, ent.x, ent.y)) {
+                enemyDmg += (1 - d / blastRadius) * (g.damage * primeScale);
+            }
+        }
+        recordApocalypseAbilityEvent(g.owner, 'PRIME_UTIL_IMPACT', {
+            score: Math.min(0.75, enemyDmg / 110)
+        });
     }
 
     world.decals.push({ x: g.x, y: g.y, size: rnd() * 20 + 25, alpha: 0.85 });
@@ -748,28 +900,45 @@ function detonateFlashbang(g) {
         g.soundTriggered = true;
         audio.playGrenadeSequence("FLASH", g.x, g.y, true);
     }
+    const primeScale = g.isPrimeUtility ? 2.0 : 1.0;
+    const flashRange = 550 * primeScale;
+    const flashFalloff = 650 * primeScale;
+
     world.shockwaves.push({
         x: g.x,
         y: g.y,
         radius: 10,
-        maxRadius: 280,
-        alpha: 1.0
+        maxRadius: 280 * primeScale,
+        alpha: 1.0,
+        isPrimeUtility: Boolean(g.isPrimeUtility)
     });
 
-    for (let j = 0; j < world.allCharacters.length; j++) {
-        const ent = world.allCharacters[j];
+    const flashClones = getAllActiveClones();
+    const flashTargets = flashClones.length > 0 ? [...world.allCharacters, ...flashClones] : world.allCharacters;
+    for (let j = 0; j < flashTargets.length; j++) {
+        const ent = flashTargets[j];
         if (!ent || ent.isDead) continue;
         const d = Math.hypot(ent.x - g.x, ent.y - g.y);
-        if (d < 550 && getMapLineOfSight(g.x, g.y, ent.x, ent.y)) {
+        if (d < flashRange && getMapLineOfSight(g.x, g.y, ent.x, ent.y)) {
             const facingAngle = Math.atan2(g.y - ent.y, g.x - ent.x);
             let angleDiff = Math.abs(facingAngle - ent.angle);
             while (angleDiff > Math.PI) angleDiff -= Math.PI * 2;
             angleDiff = Math.abs(angleDiff);
 
             const isFacing = angleDiff < Math.PI * 0.55;
-            const duration = (isFacing ? 3.5 : 0.3) * (1 - d / 650);
+            const duration = (isFacing ? 3.5 : 0.3) * (1 - d / flashFalloff) * primeScale;
             ent.blindTimer = Math.max(ent.blindTimer || 0, duration);
+            if (g.isPrimeUtility && g.owner?.isBot && !ent.isApocalypseClone && duration > 0.6) {
+                if (ent.team !== g.owner.team) g._primeEnemyBlinds = (g._primeEnemyBlinds || 0) + 1;
+                else if (ent !== g.owner) g._primeAllyBlinded = true;
+            }
         }
+    }
+    if (g.isPrimeUtility && g.owner?.isBot) {
+        recordApocalypseAbilityEvent(g.owner, 'PRIME_UTIL_IMPACT', {
+            score: Math.min(0.70, (g._primeEnemyBlinds || 0) * 0.36),
+            allyBlinded: Boolean(g._primeAllyBlinded)
+        });
     }
 }
 
@@ -778,19 +947,33 @@ function detonateSmokeGrenade(g) {
         g.soundTriggered = true;
         audio.playGrenadeSequence("SMOKE", g.x, g.y, true);
     }
-    const smokeRad = g.isExtended ? 250 : 210;
-    createSmokeCloud(g.x, g.y, smokeRad, 15.0, g.owner);
+    const primeScale = g.isPrimeUtility ? 2.0 : 1.0;
+    const smokeRad = (g.isExtended ? 250 : 210) * primeScale;
+    const smokeDur = 15.0 * primeScale;
+    createSmokeCloud(g.x, g.y, smokeRad, smokeDur, g.owner);
     const createdCloud = world.smokeClouds[world.smokeClouds.length - 1];
-    if (createdCloud && g.owner) {
-        createdCloud.owner = g.owner;
-        createdCloud.team = g.owner.team;
+    if (createdCloud) {
+        if (g.owner) {
+            createdCloud.owner = g.owner;
+            createdCloud.team = g.owner.team;
+        }
+        createdCloud.isPrimeUtility = Boolean(g.isPrimeUtility);
     }
 
+    let extinguishedFire = 0;
     for (let f = world.firePatches.length - 1; f >= 0; f--) {
         if (Math.hypot(world.firePatches[f].x - g.x, world.firePatches[f].y - g.y) < smokeRad &&
             getMapLineOfSight(g.x, g.y, world.firePatches[f].x, world.firePatches[f].y)) {
             world.firePatches.splice(f, 1);
+            extinguishedFire++;
         }
+    }
+    if (g.isPrimeUtility && g.owner?.isBot) {
+        const enemies = g.owner.team === "CT" ? world.livingT : world.livingCT;
+        const nearEnemy = enemies.some(e => e && !e.isDead && Math.hypot(e.x - g.x, e.y - g.y) <= smokeRad + 220);
+        recordApocalypseAbilityEvent(g.owner, 'PRIME_UTIL_IMPACT', {
+            score: (extinguishedFire > 0 ? 0.50 : 0) + (nearEnemy ? 0.35 : 0.05)
+        });
     }
 }
 
@@ -799,7 +982,13 @@ function detonateMolotov(g) {
         g.soundTriggered = true;
         audio.playGrenadeSequence("MOLOTOV", g.x, g.y, true);
     }
-    createFirePatch(g.x, g.y, g.owner, 155, 7.0);
+    const primeScale = g.isPrimeUtility ? 2.0 : 1.0;
+    createFirePatch(g.x, g.y, g.owner, 155 * primeScale, 7.0 * primeScale);
+    const createdFire = world.firePatches[world.firePatches.length - 1];
+    if (createdFire) {
+        createdFire.damagePerTick = Math.round(8 * primeScale);
+        createdFire.isPrimeUtility = Boolean(g.isPrimeUtility);
+    }
 }
 
 export function updateGrenades(dt) {
@@ -886,7 +1075,7 @@ export function updateGrenades(dt) {
         fire.life -= dt;
         fire.damageTimer += dt;
 
-        if (rnd() < 0.45) {
+        if (world.particles.length < 130 && rnd() < 0.40) {
             const pAng = rnd() * Math.PI * 2;
             const pDist = Math.sqrt(rnd()) * fire.radius * 0.96;
             const px = fire.x + Math.cos(pAng) * pDist;
@@ -897,7 +1086,7 @@ export function updateGrenades(dt) {
                     y: py,
                     vx: (rnd() - 0.5) * 35,
                     vy: -rnd() * 75,
-                    color: rnd() < 0.5 ? '#f97316' : '#ef4444',
+                    color: fire.isPrimeUtility ? (rnd() < 0.5 ? '#facc15' : '#f97316') : (rnd() < 0.5 ? '#f97316' : '#ef4444'),
                     size: rnd() * 6 + 3,
                     life: 0.35
                 });
@@ -906,14 +1095,31 @@ export function updateGrenades(dt) {
 
         if (fire.damageTimer >= 0.2) {
             fire.damageTimer = 0;
-            for (let j = 0; j < world.allCharacters.length; j++) {
-                const ent = world.allCharacters[j];
-                if (ent && !ent.isDead && isPointInFire(ent.x, ent.y, fire)) {
-                    const killed = ent.takeDamage(8, fire.owner, false, "MOLOTOV");
-                    recordSmokeHitFollowup(fire.owner, ent);
-                    onEvoCombatHit(fire.owner, ent, 8, killed, false, "MOLOTOV");
-                    if (killed && fire.owner && fire.owner.team !== ent.team && (fire.owner === world.player || (ent === world.player && !isGoldApexBot(fire.owner)))) {
-                        triggerStreakKillShowcase(fire.owner, ent, false);
+            const maxReach = (fire.radius || 155) + 24;
+            const fireDmg = fire.damagePerTick || 8;
+            const fireClones = getAllActiveClones();
+            const fireTargets = fireClones.length > 0 ? [...world.allCharacters, ...fireClones] : world.allCharacters;
+
+            for (let j = 0; j < fireTargets.length; j++) {
+                const ent = fireTargets[j];
+                if (!ent || ent.isDead) continue;
+                if (Math.abs(ent.x - fire.x) > maxReach || Math.abs(ent.y - fire.y) > maxReach) continue;
+                if (isPointInFire(ent.x, ent.y, fire)) {
+                    const killed = ent.takeDamage(fireDmg, fire.owner, false, "MOLOTOV");
+                    if (!ent.isApocalypseClone) {
+                        if (fire.isPrimeUtility && fire.owner?.isBot && ent.team !== fire.owner.team) {
+                            recordApocalypseAbilityEvent(fire.owner, 'PRIME_UTIL_IMPACT', {
+                                score: killed ? 0.45 : 0.16
+                            });
+                        }
+                        recordSmokeHitFollowup(fire.owner, ent);
+                        onEvoCombatHit(fire.owner, ent, fireDmg, killed, false, "MOLOTOV");
+                        if (killed && fire.owner && fire.owner.team !== ent.team) {
+                            onApocalypseCombatKill(fire.owner, ent);
+                            if (fire.owner === world.player || (ent === world.player && !isGoldApexBot(fire.owner))) {
+                                triggerStreakKillShowcase(fire.owner, ent, false);
+                            }
+                        }
                     }
                 }
             }
@@ -1094,6 +1300,41 @@ export function updateBullets(dt) {
             continue;
         }
 
+        // 獵人本能: auto-track bullets toward enemies inside vision range & LOS
+        if (b.isHunterHoming) {
+            const vRange = b.homingVisionRange || b.visionRange || FIXED_VISION_RANGE;
+            const curAng = Math.atan2(b.vy, b.vx);
+            let hTarget = b.homingTarget;
+            const validExisting = hTarget &&
+                !hTarget.isDead &&
+                !hTarget.fadingOut &&
+                Math.hypot(hTarget.x - (b.startX ?? b.x), hTarget.y - (b.startY ?? b.y)) <= vRange &&
+                getMapLineOfSight(b.x, b.y, hTarget.x, hTarget.y) &&
+                (!isInsideSmoke(hTarget.x, hTarget.y, 12) || isInsideSmoke(b.startX ?? b.x, b.startY ?? b.y, 12));
+
+            if (!validExisting) {
+                hTarget = findHunterHomingTarget(
+                    b.owner,
+                    b.startX ?? b.x,
+                    b.startY ?? b.y,
+                    curAng,
+                    vRange,
+                    b.homingHalfFov || FIXED_VISION_HALF_FOV
+                );
+                b.homingTarget = hTarget;
+            }
+
+            if (hTarget && getMapLineOfSight(b.x, b.y, hTarget.x, hTarget.y)) {
+                const spd = Math.hypot(b.vx, b.vy);
+                const desiredAng = Math.atan2(hTarget.y - b.y, hTarget.x - b.x);
+                const delta = normalizeAngle(desiredAng - curAng);
+                const maxTurn = 24.0 * dt;
+                const nextAng = curAng + Math.max(-maxTurn, Math.min(maxTurn, delta));
+                b.vx = Math.cos(nextAng) * spd;
+                b.vy = Math.sin(nextAng) * spd;
+            }
+        }
+
         const nextX = b.x + b.vx * dt;
         const nextY = b.y + b.vy * dt;
 
@@ -1142,7 +1383,9 @@ export function updateBullets(dt) {
         }
 
         // Check First-Contact Target Hitboxes (earliest surface along segment wins immediately)
-        const targets = b.owner.team === "CT" ? world.livingT : world.livingCT;
+        const baseTargets = b.owner.team === "CT" ? world.livingT : world.livingCT;
+        const cloneTargets = getActiveEnemyClones(b.owner.team);
+        const targets = cloneTargets.length > 0 ? [...baseTargets, ...cloneTargets] : baseTargets;
         let earliestHit = null;
 
         for (let tIdx = 0; tIdx < targets.length; tIdx++) {
@@ -1174,7 +1417,10 @@ export function updateBullets(dt) {
         }
 
         if (earliestHit) {
-            const { target, t, isHeadshot } = earliestHit;
+            const { target, t } = earliestHit;
+            // 獵人本能 suppresses headshot bonus (body damage only)
+            const suppressHeadshot = Boolean(b.noHeadshot || (b.owner && world.gameTime < (b.owner.hunterInstinctUntil || 0)));
+            const isHeadshot = suppressHeadshot ? false : earliestHit.isHeadshot;
             const hitX = b.x + (nextX - b.x) * t;
             const hitY = b.y + (nextY - b.y) * t;
             let finalDmg = b.damage;
@@ -1190,17 +1436,21 @@ export function updateBullets(dt) {
                     finalDmg *= (1 - reduction);
                 }
             }
-            const killed = target.takeDamage(finalDmg, b.owner, isHeadshot, b.weaponName);
-            recordSmokeHitFollowup(b.owner, target);
-            onEvoCombatHit(b.owner, target, finalDmg, killed, isHeadshot, b.weaponKey);
 
-            if (killed && b.owner.team !== target.team) {
-                if (b.owner === world.player) {
-                    const reward = WEAPONS[b.weaponKey]?.killReward ?? 300;
-                    world.player.money = Math.min(16000, world.player.money + reward);
-                }
-                if (b.owner === world.player || (target === world.player && !isGoldApexBot(b.owner))) {
-                    triggerStreakKillShowcase(b.owner, target, isHeadshot);
+            const killed = target.takeDamage(finalDmg, b.owner, isHeadshot, b.weaponName);
+            if (!target.isApocalypseClone) {
+                recordSmokeHitFollowup(b.owner, target);
+                onEvoCombatHit(b.owner, target, finalDmg, killed, isHeadshot, b.weaponKey);
+
+                if (killed && b.owner.team !== target.team) {
+                    onApocalypseCombatKill(b.owner, target);
+                    if (b.owner === world.player) {
+                        const reward = WEAPONS[b.weaponKey]?.killReward ?? 300;
+                        world.player.money = Math.min(16000, world.player.money + reward);
+                    }
+                    if (b.owner === world.player || (target === world.player && !isGoldApexBot(b.owner))) {
+                        triggerStreakKillShowcase(b.owner, target, isHeadshot);
+                    }
                 }
             }
             world.bullets.splice(i, 1);
