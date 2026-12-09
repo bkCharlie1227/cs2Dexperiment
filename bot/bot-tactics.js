@@ -7518,9 +7518,7 @@ export function executeBotGunplay(bot, activeTarget, aimPoint, distToTarget, dt,
             } else {
                 brakeBot(bot, dt);
             }
-        } else {
-            brakeBot(bot, dt);
-        }
+       
 
         // Brief 0.16s mid-duel crouch-tap to dodge enemy head-level sprays in open ground without staying stationary
         if ((bot.duelCrouchTapTimer || 0) > 0) {
