@@ -12032,10 +12032,6 @@ const canPushThroughSmoke = (isPrePlantTSmokeEval || (isCTPrePlantDefender && !i
     }, dt);
 
     const destInsideBlockingSmoke = Boolean(
-     smokeClusterForControl &&
-     isPointInSmokeCluster(destinationPos.x, destinationPos.y, smokeClusterForControl, 18)
- );
- const destInsideBlockingSmoke = Boolean(
     smokeClusterForControl &&
     isPointInSmokeCluster(destinationPos.x, destinationPos.y, smokeClusterForControl, 24)
     );
@@ -12392,34 +12388,20 @@ const canPushThroughSmoke = (isPrePlantTSmokeEval || (isCTPrePlantDefender && !i
 
         if (enclosingCluster && !isActivelyDefusingOrPlanting) {
             if (smokeDecision?.action === "BACK_OUT_SAFE" && smokeDecision.dest) {
-          bot.smokePushCommitted = false;
-          bot.areaControlState = null;
-          destinationPos = smokeDecision.dest;
-          bot.isExitingSmoke = true;
-          bot.smokeBackoutHold = {
-              dest: smokeDecision.dest,
-              clusterX: enclosingCluster.x,
-              clusterY: enclosingCluster.y,
-              clusterRadius: enclosingCluster.radius,
-              watchAngle: Math.atan2(enclosingCluster.y - smokeDecision.dest.y, enclosingCluster.x - smokeDecision.dest.x),
-              forceHold: true,
-              until: world.gameTime + (isCTPrePlantDefender ? 3.2 : 1.5)
-          };
-      }if (smokeDecision?.action === "BACK_OUT_SAFE" && smokeDecision.dest) {
-        bot.smokePushCommitted = false;
-        bot.areaControlState = null;
-        destinationPos = smokeDecision.dest;
-        bot.isExitingSmoke = true;
-        bot.smokeBackoutHold = {
-            dest: smokeDecision.dest,
-            clusterX: enclosingCluster.x,
-            clusterY: enclosingCluster.y,
-            clusterRadius: enclosingCluster.radius,
-            watchAngle: Math.atan2(enclosingCluster.y - smokeDecision.dest.y, enclosingCluster.x - smokeDecision.dest.x),
-            forceHold: true,
-            until: world.gameTime + (isCTPrePlantDefender ? 3.2 : 1.5)
-        };
-    } else {
+                bot.smokePushCommitted = false;
+                bot.areaControlState = null;
+                destinationPos = smokeDecision.dest;
+                bot.isExitingSmoke = true;
+                bot.smokeBackoutHold = {
+                    dest: smokeDecision.dest,
+                    clusterX: enclosingCluster.x,
+                    clusterY: enclosingCluster.y,
+                    clusterRadius: enclosingCluster.radius,
+                    watchAngle: Math.atan2(enclosingCluster.y - smokeDecision.dest.y, enclosingCluster.x - smokeDecision.dest.x),
+                    forceHold: true,
+                    until: world.gameTime + (isCTPrePlantDefender ? 3.2 : 1.5)
+                };
+            } else {
                 // Commit smoothly all the way across the smoke cloud; pre-plant Ts fan out ±33° to break CT crosshairs
                 bot.smokePushCommitted = true;
                 bot.smokePushCommitUntil = world.gameTime + 2.6;
