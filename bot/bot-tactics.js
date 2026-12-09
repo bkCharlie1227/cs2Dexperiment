@@ -7468,47 +7468,6 @@ export function executeBotGunplay(bot, activeTarget, aimPoint, distToTarget, dt,
                 bot.strafeDirLockUntil = world.gameTime + dirLockCooldown;
             }
         }
-    } else {;
-        }
-
-        const sideBlocked = curSideBlocked && oppSideBlocked;
-
-        if (sideBlocked) {
-            // Even in tight hallways where both sides are walls, take a short depth step instead of standing frozen
-            const depthStepAng = (!teammatesBehindInChoke && distToTarget < 240)
-                ? normalizeAngle(aimAngle + Math.PI)
-                : aimAngle;
-            if (!checkWallCollision(bot.x + Math.cos(depthStepAng) * 24, bot.y + Math.sin(depthStepAng) * 24, bot.radius)) {
-                moveBotWithSliding(bot, depthStepAng, 165, dt, false);
-            } else {
-                brakeBot(bot, dt);
-                bot.combatCadenceState = "STOP_AND_BURST";
-                bot.combatCadenceTimer = 0;
-            }
-        } else {
-            moveBotWithSliding(bot, strafeAngle, shouldADADBait ? 190 : 184, dt, false);
-        }
-
-        if (!threwUtilityNow) {
-            const allowMovingMultiSpray = multiCtx.isMultiEnemy && isAutoSprayGun && (bot.shotsFired || 0) < 8;
-            if ((bot.equipTimer || 0) <= 0 && (distToTarget < 210 || isRunAndGunWep || allowMovingMultiSpray) && alignedDiff < 0.16) {
-                performAttack(bot, aimPoint.x, aimPoint.y, false);
-            }
-        }
-
-        if (bot.combatCadenceTimer >= bot.nextStrafeWindow) {
-            bot.combatCadenceState = "STOP_AND_BURST";
-            bot.combatCadenceTimer = 0;
-            bot.nextStopWindow = evoMicro
-                ? Math.max(0.20, evoMicro.stopWindow * 1.15 + (rnd() - 0.5) * 0.06)
-                : (shouldADADBait ? (0.22 + rnd() * 0.10) : (0.25 + rnd() * 0.12));
-            const dirLockCooldown = isTFastFlood ? 0.50 : 0.28;
-            // 65% snap-reverse, 35% double-strafe fake to stay unpredictable
-            if (world.gameTime >= (bot.strafeDirLockUntil || 0) && rnd() < 0.65) {
-                bot.counterStrafeDir = -bot.counterStrafeDir;
-                bot.strafeDirLockUntil = world.gameTime + dirLockCooldown;
-            }
-        }
     } else {
         // Keep backpedaling at close range (< 175 px) instead of freezing in front of an enemy's barrel
         if (!teammatesBehindInChoke && distToTarget < 175) {
@@ -7518,7 +7477,9 @@ export function executeBotGunplay(bot, activeTarget, aimPoint, distToTarget, dt,
             } else {
                 brakeBot(bot, dt);
             }
-       
+        } else {
+            brakeBot(bot, dt);
+        }
 
         // Brief 0.16s mid-duel crouch-tap to dodge enemy head-level sprays in open ground without staying stationary
         if ((bot.duelCrouchTapTimer || 0) > 0) {
