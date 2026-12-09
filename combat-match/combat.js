@@ -883,6 +883,7 @@ function detonateHEGrenade(g, dt) {
     world.decals.push({ x: g.x, y: g.y, size: rnd() * 20 + 25, alpha: 0.85 });
 
     for (let p = 0; p < 24; p++) {
+        if (world.particles.length >= 165) break;
         world.particles.push({
             x: g.x,
             y: g.y,
@@ -900,7 +901,7 @@ function detonateFlashbang(g) {
         g.soundTriggered = true;
         audio.playGrenadeSequence("FLASH", g.x, g.y, true);
     }
-    const primeScale = g.isPrimeUtility ? 2.0 : 1.0;
+    const primeScale = g.isPrimeUtility ? (APOCALYPSE_ABILITY_META.PRIME_UTILITY.effectMult || 1.5) : 1.0;
     const flashRange = 550 * primeScale;
     const flashFalloff = 650 * primeScale;
 
@@ -947,7 +948,7 @@ function detonateSmokeGrenade(g) {
         g.soundTriggered = true;
         audio.playGrenadeSequence("SMOKE", g.x, g.y, true);
     }
-    const primeScale = g.isPrimeUtility ? 2.0 : 1.0;
+    const primeScale = g.isPrimeUtility ? (APOCALYPSE_ABILITY_META.PRIME_UTILITY.effectMult || 1.5) : 1.0;
     const smokeRad = (g.isExtended ? 250 : 210) * primeScale;
     const smokeDur = 15.0 * primeScale;
     createSmokeCloud(g.x, g.y, smokeRad, smokeDur, g.owner);
@@ -982,7 +983,7 @@ function detonateMolotov(g) {
         g.soundTriggered = true;
         audio.playGrenadeSequence("MOLOTOV", g.x, g.y, true);
     }
-    const primeScale = g.isPrimeUtility ? 2.0 : 1.0;
+    const primeScale = g.isPrimeUtility ? (APOCALYPSE_ABILITY_META.PRIME_UTILITY.effectMult || 1.5) : 1.0;
     createFirePatch(g.x, g.y, g.owner, 155 * primeScale, 7.0 * primeScale);
     const createdFire = world.firePatches[world.firePatches.length - 1];
     if (createdFire) {
