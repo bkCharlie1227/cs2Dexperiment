@@ -80,15 +80,18 @@ export function ejectFromWall(entity) {
 export function lineIntersectsCircle(x1, y1, x2, y2, cx, cy, radius) {
     const dx = x2 - x1;
     const dy = y2 - y1;
-    const len = Math.hypot(dx, dy);
-    if (len === 0) return Math.hypot(x1 - cx, y1 - cy) <= radius;
+    const lenSq = dx * dx + dy * dy;
+    const rSq = radius * radius;
+    if (lenSq < 1e-8) {
+        const fx = x1 - cx;
+        const fy = y1 - cy;
+        return (fx * fx + fy * fy) <= rSq;
+    }
 
-    const u = ((cx - x1) * dx + (cy - y1) * dy) / (len * len);
-    const clampedU = Math.max(0, Math.min(1, u));
-    const nearestX = x1 + clampedU * dx;
-    const nearestY = y1 + clampedU * dy;
-
-    return Math.hypot(cx - nearestX, cy - nearestY) <= radius;
+    const u = Math.max(0, Math.min(1, ((cx - x1) * dx + (cy - y1) * dy) / lenSq));
+    const nearDx = cx - (x1 + u * dx);
+    const nearDy = cy - (y1 + u * dy);
+    return (nearDx * nearDx + nearDy * nearDy) <= rSq;
 }
 
 // Analytical O(1) Liang-Barsky Line-AABB Intersection
@@ -252,7 +255,7 @@ export function createFirePatch(x, y, owner, radius = 155, life = 7.0) {
         maxLife: life,
         owner,
         damageTimer: 0,
-        poly: computeSmokePolygon(pos.x, pos.y, radius, 48)
+        poly: computeSmokePolygon(pos.x, pos.y, radius, 36)
     });
 }
 
@@ -278,18 +281,27 @@ export function segmentsIntersect(ax, ay, bx, by, cx, cy, dx, dy) {
 export function isPointInFire(px, py, fire, margin = 0) {
     if (!fire || fire.life <= 0.25) return false;
     const effectiveRadius = margin > 0 ? (fire.radius + margin) : (fire.radius * 0.94);
-    if (Math.hypot(px - fire.x, py - fire.y) > effectiveRadius) return false;
-    if (!getMapLineOfSight(fire.x, fire.y, px, py)) return false;
-    if (margin > 0) return true;
-    if (fire.poly && fire.poly.length >= 3) {
+    const dx = px - fire.x;
+    const dy = py - fire.y;
+    if (dx * dx + dy * dy > effectiveRadius * effectiveRadius) return false;
+    if (margin <= 0 && fire.poly && fire.poly.length >= 3) {
+        // fire.poly is already wall-clipped by computeSmokePolygon, avoiding wall raycasts
         return isPointInPolygon(px, py, fire.poly);
     }
-    return true;
+    return getMapLineOfSight(fire.x, fire.y, px, py);
 }
 
 export function doesSegmentIntersectFire(x1, y1, x2, y2, fire, margin = 0) {
     if (!fire || fire.life <= 0.35) return false;
-    if (!lineIntersectsCircle(x1, y1, x2, y2, fire.x, fire.y, fire.radius + margin)) {
+    const reach = fire.radius + margin;
+    const minX = x1 < x2 ? x1 : x2;
+    const maxX = x1 > x2 ? x1 : x2;
+    if (maxX < fire.x - reach || minX > fire.x + reach) return false;
+    const minY = y1 < y2 ? y1 : y2;
+    const maxY = y1 > y2 ? y1 : y2;
+    if (maxY < fire.y - reach || minY > fire.y + reach) return false;
+
+    if (!lineIntersectsCircle(x1, y1, x2, y2, fire.x, fire.y, reach)) {
         return false;
     }
     if (!fire.poly || fire.poly.length < 3) {
