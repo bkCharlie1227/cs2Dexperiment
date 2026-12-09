@@ -6657,6 +6657,100 @@ export function executeAWPTactics(bot, dt, activeTarget, aimAngle, distToTarget,
     return false;
 }
 
+function hasNearbyCornerToHug(bot) {
+    const checkDist = (bot.radius || TORSO_RADIUS) + 30;
+    for (let i = 0; i < 8; i++) {
+        const a = (i * Math.PI) / 4;
+        if (checkWallCollision(bot.x + Math.cos(a) * checkDist, bot.y + Math.sin(a) * checkDist, 8)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+function resolveFancyOpenFootwork(bot, aimAngle, distToTarget, activeTarget, isRunAndGunWep, isFinishable, teammatesBehindInChoke, dt) {
+    const now = world.gameTime;
+    const pressAdvantage = isRunAndGunWep || isFinishable || bot.archetype === "ENTRY" || (activeTarget && activeTarget.health <= 48);
+    const wantKite = ((bot.health || 100) < 62 || distToTarget < 215) && !teammatesBehindInChoke;
+
+    // Pick a fresh evasive footwork pattern every 0.55–0.95s
+    if (!bot._fancyFootwork || now >= bot._fancyFootwork.until) {
+        const roll = rnd();
+        let pattern = "CIRCLE_ARC";
+        if (wantKite && roll < 0.44) {
+            pattern = "SERPENTINE_KITE";
+        } else if (pressAdvantage && distToTarget > 145 && roll < 0.42) {
+            pattern = "ZIGZAG_PRESS";
+        } else if (roll < 0.30) {
+            pattern = "STUTTER_FAKE";
+        } else if (roll < 0.56) {
+            pattern = "CIRCLE_ARC";
+        } else if (roll < 0.78) {
+            pattern = "SLIDE_CROUCH_SWAP";
+        } else {
+            pattern = wantKite ? "SERPENTINE_KITE" : "ZIGZAG_PRESS";
+        }
+
+        bot._fancyFootwork = {
+            pattern,
+            timer: 0,
+            dir: bot.counterStrafeDir || 1,
+            arcBias: (rnd() < 0.5 ? -1 : 1) * (0.18 + rnd() * 0.22),
+            until: now + (0.55 + rnd() * 0.40)
+        };
+    }
+
+    const fw = bot._fancyFootwork;
+    fw.timer += dt;
+    const dir = fw.dir || 1;
+    let moveAngle = normalizeAngle(aimAngle + dir * (Math.PI / 2));
+    let speed = 190;
+    let wantsCrouchDip = false;
+
+    if (fw.pattern === "STUTTER_FAKE") {
+        // Quick jab -> 0.10s opposite fake -> wide explosive swing to break player crosshair tracking
+        if (fw.timer < 0.11) {
+            moveAngle = normalizeAngle(aimAngle + dir * (Math.PI * 0.46));
+            speed = 190;
+        } else if (fw.timer < 0.21) {
+            moveAngle = normalizeAngle(aimAngle - dir * (Math.PI * 0.54));
+            speed = 190;
+        } else {
+            moveAngle = normalizeAngle(aimAngle + dir * (Math.PI * 0.44));
+            speed = 190;
+        }
+    } else if (fw.pattern === "CIRCLE_ARC") {
+        // Curved orbit around the enemy with continuously shifting radial depth
+        const radialSwing = Math.sin(fw.timer * 5.8) * 0.36 + fw.arcBias;
+        moveAngle = normalizeAngle(aimAngle + dir * (Math.PI / 2 + radialSwing));
+        speed = 190;
+    } else if (fw.pattern === "ZIGZAG_PRESS") {
+        // Fast alternating forward-diagonal cuts to rush down the opponent's aim
+        const zigSign = (Math.floor(fw.timer / 0.16) % 2 === 0) ? dir : -dir;
+        moveAngle = normalizeAngle(aimAngle + zigSign * (Math.PI * 0.31));
+        speed = 190;
+    } else if (fw.pattern === "SERPENTINE_KITE") {
+        // Smooth S-curve back-diagonal weave while retreating
+        const sCurve = Math.sin(fw.timer * 10.5) * 0.88;
+        moveAngle = normalizeAngle(aimAngle + Math.PI + sCurve * dir);
+        speed = 188;
+    } else if (fw.pattern === "SLIDE_CROUCH_SWAP") {
+        // Fast burst -> crisp 0.13s crouch-dip -> explosive opposite-side burst
+        if (fw.timer < 0.14) {
+            moveAngle = normalizeAngle(aimAngle + dir * (Math.PI * 0.48));
+            speed = 190;
+        } else if (fw.timer < 0.27) {
+            wantsCrouchDip = true;
+            speed = 0;
+        } else {
+            moveAngle = normalizeAngle(aimAngle - dir * (Math.PI * 0.46));
+            speed = 190;
+        }
+    }
+
+    return { moveAngle, speed, wantsCrouchDip };
+}
+
 export function executeBotGunplay(bot, activeTarget, aimPoint, distToTarget, dt, isBombImminent) {
     if (bot.isDefusing || bot.startedFakeSequence || (c4State.designatedDefuser === bot && c4State.isBeingDefused)) {
         bot.isDefusing = false;
@@ -7203,25 +7297,77 @@ export function executeBotGunplay(bot, activeTarget, aimPoint, distToTarget, dt,
         }
     }
 
-    if (bot.combatCadenceState === "BURST_RESET") {
-        bot.isCrouching = false;
-        bot.isSilentWalking = false;
-        const curDir = bot.counterStrafeDir || 1;
-        const resetBias = (bot.health < 55 || distToTarget < 240) ? 0.24 : -0.10;
-        let strafeAngle = normalizeAngle(aimAngle + (curDir * (Math.PI * 0.5 + resetBias)));
-        const oppAngle = normalizeAngle(aimAngle - (curDir * (Math.PI * 0.5 + resetBias)));
-        const curBlocked = checkWallCollision(bot.x + Math.cos(strafeAngle) * 30, bot.y + Math.sin(strafeAngle) * 30, bot.radius);
-        const oppBlocked = checkWallCollision(bot.x + Math.cos(oppAngle) * 30, bot.y + Math.sin(oppAngle) * 30, bot.radius);
-        if (curBlocked && !oppBlocked) {
-            bot.counterStrafeDir = -curDir;
-            bot.strafeDirLockUntil = world.gameTime + 0.34;
-            strafeAngle = oppAngle;
+    const curDir = bot.counterStrafeDir || 1;
+        let fancyMove = null;
+        if (useFancyOpenFootwork) {
+            fancyMove = resolveFancyOpenFootwork(
+                bot, aimAngle, distToTarget, activeTarget,
+                isRunAndGunWep, isFinishable, teammatesBehindInChoke, dt
+            );
         }
-        if (!curBlocked || !oppBlocked) {
-            moveBotWithSliding(bot, strafeAngle, 188, dt, false);
-        } else {
+
+        if (fancyMove && fancyMove.wantsCrouchDip) {
+            bot.isCrouching = true;
             brakeBot(bot, dt);
+            if (!threwUtilityNow && (bot.equipTimer || 0) <= 0 && !isFlickSettling && alignedDiff < 0.16) {
+                performAttack(bot, aimPoint.x, aimPoint.y, false);
+            }
+        } else {
+            const depthBias = inTightCorridor ? 0 : (bot._combatMoveStyle?.depthBias || 0);
+            let strafeAngle = fancyMove
+                ? fancyMove.moveAngle
+                : normalizeAngle(aimAngle + (curDir * (Math.PI / 2 + depthBias)));
+            const oppStrafeAngle = fancyMove
+                ? normalizeAngle(aimAngle - normalizeAngle(fancyMove.moveAngle - aimAngle))
+                : normalizeAngle(aimAngle - (curDir * (Math.PI / 2 + depthBias)));
+            const probeDist = inTightCorridor ? 22 : 30;
+            const curSideBlocked = checkWallCollision(bot.x + Math.cos(strafeAngle) * probeDist, bot.y + Math.sin(strafeAngle) * probeDist, bot.radius);
+            const oppSideBlocked = checkWallCollision(bot.x + Math.cos(oppStrafeAngle) * probeDist, bot.y + Math.sin(oppStrafeAngle) * probeDist, bot.radius);
+
+            if (curSideBlocked && !oppSideBlocked) {
+                if (world.gameTime >= (bot.strafeDirLockUntil || 0)) {
+                    bot.counterStrafeDir = -curDir;
+                    if (bot._fancyFootwork) bot._fancyFootwork.dir = -curDir;
+                    bot.strafeDirLockUntil = world.gameTime + 0.32;
+                }
+                strafeAngle = oppStrafeAngle;
+            }
+
+            const sideBlocked = curSideBlocked && oppSideBlocked;
+
+            if (sideBlocked) {
+                // Even in tight hallways where both sides are walls, take a short depth step instead of standing frozen
+                const depthStepAng = (!teammatesBehindInChoke && distToTarget < 240)
+                    ? normalizeAngle(aimAngle + Math.PI)
+                    : aimAngle;
+                if (!checkWallCollision(bot.x + Math.cos(depthStepAng) * 24, bot.y + Math.sin(depthStepAng) * 24, bot.radius)) {
+                    moveBotWithSliding(bot, depthStepAng, 165, dt, false);
+                } else {
+                    brakeBot(bot, dt);
+                    bot.combatCadenceState = "STOP_AND_BURST";
+                    bot.combatCadenceTimer = 0;
+                }
+            } else {
+                const moveSpd = fancyMove ? fancyMove.speed : (shouldADADBait ? 190 : 184);
+                moveBotWithSliding(bot, strafeAngle, moveSpd, dt, false);
+            }
+
+            if (!threwUtilityNow) {
+                const allowMovingMultiSpray = multiCtx.isMultiEnemy && isAutoSprayGun && (bot.shotsFired || 0) < 8;
+                if ((bot.equipTimer || 0) <= 0 && (distToTarget < 210 || isRunAndGunWep || allowMovingMultiSpray) && alignedDiff < 0.16) {
+                    performAttack(bot, aimPoint.x, aimPoint.y, false);
+                }
+            }
         }
+
+        if (bot.combatCadenceTimer >= bot.nextStrafeWindow) {
+            bot.combatCadenceState = "STOP_AND_BURST";
+            bot.combatCadenceTimer = 0;
+            const rawStop = evoMicro
+                ? Math.max(0.16, evoMicro.stopWindow * 1.05 + (rnd() - 0.5) * 0.05)
+                : (shouldADADBait ? (0.19 + rnd() * 0.08) : (0.22 + rnd() * 0.10));
+            // Keep open-ground micro-stops snappier so bots flow smoothly between fancy footwork bursts
+            bot.nextStopWindow = useFancyOpenFootwork ? Math.min(0.20, rawStop * 0.78) : rawStop;
         if (bot.combatCadenceTimer >= bot.nextStrafeWindow) {
             bot.combatCadenceState = "STOP_AND_BURST";
             bot.combatCadenceTimer = 0;
