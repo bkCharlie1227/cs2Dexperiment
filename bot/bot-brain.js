@@ -19,6 +19,7 @@ import {
     showAnnouncerBanner
 } from '../state.js';
 import {
+    MAP,
     TACTICAL_CORNERS,
     SITE_PATROL_POINTS,
     T_SITE_HOLD_ANGLES,
