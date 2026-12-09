@@ -1,7 +1,7 @@
 /* ==========================================================================
    DOM HUD UPDATES, BUY MENU, SCOREBOARD, PAUSE MENU & 15-LEVEL PROGRESSION
    ========================================================================== */
-import {
+   import {
     world,
     matchState,
     c4State,
@@ -18,14 +18,29 @@ import {
     registerProfileDamageRecorder,
     registerBannerHandler,
     registerEquippedSkinResolver,
-    registerStreakThemeResolver
+    registerStreakThemeResolver,
+    APOCALYPSE_ABILITY_ORDER,
+    APOCALYPSE_ABILITY_META,
+    APOCALYPSE_MAX_LEVEL,
+    apocalypseState,
+    isApocalypseMode,
+    isApocalypseUnlocked,
+    getApocalypseStatus,
+    getPlayerEquippedAbilities,
+    getActivePlayerAbilityKey,
+    toggleLobbyPlayerAbility,
+    saveApocalypseState
 } from '../state.js';
 import { WEAPONS } from '../combat-match/weapon-behavior.js';
 import { buyItem } from '../combat-match/match-cycle.js';
 import { getPracticePreviewTier, cyclePracticePreviewTier } from '../expert-soul-harvest.js';
 import { setPracticeEasyPurifyTier } from '../easy-purify.js';
 import { setPracticeHardCaughtTier } from '../hard-caught.js';
-import { getEvolutionUIStatus, runDoomEvolutionClean } from '../bot/bot-evolution.js';
+import {
+    getEvolutionUIStatus,
+    runDoomEvolutionClean,
+    getApocalypseBrainUIStatus
+} from '../bot/bot-evolution.js';
 
 /* ==========================================================================
    15-LEVEL OVERALL & WEAPON MASTERY PROGRESSION SYSTEM
@@ -109,6 +124,16 @@ export const playerProfile = {
             instaDeletedCount: 0
         },
         DOOM: {
+            bestWinStreak: 0,
+            currentWinStreak: 0,
+            shortestWinRoundElapsed: null,
+            shortestWinRoundRemaining: null,
+            maxRoundKills: 0,
+            maxMatchKills: 0,
+            maxMatchHeadshots: 0,
+            instaDeletedCount: 0
+        },
+        APOCALYPSE: {
             bestWinStreak: 0,
             currentWinStreak: 0,
             shortestWinRoundElapsed: null,
@@ -207,7 +232,7 @@ export function loadPlayerProfile() {
                 hydrateRecordBucket(playerProfile.records, parsed.records);
             }
             if (parsed.recordsByDifficulty && typeof parsed.recordsByDifficulty === "object") {
-                for (const diffKey of ["EASY", "HARD", "EXPERT", "DOOM"]) {
+                for (const diffKey of ["EASY", "HARD", "EXPERT", "DOOM", "APOCALYPSE"]) {
                     if (parsed.recordsByDifficulty[diffKey]) {
                         hydrateRecordBucket(playerProfile.recordsByDifficulty[diffKey], parsed.recordsByDifficulty[diffKey]);
                     }
@@ -545,6 +570,92 @@ export function syncStartScreenProfileUI() {
     previewEl.innerText = getFormattedPlayerTag();
     syncStreakThemeSelectorUI();
     renderDoomEvolutionStatsUI();
+    renderApocalypseLobbyUI();
+}
+
+export function renderApocalypseLobbyUI() {
+    const status = getApocalypseStatus();
+    const apocBtn = document.getElementById("btn-diff-apocalypse");
+    const lockSub = document.getElementById("apocalypse-lock-sub");
+    const levelBadge = document.getElementById("apocalypse-level-badge");
+    const selector = document.getElementById("apocalypse-ability-selector");
+
+    const streakSub = status.level >= status.maxLevel
+        ? `LV.${status.level} MAX • 全5異能`
+        : `LV.${status.level}/${status.maxLevel} • 連勝 ${status.apocalypseWinStreak}/${status.winsPerLevel}`;
+
+    if (apocBtn) {
+        const active = world.difficulty === "APOCALYPSE";
+        apocBtn.disabled = !status.isUnlocked;
+        if (!status.isUnlocked) {
+            apocBtn.innerHTML = `🔒 天啟 <span id="apocalypse-lock-sub" class="block text-[9px] font-bold text-rose-300/80">Gold Apex 連勝 ${status.goldApexWinStreak}/${status.requiredWins} 解鎖</span>`;
+            apocBtn.className = "col-span-2 py-2 px-2 rounded-lg border border-zinc-700 bg-black/50 text-zinc-500 font-black text-xs transition-all cursor-not-allowed";
+        } else {
+            apocBtn.innerHTML = `☄️ 天啟 <span id="apocalypse-lock-sub" class="block text-[9px] font-bold text-amber-300">${streakSub}</span>`;
+            apocBtn.className = active
+                ? "col-span-2 py-2 px-2 rounded-lg border-2 border-rose-400 bg-gradient-to-r from-rose-950/90 to-amber-950/80 text-white font-black text-xs shadow-[0_0_14px_rgba(244,63,94,0.6)] transition-all cursor-pointer"
+                : "col-span-2 py-2 px-2 rounded-lg border border-rose-500/50 bg-black/75 text-rose-200 font-black text-xs hover:border-amber-400 transition-all cursor-pointer";
+        }
+    } else if (lockSub) {
+        lockSub.innerText = status.isUnlocked
+            ? streakSub
+            : `Gold Apex 連勝 ${status.goldApexWinStreak}/${status.requiredWins} 解鎖`;
+    }
+
+    if (levelBadge) {
+        levelBadge.innerText = `LV.${status.level}/${status.maxLevel} • 已選 ${status.selectedPlayerAbilities.length}/${status.level}`;
+    }
+
+    if (selector) {
+        selector.innerHTML = "";
+        const equipped = status.selectedPlayerAbilities || [];
+        APOCALYPSE_ABILITY_ORDER.forEach(key => {
+            const meta = APOCALYPSE_ABILITY_META[key];
+            if (!meta) return;
+            const slotIdx = equipped.indexOf(key);
+            const isSelected = slotIdx !== -1;
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = isSelected
+                ? "w-full p-2 rounded-lg border-2 border-amber-400 bg-amber-500/20 text-left transition-all cursor-pointer shadow"
+                : "w-full p-2 rounded-lg border border-rose-500/35 bg-black/65 hover:border-amber-300 text-left transition-all cursor-pointer";
+            const rightTag = isSelected
+                ? (status.level > 1 ? `SLOT #${slotIdx + 1} ✓` : "EQUIPPED ✓")
+                : meta.defaultTitle;
+            btn.innerHTML = `
+                <div class="flex items-center justify-between">
+                    <span class="text-[11px] font-black text-amber-300">${meta.name}</span>
+                    <span class="text-[9px] font-mono font-bold ${isSelected ? 'text-emerald-300' : 'text-gray-400'}">${rightTag}</span>
+                </div>
+                <div class="text-[9px] text-rose-100/80 mt-0.5 leading-tight">${meta.desc}</div>
+            `;
+            btn.addEventListener("click", () => {
+                toggleLobbyPlayerAbility(key);
+                renderApocalypseLobbyUI();
+            });
+            selector.appendChild(btn);
+        });
+    }
+
+    const apocSummaryEl = document.getElementById("apoc-stat-summary");
+    const apocAdaptationEl = document.getElementById("apoc-stat-adaptation");
+    const apocCounterEl = document.getElementById("apoc-stat-counter");
+    const apocNoteEl = document.getElementById("apoc-stat-note");
+    if (apocSummaryEl || apocAdaptationEl || apocCounterEl || apocNoteEl) {
+        const brainStat = getApocalypseBrainUIStatus();
+        if (apocSummaryEl) {
+            apocSummaryEl.innerText = `異能變異: ${brainStat.activeMutations}/${brainStat.maxMutations} • ${brainStat.totalCasts} 次施放`;
+        }
+        if (apocAdaptationEl) {
+            apocAdaptationEl.innerText = `異能適應: ${brainStat.learnedCells}/${brainStat.maxCells} 情境 (${brainStat.adaptations} 次適應 • ${brainStat.forcedMovements} 次逼位)`;
+        }
+        if (apocCounterEl) {
+            apocCounterEl.innerText = `異能反制: ${brainStat.activeCounterMutations}/${brainStat.maxCounterMutations} • ${brainStat.counterTotalEvents} 次應對`;
+        }
+        if (apocNoteEl) {
+            apocNoteEl.innerText = brainStat.lastNote;
+        }
+    }
 }
 
 export function renderPostMatchTitleSelector() {
@@ -1005,6 +1116,72 @@ export function updateHUD() {
     document.getElementById('hud-armor').innerText = Math.ceil(activeSpectateTarget.armor);
     document.getElementById('hud-money').innerText = isPractice ? "$∞" : `$${activeSpectateTarget.money}`;
 
+    const apocHud = document.getElementById('hud-apocalypse-ability');
+    if (apocHud) {
+        const showApocHud = isApocalypseMode();
+        apocHud.classList.toggle('hidden', !showApocHud);
+        if (showApocHud) {
+            const equipped = getPlayerEquippedAbilities();
+            const activeKey = getActivePlayerAbilityKey();
+            const pMeta = APOCALYPSE_ABILITY_META[activeKey];
+            const usedMap = player.apocalypseUsedAbilities || {};
+            const readyCount = equipped.filter(k => !usedMap[k]).length;
+
+            const nameEl = document.getElementById('hud-apocalypse-ability-name');
+            const slotsEl = document.getElementById('hud-apocalypse-ability-slots');
+            const stateEl = document.getElementById('hud-apocalypse-ability-state');
+
+            if (nameEl && pMeta) {
+                nameEl.innerText = usedMap[activeKey] ? `${pMeta.name} (已用)` : pMeta.name;
+            }
+
+            if (slotsEl) {
+                slotsEl.innerHTML = "";
+                equipped.forEach(k => {
+                    const m = APOCALYPSE_ABILITY_META[k];
+                    const isCur = k === activeKey;
+                    const isSpent = Boolean(usedMap[k]);
+                    const pill = document.createElement('span');
+                    pill.className = isSpent
+                        ? "px-1 py-0.2 rounded text-[8px] font-bold bg-zinc-900/80 border border-zinc-700 text-zinc-500 line-through"
+                        : isCur
+                            ? "px-1.5 py-0.2 rounded text-[8px] font-black bg-amber-500/25 border border-amber-400 text-amber-200"
+                            : "px-1 py-0.2 rounded text-[8px] font-bold bg-black/70 border border-gray-600 text-gray-300";
+                    pill.innerText = m ? m.name.slice(0, 2) : k.slice(0, 2);
+                    slotsEl.appendChild(pill);
+                });
+            }
+
+            if (stateEl) {
+                const now = world.gameTime;
+                const buffRem = Math.max(
+                    0,
+                    (player.hunterInstinctUntil || 0) - now,
+                    (player.adrenalineUntil || 0) - now,
+                    (player.sixthSenseCastUntil || 0) - now
+                );
+                const gapRem = Math.max(0, (player.apocalypseCooldownUntil || 0) - now);
+
+                if (player.primeUtilityCharged) {
+                    stateEl.innerText = "CHARGED";
+                    stateEl.className = "px-2 py-0.5 rounded bg-amber-950/90 border border-amber-400 text-[10px] font-black text-amber-300 animate-pulse whitespace-nowrap";
+                } else if (buffRem > 0.05) {
+                    stateEl.innerText = `ACTIVE ${buffRem.toFixed(1)}s`;
+                    stateEl.className = "px-2 py-0.5 rounded bg-cyan-950/90 border border-cyan-400 text-[10px] font-black text-cyan-300 animate-pulse whitespace-nowrap";
+                } else if (readyCount === 0) {
+                    stateEl.innerText = `USED (0/${equipped.length})`;
+                    stateEl.className = "px-2 py-0.5 rounded bg-zinc-900/90 border border-zinc-600 text-[10px] font-black text-zinc-400 whitespace-nowrap";
+                } else if (gapRem > 0.05) {
+                    stateEl.innerText = `CD ${gapRem.toFixed(1)}s`;
+                    stateEl.className = "px-2 py-0.5 rounded bg-orange-950/90 border border-orange-400 text-[10px] font-black text-orange-300 whitespace-nowrap";
+                } else {
+                    stateEl.innerText = isPractice ? "READY (∞)" : `READY (${readyCount}/${equipped.length})`;
+                    stateEl.className = "px-2 py-0.5 rounded bg-emerald-950/90 border border-emerald-400 text-[10px] font-black text-emerald-300 whitespace-nowrap";
+                }
+            }
+        }
+    }
+
     const spectateBar = document.getElementById('spectator-bar');
     if (player.isDead && !isPractice) {
         spectateBar?.classList.remove('hidden');
@@ -1213,12 +1390,13 @@ export function initHUDListeners() {
         matchTelemetry.roundKills = 0;
     });
 
-    // Difficulty Selector bindings (Easy / Hard / Expert / Doom)
+    // Difficulty Selector bindings (Easy / Hard / Expert / Doom / Apocalypse)
     const diffBtns = [
         document.getElementById("btn-diff-easy"),
         document.getElementById("btn-diff-hard"),
         document.getElementById("btn-diff-expert"),
-        document.getElementById("btn-diff-doom")
+        document.getElementById("btn-diff-doom"),
+        document.getElementById("btn-diff-apocalypse")
     ].filter(Boolean);
 
     const syncDoomStartNotice = () => {
@@ -1232,6 +1410,13 @@ export function initHUDListeners() {
             const isDoom = diff === "DOOM";
             doomNotice.classList.toggle("hidden", !isDoom);
             if (isDoom) renderDoomEvolutionStatsUI();
+        }
+
+        const apocNotice = document.getElementById("apocalypse-mode-notice");
+        if (apocNotice) {
+            const isApoc = diff === "APOCALYPSE";
+            apocNotice.classList.toggle("hidden", !isApoc);
+            renderApocalypseLobbyUI();
         }
     };
 
@@ -1263,11 +1448,32 @@ export function initHUDListeners() {
 
     diffBtns.forEach(btn => {
         btn.addEventListener("click", () => {
-            world.difficulty = btn.getAttribute("data-diff") || "EXPERT";
+            const picked = btn.getAttribute("data-diff") || "EXPERT";
+            if (picked === "APOCALYPSE" && !isApocalypseUnlocked()) return;
+            world.difficulty = picked;
             syncDifficultyButtons();
         });
     });
     syncDifficultyButtons();
+
+    if (typeof window !== "undefined") {
+        window.unlockApocalypseMode = () => {
+            apocalypseState.goldApexWinStreak = 5;
+            apocalypseState.isUnlocked = true;
+            saveApocalypseState();
+            syncDifficultyButtons();
+            return getApocalypseStatus();
+        };
+        window.setApocalypseLevel = (lvl) => {
+            const clamped = Math.max(1, Math.min(APOCALYPSE_MAX_LEVEL, Math.floor(Number(lvl) || 1)));
+            apocalypseState.isUnlocked = true;
+            apocalypseState.level = clamped;
+            apocalypseState.apocalypseWinStreak = 0;
+            saveApocalypseState();
+            syncDifficultyButtons();
+            return getApocalypseStatus();
+        };
+    }
 
     document.getElementById("btn-doom-evolve")?.addEventListener("click", () => {
         const res = runDoomEvolutionClean();
