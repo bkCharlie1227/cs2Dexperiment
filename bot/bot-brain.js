@@ -1208,19 +1208,21 @@ function tryKiteDelayUtility(bot, threatPos) {
     return false;
 }
 
-// Handles outnumbered gun-line 拉扯 (delay utility + fallback for rotators) & CT Caller FALL_BACK_WAIT / PINCH_SWING orders
+// Unified CT & T gun-line 拉扯 (delay utility + fallback for teammates) & Caller FALL_BACK_WAIT / PINCH_SWING orders
 function updateDefensiveLineResponse(bot, watchPos, siteKey, dt) {
     if (!bot || !watchPos || bot.isDefusing || bot.executePhase === "PLANT_LOCK") return null;
 
-    const ctDir = (bot.team === "CT" && !c4State.isPlanted) ? getCTCallerDirective(bot) : null;
-    if (ctDir?.role === "PINCH_SWING") {
+    const squadDir = !c4State.isPlanted
+        ? (bot.team === "CT" ? getCTCallerDirective(bot) : getTCallerDirective(bot))
+        : null;
+    if (squadDir?.role === "PINCH_SWING") {
         bot.kiteBaitState = null;
         return null;
     }
 
     const pressure = evaluateGunLinePressure(bot, watchPos);
-    const callerOrderedStall = ctDir?.role === "FALL_BACK_WAIT";
-    const activeThreat = pressure.centroid || (callerOrderedStall ? (ctDir.focusPos || watchPos) : null);
+    const callerOrderedStall = squadDir?.role === "FALL_BACK_WAIT";
+    const activeThreat = pressure.centroid || (callerOrderedStall ? (squadDir.focusPos || squadDir.markedPos || watchPos) : null);
 
     // Clear stale kite/suppress latch if pressure dropped and Caller isn't holding a stall
     if (bot.kiteBaitState && (world.gameTime >= bot.kiteBaitState.until || (!callerOrderedStall && !pressure.isOutnumbered && !pressure.isHeavyPush))) {
@@ -1231,8 +1233,8 @@ function updateDefensiveLineResponse(bot, watchPos, siteKey, dt) {
         return null;
     }
 
-    // Broadcast shared team stall/rush call so nearby rotators collapse for numbers immediately
-    if (bot.team === "CT" && !c4State.isPlanted) {
+    // Broadcast shared team stall/rush call for BOTH CT and T so nearby teammates collapse for numbers
+    if (!c4State.isPlanted) {
         emitSquadIntelAlert(bot, activeThreat, {
             engagementSite: siteKey,
             enemyCount: pressure.enemyCount,
@@ -1261,7 +1263,7 @@ function updateDefensiveLineResponse(bot, watchPos, siteKey, dt) {
         const rawSuppressChance = (roleGeneForLine && Number.isFinite(roleGeneForLine.suppressVsKite))
             ? roleGeneForLine.suppressVsKite
             : 0.45;
-        const isSoloCTStall = callerOrderedStall || (bot.team === "CT" && !c4State.isPlanted && pressure.allyCount < 2);
+        const isSoloCTStall = callerOrderedStall || (!c4State.isPlanted && pressure.allyCount < 2);
         const suppressChance = isSoloCTStall
             ? Math.min(0.18, rawSuppressChance * 0.30)
             : rawSuppressChance;
@@ -1358,10 +1360,11 @@ function updateDefensiveLineResponse(bot, watchPos, siteKey, dt) {
         }
     }
 
-    // Synchronized Pre-Plant Cover: once a rotating CT closes in to pinch (or pops a counter-flash), break hide & swing together
-    if (bot.team === "CT" && !c4State.isPlanted && st.mode === "KITE_BAIT") {
+    // Unified Pre-Plant Cover Counter-Swing (BOTH CT & T): once a teammate closes in to pinch or pops a flash, swing together
+    if (!c4State.isPlanted && st.mode === "KITE_BAIT") {
         const flashSwingNow = getFriendlyFlashWindow(bot, activeThreat.x, activeThreat.y) === "SWING_NOW";
-        const rotatorArrived = world.livingCT.some(m =>
+        const myRoster = bot.team === "CT" ? world.livingCT : world.livingT;
+        const rotatorArrived = myRoster.some(m =>
             m && m !== bot && !m.isDead &&
             Math.hypot(m.x - activeThreat.x, m.y - activeThreat.y) <= 390 &&
             Math.hypot(m.x - bot.x, m.y - bot.y) <= 460
@@ -4308,8 +4311,9 @@ function applyUniversalFreeLook(bot, primaryAngle, isMoving, hasThreat, dt) {
         return primaryAngle;
     }
 
-    // Holding a tight crossfire or smoke edge: keep gentle hand micro-drift only (no wide random glances off the angle)
-    if (bot.isHoldingCrossfire || Boolean(bot.smokeHoldState) || Boolean(bot.smokeBackoutHold)) {
+    // Holding a tight crossfire, smoke edge, active pre-aim, or approaching/entering a site: micro-drift only (no 45° glances away)
+    const activePreAimLock = Boolean(bot.spotPeekPreAimUntil && world.gameTime <= bot.spotPeekPreAimUntil);
+    if (bot.isHoldingCrossfire || bot.isApproachingSite || activePreAimLock || Boolean(bot.smokeHoldState) || Boolean(bot.smokeBackoutHold)) {
         if (bot._freeLookState) {
             bot._freeLookState.mode = "PRIMARY";
             bot._freeLookState.timer = 1.0 + rnd() * 0.8;
@@ -7331,25 +7335,28 @@ export function updateBotAI(bot, dt) {
             bot.selectSlot(bot.primaryKey ? 1 : (bot.secondaryKey ? 2 : 3));
         }
 
-        // Outnumbered pre-plant CT anchor 拉扯: call for help, dump delay utility, and peel to deeper cover instead of dry-dying
-        const ctAnchorPressure = (bot.team === "CT" && !c4State.isPlanted && !isBombImminent)
+        // Unified Pre-Plant Outnumbered 拉扯 (BOTH CT & T): call for backup, drop delay util, and peel to cover instead of dry-dying
+        const exemptCarrierInSite = bot.team === "T" && bot.hasC4 && inAnySiteBox;
+        const squadPressure = (!c4State.isPlanted && !isBombImminent && !exemptCarrierInSite)
             ? evaluateGunLinePressure(bot, activeTarget)
             : null;
-        const ctCallerDirCombat = (bot.team === "CT" && !c4State.isPlanted && !isBombImminent)
-            ? getCTCallerDirective(bot)
+        const squadCallerDirCombat = (!c4State.isPlanted && !isBombImminent && !exemptCarrierInSite)
+            ? (bot.team === "CT" ? getCTCallerDirective(bot) : getTCallerDirective(bot))
             : null;
         const isOutnumberedCTAnchor = Boolean(
-            ctCallerDirCombat?.role === "FALL_BACK_WAIT" ||
-            (ctAnchorPressure &&
-                (ctAnchorPressure.isOutnumbered || ctAnchorPressure.isHeavyPush) &&
-                ctAnchorPressure.allyCount < 2)
+            squadCallerDirCombat?.role === "FALL_BACK_WAIT" ||
+            (squadPressure &&
+                (squadPressure.isOutnumbered || squadPressure.isHeavyPush) &&
+                squadPressure.allyCount < 2)
         );
         if (isOutnumberedCTAnchor) {
-            const ctSiteKey = bot.assignedCTStrat?.site === "B" ? "B" : (bot.assignedCTStrat?.site === "A" ? "A" : "MID");
+            const sectorKey = bot.team === "CT"
+                ? (bot.assignedCTStrat?.site === "B" ? "B" : (bot.assignedCTStrat?.site === "A" ? "A" : "MID"))
+                : (bot.assignedSite === "B" ? "B" : "A");
             emitSquadIntelAlert(bot, activeTarget, {
                 enemy: activeTarget,
-                engagementSite: ctSiteKey,
-                enemyCount: Math.max(2, ctAnchorPressure.enemyCount),
+                engagementSite: sectorKey,
+                enemyCount: Math.max(2, squadPressure?.enemyCount || 2),
                 isStallCall: true,
                 isRushCall: true
             });
@@ -7361,7 +7368,7 @@ export function updateBotAI(bot, dt) {
                     return;
                 }
                 if (!bot._ctAnchorPeelCache || world.gameTime >= bot._ctAnchorPeelCache.until) {
-                    const peelSpot = findKiteBackCoverSpot(bot, activeTarget, ctSiteKey) || findTacticalCover(bot, activeTarget.x, activeTarget.y);
+                    const peelSpot = findKiteBackCoverSpot(bot, activeTarget, sectorKey) || findTacticalCover(bot, activeTarget.x, activeTarget.y);
                     bot._ctAnchorPeelCache = { pos: peelSpot, until: world.gameTime + 1.1 };
                 }
                 const peelDest = bot._ctAnchorPeelCache.pos;
@@ -7423,13 +7430,19 @@ export function updateBotAI(bot, dt) {
             }
             bot.reactionTimer += dt;
 
-            if (bot.reactionTimer < bot.humanReactionDelay) {
+            const aimAngle = Math.atan2(aimPoint.y - bot.y, aimPoint.x - bot.x);
+            const powerPreAligned = Math.abs(normalizeAngle(aimAngle - bot.angle)) < 0.28;
+            const powerScale = (bot.archetype === "AWPER" || bot.archetype === "ENTRY") ? 0.55 : 0.70;
+            const powerReactDelay = (bot.humanReactionDelay || 0.1775) * (powerPreAligned ? powerScale : 1.0);
+            if (bot.reactionTimer < powerReactDelay) {
                 brakeBot(bot, dt);
+                if (bot.antiFlashTimer <= 0 && bot.reactionTimer >= powerReactDelay * 0.25) {
+                    bot.angle = rotateTowardsDamped(bot.angle, aimAngle, 15.0, dt, 13.0);
+                }
                 return;
             }
 
-            const aimAngle = Math.atan2(aimPoint.y - bot.y, aimPoint.x - bot.x);
-            bot.angle = rotateTowardsDamped(bot.angle, aimAngle, 14.0, dt);
+            bot.angle = rotateTowardsDamped(bot.angle, aimAngle, 16.5, dt);
 
             const distToAnchor = Math.hypot(heldPowerPos.anchorX - bot.x, heldPowerPos.anchorY - bot.y);
             if (distToAnchor > 35) {
@@ -7438,7 +7451,7 @@ export function updateBotAI(bot, dt) {
                 brakeBot(bot, dt);
             }
 
-            if ((bot.equipTimer || 0) <= 0 && Math.abs(normalizeAngle(aimAngle - bot.angle)) < 0.20 && bot.reactionTimer >= bot.humanReactionDelay) {
+            if ((bot.equipTimer || 0) <= 0 && Math.abs(normalizeAngle(aimAngle - bot.angle)) < 0.20 && bot.reactionTimer >= powerReactDelay) {
                 performAttack(bot, aimPoint.x, aimPoint.y, false);
             }
             return;
@@ -10782,14 +10795,14 @@ export function updateBotAI(bot, dt) {
         }
     }
 
-    // 6F-0T. T Caller (IGL) Squad Directives (Pre-Plant: Retreat / Pin & Flush Marked / Flank Marked / Support)
+    // 6F-0T. T Caller Directives — Identical CT Core (FALL_BACK_WAIT / COLLAPSE_HELP / PINCH_SWING) + Retreat & Support
     if (!destinationPos && bot.team === "T" && !c4State.isPlanted && !c4State.isDropped &&
         !isUnarmedC4Carrier && !isSoloTClutch && !isTClockUnder20s && !isTDisengaging &&
         !(bot.hasC4 && inAnySiteBox)) {
         const tDir = getTCallerDirective(bot);
+        const focus = tDir?.focusPos || tDir?.markedPos || null;
         if (tDir) {
             if (tDir.role === "RETREAT_DISENGAGE" || tDir.role === "ROTATE_OPEN_SITE") {
-                // Follow dynamic node path around the called-off choke to the open site
                 const escapeRoute = resolveDynamicTNodePath(bot, tDir.targetSite || bot.assignedSite || "A");
                 if (escapeRoute && escapeRoute.length > 0) {
                     const stepIdx = Math.min(escapeRoute.length - 1, Math.max(0, bot.planIndex || 0));
@@ -10800,73 +10813,73 @@ export function updateBotAI(bot, dt) {
                     desiredLookAngle = getForwardCornerPreAimAngle(bot, destinationPos.x, destinationPos.y) ??
                         Math.atan2(destinationPos.y - bot.y, destinationPos.x - bot.x);
                 }
-            } else if (tDir.role === "PIN_AND_FLUSH" && tDir.markedPos && !fastExecuteMode) {
-                const mPos = tDir.markedPos;
-                const dMark = Math.hypot(mPos.x - bot.x, mPos.y - bot.y);
-                if (dMark >= 145 && dMark <= 760) {
-                    // Flush marked CT/AWP with Molotov, Flash, HE, or Smoke before holding pressure
-                    if (bot.getEquippedKey() !== "AWP" && (bot.hasMolotov || bot.hasFlash || bot.hasHE || bot.hasSmoke)) {
-                        if (tryAreaEffectUtilityOnSpot(bot, mPos, Boolean(tDir.isAWP))) {
-                            brakeBot(bot, dt);
-                            return;
-                        }
-                    }
-
-                    goalPriority = 68;
-                    bot.isPatrolling = false;
-                    bot.isFollowingPlanRoute = false;
-                    const crossHold = findCrossfireSupportAngle(bot, mPos, null);
-                    const rawHold = crossHold ? { x: crossHold.x, y: crossHold.y } : findTacticalCover(bot, mPos.x, mPos.y);
-                    const pinAnchor = snapToWallHugPos(rawHold.x, rawHold.y, bot.radius, 1.8);
-                    const pinWatch = Math.atan2(mPos.y - bot.y, mPos.x - bot.x);
-                    desiredLookAngle = pinWatch;
+            } else if (tDir.role === "FALL_BACK_WAIT" && focus) {
+                goalPriority = 70;
+                bot.isPatrolling = false;
+                bot.isFollowingPlanRoute = false;
+                const stallPlan = updateDefensiveLineResponse(bot, focus, tDir.targetSite || bot.assignedSite || "A", dt);
+                if (stallPlan) {
+                    destinationPos = stallPlan.dest;
+                    desiredLookAngle = stallPlan.lookAngle;
+                    wantsToHoldPosition = stallPlan.hold;
+                    bot.isADPeeking = Boolean(stallPlan.isADPeeking);
+                    bot.isKitingRetreat = Boolean(stallPlan.isRetreating);
+                    bot.isHoldingCrossfire = stallPlan.hold || bot.isADPeeking;
+                    bot.isWallHuggingHold = stallPlan.mode === "KITE_BAIT" && !bot.isKitingRetreat;
                     bot.spotPeekPreAimUntil = world.gameTime + 0.50;
-
-                    if (Math.hypot(pinAnchor.x - bot.x, pinAnchor.y - bot.y) <= 28) {
-                        bot.isHoldingCrossfire = true;
-                        bot.isWallHuggingHold = true;
-                        if (bot.getEquippedKey() === "AWP") {
-                            destinationPos = pinAnchor;
-                            wantsToHoldPosition = true;
-                            if (hasAWPScopeLineClearance(bot, pinWatch)) {
-                                bot.isScoped = true;
-                                bot.scopeLevel = 1;
-                            }
-                        } else {
-                            bot.isADPeeking = true;
-                            destinationPos = getDefenseADStrafeDest(bot, pinAnchor, pinWatch, dt, 18, false);
-                            wantsToHoldPosition = false;
-                        }
-                    } else {
-                        destinationPos = pinAnchor;
-                        desiredLookAngle = getForwardCornerPreAimAngle(bot, pinAnchor.x, pinAnchor.y) ?? pinWatch;
+                }
+            } else if (tDir.role === "PINCH_SWING" && focus) {
+                goalPriority = 72;
+                bot.kiteBaitState = null;
+                bot.isPatrolling = false;
+                bot.isFollowingPlanRoute = false;
+                bot.spotPeekPreAimUntil = world.gameTime + 0.50;
+                const pinchApproach = getCTMultiAngleApproachPlan(bot, focus, dt);
+                const pinchCross = !pinchApproach ? findCrossfireSupportAngle(bot, focus, null) : null;
+                if (pinchApproach) {
+                    destinationPos = pinchApproach.dest;
+                    desiredLookAngle = pinchApproach.lookAngle;
+                    wantsToHoldPosition = pinchApproach.hold;
+                    bot.isHoldingCrossfire = pinchApproach.hold;
+                } else if (pinchCross) {
+                    destinationPos = { x: pinchCross.x, y: pinchCross.y };
+                    desiredLookAngle = pinchCross.lookAngle;
+                    wantsToHoldPosition = false;
+                } else {
+                    destinationPos = findMultiAngleSupportPosition(bot, focus.x, focus.y, bot, (bot.id % 2 === 0 ? 1 : -1));
+                    desiredLookAngle = Math.atan2(focus.y - bot.y, focus.x - bot.x);
+                }
+            } else if (tDir.role === "COLLAPSE_HELP" && focus) {
+                goalPriority = 68;
+                bot.isPatrolling = false;
+                bot.isFollowingPlanRoute = false;
+                bot.spotPeekPreAimUntil = world.gameTime + 0.45;
+                if (bot.getEquippedKey() !== "AWP" && (bot.hasFlash || bot.hasMolotov || bot.hasHE || bot.hasSmoke)) {
+                    if (tryAreaEffectUtilityOnSpot(bot, focus, Boolean(tDir.isAWP))) {
+                        brakeBot(bot, dt);
+                        return;
                     }
                 }
-            } else if (tDir.role === "FLANK_MARKED" && tDir.markedPos && !fastExecuteMode) {
-                const mPos = tDir.markedPos;
-                const dMark = Math.hypot(mPos.x - bot.x, mPos.y - bot.y);
-                if (dMark <= 1200) {
-                    goalPriority = 69;
-                    bot.isPatrolling = false;
-                    bot.isFollowingPlanRoute = false;
-                    // Use multi-angle corridor approach or dynamic node graph to hit the marked CT from a second angle
-                    const flankApproach = getCTMultiAngleApproachPlan(bot, mPos, dt);
-                    if (flankApproach) {
-                        destinationPos = flankApproach.dest;
-                        desiredLookAngle = flankApproach.lookAngle;
-                        wantsToHoldPosition = flankApproach.hold;
-                        bot.isHoldingCrossfire = flankApproach.hold;
-                    } else if (tDir.flankPos && Math.hypot(tDir.flankPos.x - bot.x, tDir.flankPos.y - bot.y) > 30) {
-                        destinationPos = { x: tDir.flankPos.x, y: tDir.flankPos.y };
-                        desiredLookAngle = getForwardCornerPreAimAngle(bot, destinationPos.x, destinationPos.y) ??
-                            Math.atan2(mPos.y - bot.y, mPos.x - bot.x);
-                        bot.spotPeekPreAimUntil = world.gameTime + 0.45;
-                    }
+                const colApproach = getCTMultiAngleApproachPlan(bot, focus, dt);
+                if (colApproach) {
+                    destinationPos = colApproach.dest;
+                    desiredLookAngle = colApproach.lookAngle;
+                    wantsToHoldPosition = colApproach.hold;
+                    bot.isHoldingCrossfire = colApproach.hold;
+                } else {
+                    const colCross = findCrossfireSupportAngle(bot, focus, null);
+                    const rawCol = colCross
+                        ? { x: colCross.x, y: colCross.y }
+                        : findMultiAngleSupportPosition(bot, focus.x, focus.y, bot, (bot.id % 2 === 0 ? 1 : -1));
+                    destinationPos = snapToWallHugPos(rawCol.x, rawCol.y, bot.radius, 1.8);
+                    desiredLookAngle = colCross
+                        ? colCross.lookAngle
+                        : (getForwardCornerPreAimAngle(bot, destinationPos.x, destinationPos.y) ?? Math.atan2(focus.y - bot.y, focus.x - bot.x));
                 }
-            } else if (tDir.role === "SUPPORT_UTIL" && tDir.markedPos && bot.getEquippedKey() !== "AWP" &&
+            } else if (tDir.role === "SUPPORT_UTIL" && focus && bot.getEquippedKey() !== "AWP" &&
                 (bot.hasSmoke || bot.hasFlash || bot.hasMolotov || bot.hasHE)) {
-                const dMark = Math.hypot(tDir.markedPos.x - bot.x, tDir.markedPos.y - bot.y);
-                if (dMark >= 165 && dMark <= 780 && tryAreaEffectUtilityOnSpot(bot, tDir.markedPos, false)) {
+                const dMark = Math.hypot(focus.x - bot.x, focus.y - bot.y);
+                if (dMark >= 165 && dMark <= 780 && tryAreaEffectUtilityOnSpot(bot, focus, false)) {
                     brakeBot(bot, dt);
                     return;
                 }
@@ -12059,16 +12072,25 @@ export function updateBotAI(bot, dt) {
                     }
                 } else {
                     const spreadPt = getSpreadAttackWaypoint(bot, targetPt, bot.planIndex >= planPath.length - 2);
-                    const preAimCandidate = getForwardCornerPreAimAngle(bot, spreadPt.x, spreadPt.y);
-                    const wovenPt = allowMeasuredAngleCheck
-                        ? getTChokeProximityWeave(bot, spreadPt, preAimCandidate, dt)
-                        : spreadPt;
-                    destinationPos = wovenPt;
-                    bot.isMeasuredEntryWeave = Boolean(wovenPt.isMeasuredWeave);
-                    if (bot.isMeasuredEntryWeave) {
-                        bot.spotPeekPreAimUntil = world.gameTime + 0.45;
-                    }
+                    destinationPos = spreadPt;
+                    bot.isMeasuredEntryWeave = false;
                     bot.isFollowingPlanRoute = true;
+
+                    // Pre-aim visible uncleared CT pockets when entering the bombsite so T lock-on matches CT site holds
+                    if (distToPlantSpot <= 440) {
+                        const siteKeyForAim = activeStrat.targetSite === "B" ? "B" : "A";
+                        const sitePockets = SITE_PATROL_POINTS[siteKeyForAim] || [];
+                        const visiblePocket = sitePockets
+                            .filter(p => !isSectorRecentlyCleared("T", p.x, p.y, 130) &&
+                                Math.hypot(p.x - bot.x, p.y - bot.y) >= 85 &&
+                                Math.hypot(p.x - bot.x, p.y - bot.y) <= 520 &&
+                                getMapLineOfSight(bot.x, bot.y, p.x, p.y))
+                            .sort((a, b) => Math.hypot(a.x - bot.x, a.y - bot.y) - Math.hypot(b.x - bot.x, b.y - bot.y))[0];
+                        if (visiblePocket) {
+                            desiredLookAngle = Math.atan2(visiblePocket.y - bot.y, visiblePocket.x - bot.x);
+                            bot.spotPeekPreAimUntil = world.gameTime + 0.50;
+                        }
+                    }
 
                 
                     // Opening bait/probe fire (3.5s-13.5s) at chokes & hotzones to draw CT footsteps and utility before committing
