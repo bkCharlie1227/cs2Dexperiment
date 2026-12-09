@@ -804,6 +804,7 @@ function getDynamicCTOffAngle(bot, spot) {
         const cand = navCellToWorld(worldToNavCell(rawX, rawY));
 
         if (checkWallCollision(cand.x, cand.y, bot.radius + 5)) continue;
+        if (isInsideSmoke(cand.x, cand.y, 28)) continue;
         if (!getMapLineOfSight(cand.x, cand.y, chokeX, chokeY)) continue;
 
         let score = (i === 0 ? -40 : 25);
@@ -880,8 +881,7 @@ function getOutwardDefuseWatchAngle(bot) {
 // Versatile cover-aware CS footwork: mixes snappy A-D counter-strafes, shoulder-jiggles, diagonal depth arcs & stillness fakes
 function getDefenseADStrafeDest(bot, anchorPos, watchAngle, dt, strafeRadius = 30, requireLOS = true, keepHiddenFromPos = null) {
     if (!bot || bot.getEquippedKey() === "AWP") return anchorPos;
-    if (isInsideSmoke(bot.x, bot.y, 6)) return anchorPos;
-
+    if (isInsideSmoke(bot.x, bot.y, 24) || isInsideSmoke(anchorPos.x, anchorPos.y, 24)) return anchorPos;
     const effectiveRadius = bot.isWallHuggingHold
         ? Math.max(22, Math.min(strafeRadius * 1.15, 32))
         : Math.max(26, Math.min(strafeRadius * 1.30, 44));
@@ -905,7 +905,7 @@ function getDefenseADStrafeDest(bot, anchorPos, watchAngle, dt, strafeRadius = 3
         if (world.firePatches.some(f => f.life > 0.5 && Math.hypot(f.x - cx, f.y - cy) < f.radius + bot.radius + 12)) {
             return null;
         }
-        if (!isInsideSmoke(anchorPos.x, anchorPos.y, 16) && isInsideSmoke(cx, cy, 18)) {
+        if (isInsideSmoke(cx, cy, 26)) {
             return null;
         }
         if (anchorAlreadyHidden && getMapLineOfSight(cx, cy, keepHiddenFromPos.x, keepHiddenFromPos.y)) {
@@ -1899,12 +1899,28 @@ function updateAreaControlZone(bot, zoneKey, dt, zoneTable = AREA_CONTROL_ZONES)
             if (world.firePatches.some(f => f.life > 0.5 && Math.hypot(f.x - snapped.x, f.y - snapped.y) < f.radius + 55)) {
                 score -= 500;
             }
-            // Prefer watching unsmoked lanes unless an active enemy cue was just heard near this pocket's watch point
+            // Never pick a pocket sitting inside or hugging the rim of a smoke cloud
+            if (isInsideSmoke(snapped.x, snapped.y, 28)) {
+                score -= 520;
+            } else if (p.peekX !== undefined && isInsideSmoke(p.peekX, p.peekY, 24)) {
+                score -= 280;
+            }
+            // Prefer watching unsmoked lanes; on CT defense, reward deep dry off-angles watching a smoked choke exit
             const hasCueAtWatch = bot.lastHeardSound && (world.gameTime - bot.lastHeardSound.time < 2.8) &&
                 Math.hypot(bot.lastHeardSound.x - p.watchX, bot.lastHeardSound.y - p.watchY) < 260;
-                
+
             if (!hasCueAtWatch && isSegmentObscuredBySmoke(snapped.x, snapped.y, p.watchX, p.watchY)) {
-                score -= 95;
+                const nearestBlockingCloud = (teamName === "CT" && !c4State.isPlanted)
+                    ? world.smokeClouds.find(c => c.life > 1.2 && Math.hypot(c.x - snapped.x, c.y - snapped.y) <= c.radius + 360)
+                    : null;
+                const edgeGap = nearestBlockingCloud
+                    ? (Math.hypot(snapped.x - nearestBlockingCloud.x, snapped.y - nearestBlockingCloud.y) - nearestBlockingCloud.radius)
+                    : -1;
+                if (nearestBlockingCloud && edgeGap >= 115 && edgeGap <= 340) {
+                    score -= 25; // Clean deep exit-watch off-angle stays viable for CT anchors
+                } else {
+                    score -= 155;
+                }
             }
             // DECOY_OUTSIDE: prefer off-angles outside smoke when the player is known to spray post-plant smokes
             if (postPlantEvoCfg?.smokeBaitMode === 'DECOY_OUTSIDE') {
@@ -1940,11 +1956,20 @@ function updateAreaControlZone(bot, zoneKey, dt, zoneTable = AREA_CONTROL_ZONES)
         })
     );
 
+    const pocketEngulfedBySmoke = Boolean(
+        bot.areaControlState?.pocket && (
+            isInsideSmoke(bot.areaControlState.pocket.x, bot.areaControlState.pocket.y, 26) ||
+            (bot.areaControlState.pocket.peekX !== undefined &&
+                isInsideSmoke(bot.areaControlState.pocket.peekX, bot.areaControlState.pocket.peekY, 20))
+        )
+    );
+
     const needNewPocket = !bot.areaControlState ||
         bot.areaControlState.zoneKey !== zoneKey ||
         world.gameTime >= bot.areaControlState.rotateAt ||
         pocketCompromisedByDeath ||
         pocketCrowdedByAlly ||
+        pocketEngulfedBySmoke ||
         bot.lastKillRepositionCount !== (bot.kills || 0) ||
         world.firePatches.some(f => f.life > 0.5 && Math.hypot(f.x - bot.areaControlState.pocket.x, f.y - bot.areaControlState.pocket.y) < f.radius + 55);
 
@@ -2828,8 +2853,12 @@ function evaluateInSmokeDecision(bot, rawSmoke, smokeCluster, preferredDest, ctx
         : null;
 
     // 3. Decide direction if we must leave now
+    const isCTPrePlantDefense = bot.team === "CT" && !c4State.isPlanted;
+
+    // 3. Decide direction if we must leave now
     const mustExitNow = Boolean(
         isAttackingT ||
+        (isCTPrePlantDefense && !isFriendlyOrCleared) ||
         isBombImminent ||
         canPushThrough ||
         hasFlashThroughSmoke ||
@@ -2868,6 +2897,14 @@ function evaluateInSmokeDecision(bot, rawSmoke, smokeCluster, preferredDest, ctx
             Math.hypot(bot.lastHeardSound.x - bot.x, bot.lastHeardSound.y - bot.y) + 90)
     );
 
+    const isCTPrePlantDefense = bot.team === "CT" && !c4State.isPlanted;
+    const isCTRotatingAcrossMap = Boolean(
+        isCTPrePlantDefense &&
+        bot.committedRotateSite &&
+        world.gameTime < (bot.committedRotateUntil || 0) &&
+        !bot.hasReachedAssignedSite
+    );
+
     const urgentSmokeCross = Boolean(
         isBombImminent ||
         (bot.team === "T" && !c4State.isPlanted && matchState.roundTimer <= 22.0) ||
@@ -2875,7 +2912,7 @@ function evaluateInSmokeDecision(bot, rawSmoke, smokeCluster, preferredDest, ctx
     );
     const preferPush = Boolean(
         urgentSmokeCross ||
-        (!hitInSmoke && (
+        (!hitInSmoke && (!isCTPrePlantDefense || isCTRotatingAcrossMap) && (
             canPushThrough ||
             hasFlashThroughSmoke ||
             isFriendlyOrCleared ||
@@ -2888,14 +2925,23 @@ function evaluateInSmokeDecision(bot, rawSmoke, smokeCluster, preferredDest, ctx
     }
 
     // Back out cleanly to the nearest non-smoke cover away from the threat/objective side
-    if (smokeHoldPlan?.dest && !isPointInSmokeCluster(smokeHoldPlan.dest.x, smokeHoldPlan.dest.y, smokeCluster, 18)) {
+    if (smokeHoldPlan?.dest && !isPointInSmokeCluster(smokeHoldPlan.dest.x, smokeHoldPlan.dest.y, smokeCluster, 22)) {
         return { action: "BACK_OUT_SAFE", dest: smokeHoldPlan.dest };
     }
 
-    const threatAng = (bot.lastHitBy && !bot.lastHitBy.isDead && (world.gameTime - (bot.lastHitTime || -99)) < 3.0)
-        ? Math.atan2(bot.lastHitBy.y - bot.y, bot.lastHitBy.x - bot.x)
-        : Math.atan2(preferredDest.y - bot.y, preferredDest.x - bot.x);
-    const backAng = normalizeAngle(threatAng + Math.PI);
+    let backAng;
+    if (isCTPrePlantDefense && !(bot.lastHitBy && !bot.lastHitBy.isDead && (world.gameTime - (bot.lastHitTime || -99)) < 3.0)) {
+        // Pre-plant CT caught in smoke always retreats toward their defended bombsite / CT-side cover
+        const ctSiteAnchor = bot.assignedCTStrat?.site === "B"
+            ? MAP.siteB.safeSpot
+            : (bot.assignedCTStrat?.site === "A" ? MAP.siteA.safeSpot : { x: Math.min(MAP.width - 120, bot.x + 280), y: bot.y });
+        backAng = Math.atan2(ctSiteAnchor.y - smokeCluster.y, ctSiteAnchor.x - smokeCluster.x);
+    } else {
+        const threatAng = (bot.lastHitBy && !bot.lastHitBy.isDead && (world.gameTime - (bot.lastHitTime || -99)) < 3.0)
+            ? Math.atan2(bot.lastHitBy.y - bot.y, bot.lastHitBy.x - bot.x)
+            : Math.atan2(preferredDest.y - bot.y, preferredDest.x - bot.x);
+        backAng = normalizeAngle(threatAng + Math.PI);
+    }
 
     let safeExit = null;
     for (let i = 0; i < 9; i++) {
@@ -2947,15 +2993,21 @@ function getSafeSmokeFallbackPlan(bot, smokeCluster, fallbackDest) {
 
     const angleSlots = [-0.52, 0.52, -0.92, 0.92, 0.22];
     const slotArc = angleSlots[slotRank % angleSlots.length];
-    const fromSmokeAng = Math.atan2(bot.y - smokeCluster.y, bot.x - smokeCluster.x);
+    const isCTAnchor = bot.team === "CT" && !c4State.isPlanted;
+    const ctSafeAnchor = isCTAnchor
+        ? (bot.assignedCTStrat?.site === "B" ? MAP.siteB.safeSpot : (bot.assignedCTStrat?.site === "A" ? MAP.siteA.safeSpot : { x: Math.min(MAP.width - 120, smokeCluster.x + 260), y: smokeCluster.y }))
+        : null;
+    const fromSmokeAng = (ctSafeAnchor && isPointInSmokeCluster(bot.x, bot.y, smokeCluster, 18))
+        ? Math.atan2(ctSafeAnchor.y - smokeCluster.y, ctSafeAnchor.x - smokeCluster.x)
+        : Math.atan2(bot.y - smokeCluster.y, bot.x - smokeCluster.x);
     const targetSectorAng = normalizeAngle(fromSmokeAng + slotArc);
 
-    // Search in a 105-155px safe ring outside the smoke edge so the bot stays within smoke-hold awareness without boundary oscillation
+    // Search in a 115-165px safe ring outside the smoke edge so bots hold calm exit-watch angles without rim jitter
     let bestSpot = null;
     let bestHasWall = false;
     let bestScore = -Infinity;
 
-    for (let edgeOffset = 105; edgeOffset <= 155; edgeOffset += 25) {
+    for (let edgeOffset = 115; edgeOffset <= 165; edgeOffset += 25) {
         const standDist = smokeCluster.radius + edgeOffset;
         for (let offset = -0.45; offset <= 0.45; offset += 0.225) {
             const testAng = normalizeAngle(targetSectorAng + offset);
@@ -3016,7 +3068,7 @@ function getSafeSmokeFallbackPlan(bot, smokeCluster, fallbackDest) {
         watchAngle: Math.atan2(seamY - chosenSpot.y, seamX - chosenSpot.x),
         clusterX: smokeCluster.x,
         clusterY: smokeCluster.y,
-        until: world.gameTime + 2.2
+        until: world.gameTime + (isCTAnchor ? 4.2 : 2.6)
     };
     bot.smokeFallbackCache = plan;
     return plan;
@@ -3202,9 +3254,17 @@ function updateSmokeHoldController(bot, smokeCluster, fallbackDest, options, dt)
                 Math.hypot(bot.x - curSt.clusterX, bot.y - curSt.clusterY) + 45)
         );
 
-        // Once one brief edge hold or skirt attempt expires, commit through instead of re-locking on the rim
+        const isPassiveDefenseHold = (bot.team === "CT" && !c4State.isPlanted) ||
+            (bot.team === "T" && c4State.isPlanted && !hasActiveDefuseInfoForT(bot));
+
+        // Passive defenders stay dry and rotate to an unsmoked angle instead of blindly committing into smoke
         if ((curSt.mode === "HOLD_STANCE" || curSt.mode === "SKIRT") && world.gameTime >= curSt.until) {
-            markSmokeWaitedOut(curSt.clusterX, curSt.clusterY, true);
+            if (isPassiveDefenseHold) {
+                bot.areaControlState = null;
+                bot.smokeHoldState = null;
+                return null;
+            }
+            markSmokeWaitedOut(curSt.clusterX, curSt.clusterY, curSt.mode !== "SKIRT");
             bot.smokeHoldState = null;
             return null;
         }
@@ -3311,8 +3371,11 @@ function updateSmokeHoldController(bot, smokeCluster, fallbackDest, options, dt)
                 }
             }
 
-        // 2. If open walkable space exists around the outside of the smoke, skirt cleanly around it instead of stalling
-        if (mode === "HOLD_STANCE" && customHoldDur === null && bot.getEquippedKey() !== "AWP" && fallbackDest) {
+            const isPassiveCTSmokeHold = bot.team === "CT" && !c4State.isPlanted &&
+            !(bot.committedRotateSite && world.gameTime < (bot.committedRotateUntil || 0) && !bot.hasReachedAssignedSite);
+
+        // 2. If open walkable space exists around the outside of the smoke, skirt cleanly around it (skip for CT site anchors holding exits)
+        if (!isPassiveCTSmokeHold && mode === "HOLD_STANCE" && customHoldDur === null && bot.getEquippedKey() !== "AWP" && fallbackDest) {
             skirtDest = findSmokeSkirtWaypoint(bot, effectiveCluster, fallbackDest);
             if (skirtDest) {
                 mode = "SKIRT";
@@ -3321,7 +3384,7 @@ function updateSmokeHoldController(bot, smokeCluster, fallbackDest, options, dt)
 
         const fallbackPlan = getSafeSmokeFallbackPlan(bot, effectiveCluster, fallbackDest);
         if (!skirtDest && !fallbackPlan) {
-            markSmokeWaitedOut(effectiveCluster.x, effectiveCluster.y, true);
+            markSmokeWaitedOut(effectiveCluster.x, effectiveCluster.y, !isPassiveCTSmokeHold);
             bot.smokeHoldState = null;
             return null;
         }
@@ -3343,10 +3406,12 @@ function updateSmokeHoldController(bot, smokeCluster, fallbackDest, options, dt)
             }
         }
 
-        // Single brief watch (or tight sync window for T fast smoke breaks)
+        // Pre-plant CTs hold calm exit-watch angles (4.8-6.4s); attackers/retakers use tight sync windows
         const holdDur = customHoldDur !== null
             ? customHoldDur
-            : (bot.getEquippedKey() === "AWP" ? (2.6 + rnd() * 0.8) : (1.8 + rnd() * 1.0));
+            : (isPassiveCTSmokeHold
+                ? (4.8 + rnd() * 1.6)
+                : (bot.getEquippedKey() === "AWP" ? (2.6 + rnd() * 0.8) : (1.8 + rnd() * 1.0)));
         bot.smokeHoldState = {
             mode,
             hasWallCover,
@@ -3370,7 +3435,7 @@ function updateSmokeHoldController(bot, smokeCluster, fallbackDest, options, dt)
     if (st.mode === "SKIRT") {
         const distSkirt = Math.hypot(st.anchorPos.x - bot.x, st.anchorPos.y - bot.y);
         if (distSkirt <= 24) {
-            markSmokeWaitedOut(st.clusterX, st.clusterY, true);
+            markSmokeWaitedOut(st.clusterX, st.clusterY, false);
             bot.smokeHoldState = null;
             return null;
         }
@@ -3427,7 +3492,8 @@ function updateSmokeHoldController(bot, smokeCluster, fallbackDest, options, dt)
         const perp = st.watchAngle + ((rnd() < 0.5 ? 1 : -1) * (Math.PI / 2));
         const shiftDist = 22 + rnd() * 16;
         const cand = snapToWalkablePos(st.anchorPos.x + Math.cos(perp) * shiftDist, st.anchorPos.y + Math.sin(perp) * shiftDist, bot.radius + 4);
-        const staysSafeOutside = Math.hypot(cand.x - st.clusterX, cand.y - st.clusterY) >= (st.clusterRadius + 52) &&
+        const staysSafeOutside = Math.hypot(cand.x - st.clusterX, cand.y - st.clusterY) >= (st.clusterRadius + 65) &&
+            !isInsideSmoke(cand.x, cand.y, 44) &&
             !checkWallCollision(cand.x, cand.y, bot.radius + 4) &&
             hasBodyClearance(bot.x, bot.y, cand.x, cand.y, bot.radius + 2);
         st.microPos = staysSafeOutside ? cand : st.anchorPos;
@@ -11887,55 +11953,62 @@ export function updateBotAI(bot, dt) {
         smokeClusterForControl &&
         getFriendlyFlashWindow(bot, smokeClusterForControl.x, smokeClusterForControl.y) === "SWING_NOW"
     );
-    const rawCanPushSmoke = hasManAdvantage ||
-        hasFlashThroughSmoke ||
-        shouldEvacuateSmokeNow(bot, smokeClusterForControl) ||
-        tContestingActiveDefuse ||
-        isTPrePlantFastTrack ||
-        isTUrgentCommit ||
-        isTInGardenArea ||
-        bot.smokePushCommitted ||
-        fastExecuteMode ||
-        isTSquadOccupyingSite(tTargetSiteKey) ||
-        isStrictlyInsideSite(bot.x, bot.y, tTargetSiteRect) ||
-        isActivelyDefusingOrPlanting ||
-        isCTRetakingOrHolding;
-    const waitedOutThisSmoke = Boolean(
-        smokeClusterForControl &&
-        Array.isArray(bot._smokeWaitedOut) &&
-        bot._smokeWaitedOut.some(w => world.gameTime < w.until &&
-            Math.hypot(w.x - smokeClusterForControl.x, w.y - smokeClusterForControl.y) <= 220)
-    );
-    const evoHoldOutsideSmoke = (rawCanPushSmoke || waitedOutThisSmoke)
-        ? false
-        : shouldBotHoldOutsideSmoke(bot, smokeClusterForControl, {
-            isFriendlyOrCleared: controlClusterIsFriendlyOrCleared,
-            hasFlashThroughSmoke,
-            tContestingActiveDefuse,
-            isActivelyDefusingOrPlanting,
-            trappedInsideSmoke: Boolean(hostileEnclosingCluster)
-        });
-    // Pre-plant T riflers route through updateSmokeHoldController first to choose Fast Break vs. Instant Reroute/Pivot
-    const isPrePlantTSmokeEval = Boolean(
-        bot.team === "T" &&
-        !c4State.isPlanted &&
-        !isActivelyDefusingOrPlanting &&
-        !isTUrgentCommit &&
-        !isTInGardenArea &&
-        !bot.smokePushCommitted &&
-        !waitedOutThisSmoke &&
-        !hasFlashThroughSmoke &&
-        !isTSquadOccupyingSite(tTargetSiteKey) &&
-        !isStrictlyInsideSite(bot.x, bot.y, tTargetSiteRect) &&
-        smokeClusterForControl &&
-        !controlClusterIsFriendlyOrCleared &&
-        bot.getEquippedKey() !== "AWP"
-    );
-    // Intentional push triggers, waited-out smokes, and any non-AWP rifler that rolled push-through cross cleanly
-    const canPushThroughSmoke = isPrePlantTSmokeEval
-        ? false
-        : (rawCanPushSmoke || waitedOutThisSmoke ||
-            (Boolean(smokeClusterForControl) && !evoHoldOutsideSmoke && bot.getEquippedKey() !== "AWP"));
+    const isCTPrePlantDefender = bot.team === "CT" && !c4State.isPlanted;
+const isCTRotatingAcrossMap = Boolean(
+  isCTPrePlantDefender &&
+  bot.committedRotateSite &&
+  world.gameTime < (bot.committedRotateUntil || 0) &&
+  !bot.hasReachedAssignedSite
+);
+const rawCanPushSmoke = (!isCTPrePlantDefender && hasManAdvantage) ||
+  hasFlashThroughSmoke ||
+  (!isCTPrePlantDefender && shouldEvacuateSmokeNow(bot, smokeClusterForControl)) ||
+  tContestingActiveDefuse ||
+  isTPrePlantFastTrack ||
+  isTUrgentCommit ||
+  isTInGardenArea ||
+  (!isCTPrePlantDefender && bot.smokePushCommitted) ||
+  fastExecuteMode ||
+  isTSquadOccupyingSite(tTargetSiteKey) ||
+  isStrictlyInsideSite(bot.x, bot.y, tTargetSiteRect) ||
+  isActivelyDefusingOrPlanting ||
+  isCTRetakingOrHolding;
+const waitedOutThisSmoke = Boolean(
+  smokeClusterForControl &&
+  Array.isArray(bot._smokeWaitedOut) &&
+  bot._smokeWaitedOut.some(w => world.gameTime < w.until &&
+      Math.hypot(w.x - smokeClusterForControl.x, w.y - smokeClusterForControl.y) <= 220)
+);
+const evoHoldOutsideSmoke = (rawCanPushSmoke || waitedOutThisSmoke)
+  ? false
+  : shouldBotHoldOutsideSmoke(bot, smokeClusterForControl, {
+      isFriendlyOrCleared: controlClusterIsFriendlyOrCleared,
+      hasFlashThroughSmoke,
+      tContestingActiveDefuse,
+      isActivelyDefusingOrPlanting,
+      trappedInsideSmoke: Boolean(hostileEnclosingCluster)
+  });
+// Pre-plant T riflers route through updateSmokeHoldController first to choose Fast Break vs. Instant Reroute/Pivot
+const isPrePlantTSmokeEval = Boolean(
+  bot.team === "T" &&
+  !c4State.isPlanted &&
+  !isActivelyDefusingOrPlanting &&
+  !isTUrgentCommit &&
+  !isTInGardenArea &&
+  !bot.smokePushCommitted &&
+  !waitedOutThisSmoke &&
+  !hasFlashThroughSmoke &&
+  !isTSquadOccupyingSite(tTargetSiteKey) &&
+  !isStrictlyInsideSite(bot.x, bot.y, tTargetSiteRect) &&
+  smokeClusterForControl &&
+  !controlClusterIsFriendlyOrCleared &&
+  bot.getEquippedKey() !== "AWP"
+);
+// Pre-plant CT anchors hold smoke exits instead of dry-pushing through; attackers/retakers commit cleanly
+const canPushThroughSmoke = (isPrePlantTSmokeEval || (isCTPrePlantDefender && !isCTRotatingAcrossMap))
+  ? false
+  : (rawCanPushSmoke || waitedOutThisSmoke ||
+      (Boolean(smokeClusterForControl) && !evoHoldOutsideSmoke && bot.getEquippedKey() !== "AWP"));
     // Record smoked choke & trigger a one-time local lane reroute (only if not committed to a Fast Smoke Break)
     if (bot.team === "T" && !c4State.isPlanted && !fastExecuteMode && !bot.smokePushCommitted &&
         smokeClusterForControl && !controlClusterIsFriendlyOrCleared && !isTSquadOccupyingSite()) {
@@ -11963,12 +12036,22 @@ export function updateBotAI(bot, dt) {
      smokeClusterForControl &&
      isPointInSmokeCluster(destinationPos.x, destinationPos.y, smokeClusterForControl, 18)
  );
- const applySmokeHold = Boolean(
-     smokeHoldPlan && (
-         destInsideBlockingSmoke ||
-         (!wantsToHoldPosition && !bot.isWallHuggingHold && !bot.isHoldingCrossfire)
-     )
- );
+ const destInsideBlockingSmoke = Boolean(
+    smokeClusterForControl &&
+    isPointInSmokeCluster(destinationPos.x, destinationPos.y, smokeClusterForControl, 24)
+    );
+    const huggingSmokeRim = Boolean(
+    isCTPrePlantDefender &&
+    smokeClusterForControl &&
+    isPointInSmokeCluster(bot.x, bot.y, smokeClusterForControl, 44)
+    );
+    const applySmokeHold = Boolean(
+    smokeHoldPlan && (
+       destInsideBlockingSmoke ||
+       huggingSmokeRim ||
+       (!wantsToHoldPosition && !bot.isWallHuggingHold && !bot.isHoldingCrossfire)
+    )
+    );
 
  if (applySmokeHold) {
      if (destInsideBlockingSmoke) {
@@ -11994,14 +12077,19 @@ export function updateBotAI(bot, dt) {
      const bhSmokeAlive = world.smokeClouds.some(c =>
          c.life > 0.45 && Math.hypot(c.x - bh.clusterX, c.y - bh.clusterY) <= (bh.clusterRadius + 75)
      );
-    if (!bhSmokeAlive || world.gameTime >= bh.until || (!bh.forceHold && canPushThroughSmoke) || isActivelyDefusingOrPlanting || isBombImminent) {
-         if (bh.forceHold && world.gameTime >= bh.until) {
-             if (!Array.isArray(bot._smokeWaitedOut)) bot._smokeWaitedOut = [];
-             bot._smokeWaitedOut.push({ x: bh.clusterX, y: bh.clusterY, until: world.gameTime + 12.0 });
-             bot.smokePushCommitted = true;
-             bot.smokePushCommitUntil = Math.max(bot.smokePushCommitUntil || 0, world.gameTime + 2.6);
-         }
-         bot.smokeBackoutHold = null;
+     if (!bhSmokeAlive || world.gameTime >= bh.until || (!bh.forceHold && canPushThroughSmoke) || isActivelyDefusingOrPlanting || isBombImminent) {
+        if (bh.forceHold && world.gameTime >= bh.until) {
+            if (isCTPrePlantDefender || (bot.team === "T" && c4State.isPlanted && !tContestingActiveDefuse)) {
+                // Passive defenders stay out of the smoke and re-pick a clean dry pocket
+                bot.areaControlState = null;
+            } else {
+                if (!Array.isArray(bot._smokeWaitedOut)) bot._smokeWaitedOut = [];
+                bot._smokeWaitedOut.push({ x: bh.clusterX, y: bh.clusterY, until: world.gameTime + 12.0 });
+                bot.smokePushCommitted = true;
+                bot.smokePushCommitUntil = Math.max(bot.smokePushCommitUntil || 0, world.gameTime + 2.6);
+            }
+        }
+        bot.smokeBackoutHold = null;
      } else if (!applySmokeHold) {
          if (Math.hypot(destinationPos.x - bh.clusterX, destinationPos.y - bh.clusterY) <= (bh.clusterRadius + 24)) {
              bot.areaControlState = null;
@@ -12305,19 +12393,34 @@ export function updateBotAI(bot, dt) {
 
         if (enclosingCluster && !isActivelyDefusingOrPlanting) {
             if (smokeDecision?.action === "BACK_OUT_SAFE" && smokeDecision.dest) {
-                bot.smokePushCommitted = false;
-                destinationPos = smokeDecision.dest;
-                bot.isExitingSmoke = true;
-                bot.smokeBackoutHold = {
-                    dest: smokeDecision.dest,
-                    clusterX: enclosingCluster.x,
-                    clusterY: enclosingCluster.y,
-                    clusterRadius: enclosingCluster.radius,
-                    watchAngle: Math.atan2(enclosingCluster.y - smokeDecision.dest.y, enclosingCluster.x - smokeDecision.dest.x),
-                    forceHold: true,
-                    until: world.gameTime + 1.5
-                };
-            } else {
+          bot.smokePushCommitted = false;
+          bot.areaControlState = null;
+          destinationPos = smokeDecision.dest;
+          bot.isExitingSmoke = true;
+          bot.smokeBackoutHold = {
+              dest: smokeDecision.dest,
+              clusterX: enclosingCluster.x,
+              clusterY: enclosingCluster.y,
+              clusterRadius: enclosingCluster.radius,
+              watchAngle: Math.atan2(enclosingCluster.y - smokeDecision.dest.y, enclosingCluster.x - smokeDecision.dest.x),
+              forceHold: true,
+              until: world.gameTime + (isCTPrePlantDefender ? 3.2 : 1.5)
+          };
+      }if (smokeDecision?.action === "BACK_OUT_SAFE" && smokeDecision.dest) {
+        bot.smokePushCommitted = false;
+        bot.areaControlState = null;
+        destinationPos = smokeDecision.dest;
+        bot.isExitingSmoke = true;
+        bot.smokeBackoutHold = {
+            dest: smokeDecision.dest,
+            clusterX: enclosingCluster.x,
+            clusterY: enclosingCluster.y,
+            clusterRadius: enclosingCluster.radius,
+            watchAngle: Math.atan2(enclosingCluster.y - smokeDecision.dest.y, enclosingCluster.x - smokeDecision.dest.x),
+            forceHold: true,
+            until: world.gameTime + (isCTPrePlantDefender ? 3.2 : 1.5)
+        };
+    } else {
                 // Commit smoothly all the way across the smoke cloud; pre-plant Ts fan out ±33° to break CT crosshairs
                 bot.smokePushCommitted = true;
                 bot.smokePushCommitUntil = world.gameTime + 2.6;
@@ -12681,12 +12784,13 @@ export function updateBotAI(bot, dt) {
     let execHold = wantsToHoldPosition;
     const isAWPHolder = bot.getEquippedKey() === "AWP";
     const canFreeFootwork = !isAWPHolder &&
-        !stayingInsideSmoke &&
-        !Boolean(rawEnclosingSmoke) &&
-        !applySmokeHold &&
-        !Boolean(bot.smokeBackoutHold) &&
-        !Boolean(bot.smokeHoldState) &&
-        !bot.isDefusing &&
+  !stayingInsideSmoke &&
+  !Boolean(rawEnclosingSmoke) &&
+  !applySmokeHold &&
+  !Boolean(bot.smokeBackoutHold) &&
+  !Boolean(bot.smokeHoldState) &&
+  !isInsideSmoke(bot.x, bot.y, 28) &&
+  !bot.isDefusing &&
         bot.executePhase !== "PLANT_LOCK" &&
         !bot.pendingUtilityThrow &&
         !bot.isAvoidingFire &&
