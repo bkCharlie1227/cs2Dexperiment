@@ -1,7 +1,7 @@
 /* ==========================================================================
    BOT VISION CONE, ACOUSTIC PERCEPTION, SHARED INTEL & THREAT SCORING
    ========================================================================== */
-import {
+   import {
     world,
     matchState,
     c4State,
@@ -9,6 +9,7 @@ import {
     FIXED_VISION_HALF_FOV,
     getAWPScopeConfig,
     getDifficultyConfig,
+    apocalypseState,
     rnd,
     normalizeAngle,
     audio,
@@ -252,13 +253,84 @@ export function registerEnemySightingT(enemy, spotter = null, overridePos = null
     };
 }
 
+export function syncSixthSenseIntel(team) {
+    if ((apocalypseState.sixthSenseUntilByTeam?.[team] || 0) <= world.gameTime) return false;
+    const enemies = team === "CT" ? (world.livingT || []) : (world.livingCT || []);
+    const intelMap = team === "CT" ? world.sharedEnemyIntelCT : world.sharedEnemyIntelT;
+    if (team === "CT") world.lastEnemyIntelTimeCT = world.gameTime;
+    else world.lastEnemyIntelTimeT = world.gameTime;
+
+    for (let i = 0; i < enemies.length; i++) {
+        const enemy = enemies[i];
+        if (!enemy || enemy.isDead) continue;
+        const inSmoke = isInsideSmoke(enemy.x, enemy.y, 12);
+        intelMap[enemy.id] = {
+            id: enemy.id,
+            x: enemy.x,
+            y: enemy.y,
+            time: world.gameTime,
+            enemy,
+            spotter: null,
+            hasC4: Boolean(enemy.hasC4),
+            isSpotCleared: false,
+            fromSixthSense: true,
+            inSmoke
+        };
+    }
+    return true;
+}
+
+export function scanApocalypseCloneSensors(clone, dt) {
+    if (!clone || clone.isDead || clone.fadingOut || (clone.blindTimer || 0) > 1.2) return 0;
+    clone.visionScanThrottle = (clone.visionScanThrottle || 0) - dt;
+    if (clone.visionScanThrottle > 0) return 0;
+    clone.visionScanThrottle = 0.12;
+
+    const cloneInSmoke = isInsideSmoke(clone.x, clone.y);
+    if (cloneInSmoke) return 0;
+
+    let newlySpotted = 0;
+    const enemies = clone.team === "CT" ? (world.livingT || []) : (world.livingCT || []);
+    for (let i = 0; i < enemies.length; i++) {
+        const enemy = enemies[i];
+        if (!enemy || enemy.isDead) continue;
+        const d = Math.hypot(enemy.x - clone.x, enemy.y - clone.y);
+        if (d > FIXED_VISION_RANGE) continue;
+
+        const angToEnemy = Math.atan2(enemy.y - clone.y, enemy.x - clone.x);
+        const diff = Math.abs(normalizeAngle(angToEnemy - (clone.angle || 0)));
+        if (diff > FIXED_VISION_HALF_FOV && d > 95) continue;
+
+        if (isInsideSmoke(enemy.x, enemy.y)) continue;
+        if (!getMapLineOfSight(clone.x, clone.y, enemy.x, enemy.y)) continue;
+        if (!getLineOfSight(clone.x, clone.y, enemy.x, enemy.y)) continue;
+
+        if ((world.gameTime - (enemy.lastSpottedTime || -99)) > 1.5) {
+            newlySpotted++;
+        }
+
+        enemy.lastSpottedTime = world.gameTime;
+        enemy.lastSpottedX = enemy.x;
+        enemy.lastSpottedY = enemy.y;
+
+        if (clone.team === "CT") {
+            registerEnemySightingCT(enemy, clone);
+            emitEnemySpotted(clone, enemy);
+        } else {
+            registerEnemySightingT(enemy, clone);
+        }
+    }
+    return newlySpotted;
+}
+
 export function updateTopologicalIntel(team) {
     const intelMap = (team === "CT") ? world.sharedEnemyIntelCT : world.sharedEnemyIntelT;
     const friendlyTeam = (team === "CT") ? world.livingCT : world.livingT;
+    const sixthSenseActive = syncSixthSenseIntel(team);
 
     for (const id in intelMap) {
         const intel = intelMap[id];
-        if (!intel || !intel.enemy || intel.enemy.isDead) {
+        if (!intel || !intel.enemy || intel.enemy.isDead || intel.enemy.fadingOut) {
             delete intelMap[id];
             continue;
         }
@@ -266,19 +338,30 @@ export function updateTopologicalIntel(team) {
             intel.hasC4 = Boolean(intel.enemy.hasC4);
         }
 
+        if (sixthSenseActive && !intel.enemy.isApocalypseClone) {
+            continue;
+        }
+
         if (!intel.isSpotCleared) {
             // Keep fresh sightings alive for at least 0.85s so quick counter-strafes don't wipe team radar
             if ((world.gameTime - intel.time) < 0.85) continue;
 
-            for (let i = 0; i < friendlyTeam.length; i++) {
-                const member = friendlyTeam[i];
+            const activeClones = (apocalypseState.clones || []).filter(
+                c => c && !c.isDead && !c.fadingOut && c.team === team
+            );
+            const spotters = activeClones.length > 0 ? [...friendlyTeam, ...activeClones] : friendlyTeam;
+
+            for (let i = 0; i < spotters.length; i++) {
+                const member = spotters[i];
                 if (!member || member.isDead) continue;
 
-                // Refresh live intel if any teammate currently has eyes on the enemy
+                // Refresh live intel if any teammate or clone currently has eyes on the enemy
                 if (isPointVisibleToBot(member, intel.enemy.x, intel.enemy.y)) {
                     intel.x = intel.enemy.x;
                     intel.y = intel.enemy.y;
                     intel.time = world.gameTime;
+                    intel.fromSixthSense = false;
+                    intel.inSmoke = false;
                     break;
                 }
 
@@ -796,6 +879,23 @@ function distanceToSegment(px, py, ax, ay, bx, by) {
     return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
 }
 
+function hasHigherPriorityCloseFootstep(bot, newDist, newShooter = null) {
+    const prev = bot?.lastHeardSound;
+    if (!prev) return false;
+    if (prev.type !== "footstep" && prev.type !== "ripple") return false;
+    if (prev.shooter && prev.shooter.isDead) return false;
+    if (newShooter && prev.shooter === newShooter) return false;
+
+    const age = world.gameTime - (prev.time ?? -99);
+    if (age < 0 || age >= 1.45) return false;
+
+    const prevDist = Math.hypot(prev.x - bot.x, prev.y - bot.y);
+    if (prevDist <= 320 && newDist > Math.min(240, prevDist + 35)) {
+        return true;
+    }
+    return (prevDist + 180) < newDist;
+}
+
 export function handleBallisticImpact(bullet, hitX, hitY) {
     if (world.gameMode === "PRACTICE") return;
     if (!bullet || !bullet.owner || !world.tacticalIntel) return;
@@ -921,6 +1021,8 @@ export function handleBallisticImpact(bullet, hitX, hitY) {
         const b = perceivingBots[i];
         const prev = b.lastHeardSound;
         const newDist = Math.hypot(deducedX - b.x, deducedY - b.y);
+        if (hasHigherPriorityCloseFootstep(b, newDist, liveShooter)) continue;
+
         const prevFreshCloseCue = prev &&
             (!prev.shooter || !prev.shooter.isDead) &&
             (world.gameTime - prev.time) < 1.4 &&
@@ -1478,13 +1580,10 @@ export function scanBotSensors(bot, dt) {
             const hasFreshVisual = prev && prev.type === "visual" && (world.gameTime - prev.time < 0.85) && !isDifferentDirection;
             const sameFreshTrace = prev && prev.type === "firing_trace" && (world.gameTime - prev.time < 0.25) &&
                 Math.hypot(prev.x - ev.x, prev.y - ev.y) < 120;
-            const hasCloserFreshFootstep = prev &&
-                (prev.type === "footstep" || prev.type === "ripple") &&
-                (!prev.shooter || !prev.shooter.isDead) &&
-                (world.gameTime - prev.time < 1.35) &&
-                Math.hypot(prev.x - bot.x, prev.y - bot.y) + 180 < dist;
-
-            if (!hasFreshVisual && !sameFreshTrace && !hasCloserFreshFootstep) {
+                const evShooter = ev.shooter || ev.owner || null;
+                const hasCloserFreshFootstep = hasHigherPriorityCloseFootstep(bot, dist, evShooter);
+    
+                if (!hasFreshVisual && !sameFreshTrace && !hasCloserFreshFootstep) {
                 const shotInSmoke = botInSmoke || isInsideSmoke(ev.x, ev.y, 12);
                 const fuzzRadius = shotInSmoke ? 90 : (hasDirectLine ? 18 : (dist <= 520 ? 38 : 75));
                 let soundX = ev.x;
@@ -1520,7 +1619,13 @@ export function scanBotSensors(bot, dt) {
     if (bot.visionScanThrottle <= 0) {
         bot.visionScanThrottle = bot.targetEnemy ? 0.06 : 0.10;
 
-        const enemies = (bot.team === "CT") ? world.livingT : world.livingCT;
+        const baseEnemies = (bot.team === "CT") ? world.livingT : world.livingCT;
+        const enemyClones = (apocalypseState.clones || []).filter(
+            c => c && !c.isDead && !c.fadingOut && c.team !== bot.team
+        );
+        const enemies = enemyClones.length > 0 ? [...baseEnemies, ...enemyClones] : baseEnemies;
+        const sixthSenseActive = (apocalypseState.sixthSenseUntilByTeam?.[bot.team] || 0) > world.gameTime;
+
         let priorityEnemy = null;
         let closestEnemy = null;
         let bestThreatScore = -Infinity;
@@ -1531,7 +1636,7 @@ export function scanBotSensors(bot, dt) {
 
         for (let i = 0; i < enemies.length; i++) {
             const enemy = enemies[i];
-            if (!enemy || enemy.isDead || bot.blindTimer > 1.2) continue;
+            if (!enemy || enemy.isDead || enemy.fadingOut || bot.blindTimer > 1.2) continue;
 
             const d = Math.hypot(enemy.x - bot.x, enemy.y - bot.y);
 
@@ -1576,7 +1681,7 @@ export function scanBotSensors(bot, dt) {
                     showAnnouncerBanner("RADIO", `${bot.name}: ENEMY SPOTTED!`, bot.team);
                 }
 
-                if (bot.team === "CT" && enemy.hasC4 && c4State.ctSeenDropped && !c4State.ctSeenRecovered) {
+                if (!enemy.isApocalypseClone && bot.team === "CT" && enemy.hasC4 && c4State.ctSeenDropped && !c4State.ctSeenRecovered) {
                     c4State.ctSeenRecovered = true;
                     c4State.ctSeenDropped = false;
                     audio.announce("Bomb recovered", "CT");
@@ -1587,14 +1692,16 @@ export function scanBotSensors(bot, dt) {
                 if (sawFireshot) {
                     smokeEnemyTarget = true;
                     smokeCueType = 'firing_trace';
-                    const fuzzed = getFuzzedAcousticPos(enemy.x, enemy.y, 85);
-                    bot.lastHeardSound = {
-                        x: fuzzed.x,
-                        y: fuzzed.y,
-                        shooter: enemy,
-                        time: world.gameTime,
-                        type: 'firing_trace'
-                    };
+                    if (!hasHigherPriorityCloseFootstep(bot, d, enemy)) {
+                        const fuzzed = getFuzzedAcousticPos(enemy.x, enemy.y, 85);
+                        bot.lastHeardSound = {
+                            x: fuzzed.x,
+                            y: fuzzed.y,
+                            shooter: enemy,
+                            time: world.gameTime,
+                            type: 'firing_trace'
+                        };
+                    }
                 }
             }
         }
@@ -1604,7 +1711,8 @@ export function scanBotSensors(bot, dt) {
         if (visibleSmokeSpark) {
             smokeEnemyTarget = true;
             smokeCueType = 'smoke_spark';
-            if (visibleSmokeSpark.directVisual) {
+            if (visibleSmokeSpark.directVisual &&
+                !hasHigherPriorityCloseFootstep(bot, visibleSmokeSpark.dist, visibleSmokeSpark.shooter)) {
                 const approxAudio = getFuzzedAcousticPos(
                     visibleSmokeSpark.x,
                     visibleSmokeSpark.y,
