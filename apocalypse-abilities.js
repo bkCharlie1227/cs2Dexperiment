@@ -22,7 +22,6 @@
     rnd,
     normalizeAngle,
     audio,
-    showAnnouncerBanner,
     getEquippedSkinId
 } from './state.js';
 import {
@@ -400,13 +399,6 @@ export function ensureBotApocalypseAbilities(bot) {
     }
 
     playApocalypseCastSound(abilityKey);
-
-    if (caster === world.player || caster.team === world.playerTeam) {
-        showAnnouncerBanner(`天啟異能：${meta.name}`, `${caster.name} 啟動了 ${meta.name}!`, caster.team);
-    } else if (abilityKey === APOCALYPSE_ABILITIES.SIXTH_SENSE) {
-        showAnnouncerBanner("敵方啟動 第六感", "你的位置已被敵方揭示 3 秒!", world.playerTeam);
-    }
-
     return true;
 }
 
@@ -1022,111 +1014,6 @@ export function updateApocalypseRuntime(dt) {
         ctx.textAlign = "center";
         const enemyTag = cl.owner?.isBot ? `${cl.name} [${cl.archetype}]` : cl.name;
         const tag = !isEnemyClone ? `${cl.name} [分身]` : enemyTag;
-        ctx.fillText(tag, cl.x, cl.y - 32);
-        ctx.restore();
-    }
-}
-    const clones = apocalypseState.clones || [];
-    if (clones.length === 0) return;
-
-    for (let i = 0; i < clones.length; i++) {
-        const cl = clones[i];
-        if (!cl || cl.isDead || cl.fadeAlpha <= 0.01) continue;
-
-        const isEnemyClone = cl.team !== viewerTeam && !(player && player.isDead);
-        const visible = !isEnemyClone ||
-            (isPointVisibleToTeam(cl.x, cl.y, viewerTeam) && (!canViewerSeeFn || canViewerSeeFn(activeFocus, cl.x, cl.y, cl)));
-        if (!visible) continue;
-
-        const smokeFade = (isEnemyClone && world.smokeVisionFactor > 0.01)
-            ? Math.max(0.0, 1.0 - world.smokeVisionFactor)
-            : 1.0;
-        const alpha = cl.fadeAlpha * smokeFade;
-        if (alpha <= 0.01) continue;
-
-        const isCT = cl.team === "CT";
-        const isGoldClone = isGoldApexBot(cl.owner);
-        ctx.save();
-        ctx.globalAlpha = alpha;
-        ctx.translate(cl.x, cl.y);
-        ctx.rotate(cl.angle || 0);
-
-        // Match Gold Apex aura on enemy gold bot clones so the decoy stays convincing
-        if (isGoldClone) {
-            const goldPulse = 0.5 + 0.5 * Math.sin(world.gameTime * 3.8);
-            const auraR = (TORSO_RADIUS + 17) * (0.97 + goldPulse * 0.06);
-            const auraGrad = ctx.createRadialGradient(0, 0, 10, 0, 0, auraR);
-            auraGrad.addColorStop(0.0, "rgba(254, 240, 138, 0.42)");
-            auraGrad.addColorStop(0.45, "rgba(234, 179, 8, 0.24)");
-            auraGrad.addColorStop(0.78, "rgba(217, 119, 6, 0.08)");
-            auraGrad.addColorStop(1.0, "rgba(217, 119, 6, 0.0)");
-            ctx.fillStyle = auraGrad;
-            ctx.beginPath();
-            ctx.arc(0, 0, auraR, 0, Math.PI * 2);
-            ctx.fill();
-
-            ctx.strokeStyle = "rgba(250, 204, 21, 0.58)";
-            ctx.lineWidth = 1.6;
-            ctx.beginPath();
-            ctx.arc(0, 0, (TORSO_RADIUS + 4.5) * (0.97 + goldPulse * 0.06), 0, Math.PI * 2);
-            ctx.stroke();
-        }
-
-        // Subtle purple rim visible to caster's team only; enemies see an authentic decoy
-        if (!isEnemyClone) {
-            ctx.strokeStyle = "rgba(192, 132, 252, 0.75)";
-            ctx.lineWidth = 2.0;
-            ctx.setLineDash([4, 3]);
-            ctx.beginPath();
-            ctx.arc(0, 0, TORSO_RADIUS + 4, 0, Math.PI * 2);
-            ctx.stroke();
-            ctx.setLineDash([]);
-        }
-
-        ctx.fillStyle = isGoldClone ? "#a16207" : (isCT ? "#1e3a8a" : "#7f1d1d");
-        ctx.strokeStyle = "#09090b";
-        ctx.lineWidth = 1.6;
-        ctx.beginPath();
-        ctx.arc(0, 0, TORSO_RADIUS, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-
-        ctx.fillStyle = isGoldClone ? "#eab308" : (isCT ? "#2563eb" : "#b91c1c");
-        ctx.beginPath();
-        if (ctx.roundRect) {
-            ctx.roundRect(-8, -10, 16, 20, 4);
-        } else {
-            ctx.rect(-8, -10, 16, 20);
-        }
-        ctx.fill();
-
-        ctx.fillStyle = isGoldClone ? (cl.hasHelmet ? "#ca8a04" : "#fef08a") : (cl.hasHelmet ? "#475569" : "#fbcfe8");
-        ctx.strokeStyle = "#09090b";
-        ctx.lineWidth = 1.5;
-        ctx.beginPath();
-        ctx.arc(HEAD_OFFSET, 0, HEAD_RADIUS, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-
-        if (cl.hasHelmet) {
-            ctx.fillStyle = "#1e293b";
-            ctx.fillRect(HEAD_OFFSET + 2, -3.5, 3, 7);
-        }
-
-        ctx.restore();
-
-        ctx.save();
-        ctx.globalAlpha = alpha;
-        if (cl.health < 100) {
-            ctx.fillStyle = "rgba(0, 0, 0, 0.6)";
-            ctx.fillRect(cl.x - 20, cl.y - 28, 40, 5);
-            ctx.fillStyle = isGoldClone ? "#facc15" : (isCT ? "#60a5fa" : "#f87171");
-            ctx.fillRect(cl.x - 20, cl.y - 28, (cl.health / 100) * 40, 5);
-        }
-        ctx.font = "bold 10px sans-serif";
-        ctx.fillStyle = isGoldClone ? "#fde047" : (isCT ? "#93c5fd" : "#fca5a5");
-        ctx.textAlign = "center";
-        const tag = !isEnemyClone ? `${cl.name} [分身]` : `${cl.name} [${cl.archetype}]`;
         ctx.fillText(tag, cl.x, cl.y - 32);
         ctx.restore();
     }
