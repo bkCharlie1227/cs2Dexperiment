@@ -2430,9 +2430,9 @@ export function evaluateCTDefuseTactic(bot, closestEnemy, priorityEnemy) {
 /* ==========================================================================
    PHYSICS UTILITY SOLVER & SQUAD DECONFLICTION
    ========================================================================== */
-function getWallBankCandidateAngles(bot, desiredX, desiredY) {
+   function getWallBankCandidateAngles(bot, desiredX, desiredY) {
     const bankAngles = [];
-    const rayCount = 24;
+    const rayCount = 16;
     const muzzleOffset = (bot.radius || TORSO_RADIUS) + 6;
     const baseAngle = Math.atan2(desiredY - bot.y, desiredX - bot.x);
 
@@ -2488,11 +2488,15 @@ function getWallBankCandidateAngles(bot, desiredX, desiredY) {
         if (checkWallCollision(bounceOffX, bounceOffY, 6)) continue;
         if (!getMapLineOfSight(bounceOffX, bounceOffY, desiredX, desiredY)) continue;
 
-        if (!bankAngles.some(prev => Math.abs(normalizeAngle(prev - bankAng)) < 0.09)) {
+        if (!bankAngles.some(prev => Math.abs(normalizeAngle(prev - bankAng)) < 0.14)) {
             bankAngles.push(bankAng);
         }
     }
 
+    if (bankAngles.length > 5) {
+        bankAngles.sort((a, b) => Math.abs(normalizeAngle(a - baseAngle)) - Math.abs(normalizeAngle(b - baseAngle)));
+        bankAngles.length = 5;
+    }
     return bankAngles;
 }
 
@@ -2500,8 +2504,16 @@ export function solveBotUtilityThrow(bot, wepKey, desiredX, desiredY, maxError =
     const wep = WEAPONS[wepKey];
     if (!bot || !wep || wep.category !== "grenade") return null;
 
+    // Spread heavy trajectory rollouts across frames so simultaneous team utility flushes never stutter
+    if (world._utilSolveTick !== world.gameTime) {
+        world._utilSolveTick = world.gameTime;
+        world._utilSolveCount = 0;
+    }
+    if ((world._utilSolveCount || 0) >= 8) return null;
+    world._utilSolveCount++;
+
     const baseAngle = Math.atan2(desiredY - bot.y, desiredX - bot.x);
-    const angleOffsets = [0, -0.14, 0.14, -0.28, 0.28, -0.45, 0.45, -0.65, 0.65, -0.88, 0.88];
+    const angleOffsets = [0, -0.18, 0.18, -0.38, 0.38, -0.64, 0.64];
     const powerModes = [false, true];
     const teammates = bot.team === "CT" ? world.livingCT : world.livingT;
     const hasDirectTargetLOS = getMapLineOfSight(bot.x, bot.y, desiredX, desiredY);
@@ -2581,13 +2593,15 @@ export function solveBotUtilityThrow(bot, wepKey, desiredX, desiredY, maxError =
     for (let i = 0; i < angleOffsets.length; i++) {
         const offset = angleOffsets[i];
         evaluateAngle(baseAngle + offset, false, Math.abs(offset) * 18);
+        if (bestSolution && bestSolution.error <= 28) break;
     }
 
     // Use wall-bank reflections when the target is behind cover or no direct throw landed cleanly
-    if (!hasDirectTargetLOS || !bestSolution || bestSolution.error > 40) {
+    if (!hasDirectTargetLOS || !bestSolution || bestSolution.error > 42) {
         const bankAngles = getWallBankCandidateAngles(bot, desiredX, desiredY);
         for (let b = 0; b < bankAngles.length; b++) {
             evaluateAngle(bankAngles[b], true, 24);
+            if (bestSolution && bestSolution.error <= 36) break;
         }
     }
 
@@ -4613,13 +4627,18 @@ function tryLearnedUtilityLineup(bot, roundElapsed) {
 }
 
 export function tryExecuteTacticalUtility(bot, dt, closestEnemy) {
-    if (bot.pendingUtilityThrow) return false;
+    if (bot.pendingUtilityThrow || bot.postThrowHoldState) return false;
     if ((bot.blindTimer || 0) > 0.65) return false;
     if (isNearSpawn(bot.x, bot.y)) return false;
     if (bot.executePhase === "PLANT_LOCK") return false;
     if (world.gameTime - (bot.lastUtilityThrowTime || -99) < 1.65) return false;
     if (!bot.hasSmoke && !bot.hasHE && !bot.hasFlash && !bot.hasMolotov) return false;
     if (!closestEnemy && hasUrgentCloseAudioThreat(bot, 320, 0.95)) return false;
+
+    // Immediate bomb-defuse smoke bypasses search throttle; all other utility scans stagger at ~3 Hz per bot
+    if (trySmokeDefuse(bot)) return true;
+    if ((bot.utilitySearchCooldown || 0) > 0) return false;
+    bot.utilitySearchCooldown = 0.26 + rnd() * 0.14;
 
     const roundElapsed = getRoundElapsed();
     const fastExecute = bot.team === "T" && isTFastExecuteActive(bot.assignedSite || "A");
@@ -4814,6 +4833,10 @@ export function tryExecuteTacticalUtility(bot, dt, closestEnemy) {
                 aimX = cornerTarget.x;
                 aimY = cornerTarget.y;
             } else {
+                // Euclidean distance is a strict lower bound on walkable path length — skip A* if already > 560px
+                if (Math.hypot(rawThreatX - bot.x, rawThreatY - bot.y) > 560) {
+                    return false;
+                }
                 // No valid corner toss opening onto the threat -> only allow if enemy is actually nearby along walkable path
                 const pathToSound = findGridPath(bot.x, bot.y, rawThreatX, rawThreatY, bot);
                 const pts = [{ x: bot.x, y: bot.y }, ...pathToSound];
