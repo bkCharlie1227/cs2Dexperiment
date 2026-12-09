@@ -22,7 +22,8 @@
     rnd,
     normalizeAngle,
     audio,
-    showAnnouncerBanner
+    showAnnouncerBanner,
+    getEquippedSkinId
 } from './state.js';
 import {
     checkWallCollision,
@@ -100,9 +101,14 @@ export function enforceHunterAWPCap(entity, now = world.gameTime) {
 /* ==========================================================================
    SHADOW CLONE ENTITY (100 HP / 100 ARMOR, MOVES, SHARES VISION, NO KILLS)
    ========================================================================== */
-function createShadowClone(owner, spawnX, spawnY, moveAngle) {
+   function createShadowClone(owner, spawnX, spawnY, moveAngle) {
     const wepKey = owner.getEquippedKey ? owner.getEquippedKey() : (owner.primaryKey || owner.secondaryKey || "USP");
     const duration = APOCALYPSE_ABILITY_META.SHADOW_CLONE.duration ?? 3.0;
+    const clonedSkins = owner.activeWeaponSkins ? { ...owner.activeWeaponSkins } : {};
+    if (owner === world.player && wepKey && !clonedSkins[wepKey]) {
+        const eqSkin = getEquippedSkinId(wepKey);
+        if (eqSkin) clonedSkins[wepKey] = eqSkin;
+    }
 
     return {
         id: ++nextCloneId,
@@ -122,6 +128,7 @@ function createShadowClone(owner, spawnX, spawnY, moveAngle) {
         health: 100,
         armor: 100,
         hasHelmet: true,
+        hasC4: Boolean(owner.hasC4 && !c4State.isPlanted),
         isDead: false,
         fadingOut: false,
         fadeAlpha: 1.0,
@@ -133,10 +140,12 @@ function createShadowClone(owner, spawnX, spawnY, moveAngle) {
         isSilentWalking: false,
         isScoped: false,
         scopeLevel: 0,
+        stanceProgress: owner.stanceProgress || 0,
+        lastShotTime: -99,
         visionScanThrottle: 0,
         turnTimer: 0.45 + rnd() * 0.55,
         equippedKey: wepKey,
-        activeWeaponSkins: owner.activeWeaponSkins ? { ...owner.activeWeaponSkins } : {},
+        activeWeaponSkins: clonedSkins,
         getEquippedKey() {
             return this.equippedKey || "USP";
         },
@@ -958,7 +967,65 @@ export function updateApocalypseRuntime(dt) {
 /* ==========================================================================
    VISUAL RENDERERS (CLONES, AURAS & SIXTH SENSE RED ▲ + YELLOW ! IN SMOKE)
    ========================================================================== */
-export function renderApocalypseClones(ctx, activeFocus, viewerTeam, player, canViewerSeeFn) {
+   export function renderApocalypseClones(ctx, activeFocus, viewerTeam, player, canViewerSeeFn, renderRigFn = null) {
+    const clones = apocalypseState.clones || [];
+    if (clones.length === 0) return;
+
+    for (let i = 0; i < clones.length; i++) {
+        const cl = clones[i];
+        if (!cl || cl.isDead || cl.fadeAlpha <= 0.01) continue;
+
+        const isEnemyClone = cl.team !== viewerTeam && !(player && player.isDead);
+        const visible = !isEnemyClone ||
+            (isPointVisibleToTeam(cl.x, cl.y, viewerTeam) && (!canViewerSeeFn || canViewerSeeFn(activeFocus, cl.x, cl.y, cl)));
+        if (!visible) continue;
+
+        const smokeFade = (isEnemyClone && world.smokeVisionFactor > 0.01)
+            ? Math.max(0.0, 1.0 - world.smokeVisionFactor)
+            : 1.0;
+        const alpha = cl.fadeAlpha * smokeFade;
+        if (alpha <= 0.01) continue;
+
+        const isCT = cl.team === "CT";
+        const isGoldClone = isGoldApexBot(cl.owner);
+
+        // Subtle purple rim visible to caster's team only; enemies see a 100% authentic operative rig
+        const drawFriendlyRim = !isEnemyClone
+            ? (rCtx, torsoR) => {
+                rCtx.strokeStyle = "rgba(192, 132, 252, 0.75)";
+                rCtx.lineWidth = 2.0;
+                rCtx.setLineDash([4, 3]);
+                rCtx.beginPath();
+                rCtx.arc(0, 0, torsoR + 4, 0, Math.PI * 2);
+                rCtx.stroke();
+                rCtx.setLineDash([]);
+            }
+            : null;
+
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        if (typeof renderRigFn === "function") {
+            renderRigFn(ctx, cl, cl.angle || 0, isGoldClone, cl.x, cl.y, drawFriendlyRim);
+        }
+        ctx.restore();
+
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        if (cl.health < 100) {
+            ctx.fillStyle = "rgba(0, 0, 0, 0.6)";
+            ctx.fillRect(cl.x - 20, cl.y - 28, 40, 5);
+            ctx.fillStyle = isGoldClone ? "#facc15" : (isCT ? "#60a5fa" : "#f87171");
+            ctx.fillRect(cl.x - 20, cl.y - 28, (cl.health / 100) * 40, 5);
+        }
+        ctx.font = "bold 10px sans-serif";
+        ctx.fillStyle = isGoldClone ? "#fde047" : (isCT ? "#93c5fd" : "#fca5a5");
+        ctx.textAlign = "center";
+        const enemyTag = cl.owner?.isBot ? `${cl.name} [${cl.archetype}]` : cl.name;
+        const tag = !isEnemyClone ? `${cl.name} [分身]` : enemyTag;
+        ctx.fillText(tag, cl.x, cl.y - 32);
+        ctx.restore();
+    }
+}
     const clones = apocalypseState.clones || [];
     if (clones.length === 0) return;
 
@@ -1203,91 +1270,133 @@ export function renderSixthSenseOverlay(ctx, viewerTeam, player, screenWidth, sc
     if (!isApocalypseMode()) return;
     const now = world.gameTime;
     const teamUntil = apocalypseState.sixthSenseUntilByTeam?.[viewerTeam] || 0;
-    const isSpectator = Boolean(player && player.isDead);
     const otherTeam = viewerTeam === "CT" ? "T" : "CT";
+    const enemyUntil = apocalypseState.sixthSenseUntilByTeam?.[otherTeam] || 0;
+    const isSpectator = Boolean(player && player.isDead);
+    const zoom = (Number.isFinite(world.cameraZoom) && world.cameraZoom > 0.01) ? world.cameraZoom : 1.0;
+    const FADE_OUT_SEC = 0.85;
+
+    // 1. Casting Team View: reveal opponents with sonar ring + red ▲ / yellow !
     const activeTeam = teamUntil > now
         ? viewerTeam
-        : (isSpectator && (apocalypseState.sixthSenseUntilByTeam?.[otherTeam] || 0) > now ? otherTeam : null);
+        : (isSpectator && enemyUntil > now ? otherTeam : null);
 
-        if (!activeTeam) return;
+    if (activeTeam) {
+        const activeUntil = apocalypseState.sixthSenseUntilByTeam?.[activeTeam] || 0;
+        const remaining = activeUntil - now;
+        if (remaining > 0) {
+            const rawFade = remaining < FADE_OUT_SEC ? Math.max(0, remaining / FADE_OUT_SEC) : 1.0;
+            const fadeAlpha = rawFade * rawFade * (3 - 2 * rawFade);
+            const enemies = activeTeam === "CT" ? (world.livingT || []) : (world.livingCT || []);
 
-    const activeUntil = apocalypseState.sixthSenseUntilByTeam?.[activeTeam] || 0;
-    const remaining = activeUntil - now;
-    if (remaining <= 0) return;
+            if (fadeAlpha > 0.01 && enemies.length > 0) {
+                const fadeScale = 0.82 + 0.18 * fadeAlpha;
+                const fadeLift = -6 * (1 - fadeAlpha);
+                const pulse = (0.5 + 0.5 * Math.sin(now * 12)) * fadeAlpha;
 
-    // Smooth cubic fade-out across the final 0.85s of the 3.0s reveal
-    const FADE_OUT_SEC = 0.85;
-    const rawFade = remaining < FADE_OUT_SEC ? Math.max(0, remaining / FADE_OUT_SEC) : 1.0;
-    const fadeAlpha = rawFade * rawFade * (3 - 2 * rawFade);
-    if (fadeAlpha <= 0.01) return;
+                ctx.save();
+                ctx.setTransform(1, 0, 0, 1, 0, 0);
+                ctx.globalAlpha = fadeAlpha;
 
-    const fadeScale = 0.82 + 0.18 * fadeAlpha;
-    const fadeLift = -6 * (1 - fadeAlpha);
+                for (let i = 0; i < enemies.length; i++) {
+                    const enemy = enemies[i];
+                    if (!enemy || enemy.isDead) continue;
 
-    const enemies = activeTeam === "CT" ? (world.livingT || []) : (world.livingCT || []);
-    if (enemies.length === 0) return;
+                    const sx = (enemy.x - world.cameraX - screenWidth / 2) * zoom + screenWidth / 2;
+                    const sy = (enemy.y - world.cameraY - screenHeight / 2) * zoom + screenHeight / 2;
+                    if (sx < -60 || sx > screenWidth + 60 || sy < -60 || sy > screenHeight + 60) continue;
 
-    const zoom = (Number.isFinite(world.cameraZoom) && world.cameraZoom > 0.01) ? world.cameraZoom : 1.0;
-    const pulse = (0.5 + 0.5 * Math.sin(now * 12)) * fadeAlpha;
+                    const inSmoke = isInsideSmoke(enemy.x, enemy.y, 12);
+                    const triSize = ((inSmoke ? 17 : 13) + pulse * 2.5) * fadeScale;
 
-    ctx.save();
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.globalAlpha = fadeAlpha;
+                    ctx.save();
+                    ctx.translate(sx, sy);
 
-    for (let i = 0; i < enemies.length; i++) {
-        const enemy = enemies[i];
-        if (!enemy || enemy.isDead) continue;
+                    // Pulsing crimson sonar ring around revealed opponent
+                    ctx.strokeStyle = `rgba(239, 68, 68, ${(0.45 + 0.45 * pulse).toFixed(2)})`;
+                    ctx.lineWidth = inSmoke ? 2.4 : 1.8;
+                    ctx.beginPath();
+                    ctx.arc(0, 0, (TORSO_RADIUS + 7) * zoom + pulse * 4, 0, Math.PI * 2);
+                    ctx.stroke();
 
-        const sx = (enemy.x - world.cameraX - screenWidth / 2) * zoom + screenWidth / 2;
-        const sy = (enemy.y - world.cameraY - screenHeight / 2) * zoom + screenHeight / 2;
-        if (sx < -60 || sx > screenWidth + 60 || sy < -60 || sy > screenHeight + 60) continue;
+                    // Red warning triangle (▲) with yellow exclamation mark (!)
+                    const triCenterY = (inSmoke ? -6 : -24 * zoom) + fadeLift;
+                    ctx.translate(0, triCenterY);
 
-        const inSmoke = isInsideSmoke(enemy.x, enemy.y, 12);
-        const triSize = ((inSmoke ? 17 : 13) + pulse * 2.5) * fadeScale;
+                    ctx.beginPath();
+                    ctx.moveTo(0, -triSize);
+                    ctx.lineTo(triSize * 0.92, triSize * 0.72);
+                    ctx.lineTo(-triSize * 0.92, triSize * 0.72);
+                    ctx.closePath();
 
-        ctx.save();
-        ctx.translate(sx, sy);
+                    ctx.fillStyle = inSmoke ? "rgba(220, 38, 38, 0.94)" : "rgba(220, 38, 38, 0.80)";
+                    ctx.fill();
+                    ctx.strokeStyle = inSmoke ? "#facc15" : "#fecaca";
+                    ctx.lineWidth = inSmoke ? 2.2 : 1.6;
+                    ctx.stroke();
 
-        // Pulsing crimson sonar ring around revealed opponent
-        ctx.strokeStyle = `rgba(239, 68, 68, ${(0.45 + 0.45 * pulse).toFixed(2)})`;
-        ctx.lineWidth = inSmoke ? 2.4 : 1.8;
-        ctx.beginPath();
-        ctx.arc(0, 0, (TORSO_RADIUS + 7) * zoom + pulse * 4, 0, Math.PI * 2);
-        ctx.stroke();
+                    ctx.fillStyle = "#fde047";
+                    ctx.font = inSmoke ? "900 17px 'Inter', sans-serif" : "900 12px 'Inter', sans-serif";
+                    ctx.textAlign = "center";
+                    ctx.textBaseline = "middle";
+                    ctx.fillText("!", 0, 1);
 
-        // Red warning triangle (▲) with yellow exclamation mark (!)
-        const triCenterY = (inSmoke ? -6 : -24 * zoom) + fadeLift;
-        ctx.translate(0, triCenterY);
+                    if (inSmoke) {
+                        ctx.font = "900 9px 'Share Tech Mono', monospace";
+                        ctx.fillStyle = "#fef08a";
+                        ctx.strokeStyle = "rgba(0, 0, 0, 0.9)";
+                        ctx.lineWidth = 2.5;
+                        ctx.strokeText("SMOKE", 0, triSize + 9);
+                        ctx.fillText("SMOKE", 0, triSize + 9);
+                    }
 
-        ctx.beginPath();
-        ctx.moveTo(0, -triSize);
-        ctx.lineTo(triSize * 0.92, triSize * 0.72);
-        ctx.lineTo(-triSize * 0.92, triSize * 0.72);
-        ctx.closePath();
+                    ctx.restore();
+                }
 
-        ctx.fillStyle = inSmoke ? "rgba(220, 38, 38, 0.94)" : "rgba(220, 38, 38, 0.80)";
-        ctx.fill();
-        ctx.strokeStyle = inSmoke ? "#facc15" : "#fecaca";
-        ctx.lineWidth = inSmoke ? 2.2 : 1.6;
-        ctx.stroke();
-
-        ctx.fillStyle = "#fde047";
-        ctx.font = inSmoke ? "900 17px 'Inter', sans-serif" : "900 12px 'Inter', sans-serif";
-        ctx.textAlign = "center";
-        ctx.textBaseline = "middle";
-        ctx.fillText("!", 0, 1);
-
-        if (inSmoke) {
-            ctx.font = "900 9px 'Share Tech Mono', monospace";
-            ctx.fillStyle = "#fef08a";
-            ctx.strokeStyle = "rgba(0, 0, 0, 0.9)";
-            ctx.lineWidth = 2.5;
-            ctx.strokeText("SMOKE", 0, triSize + 9);
-            ctx.fillText("SMOKE", 0, triSize + 9);
+                ctx.restore();
+            }
         }
-
-        ctx.restore();
     }
 
-    ctx.restore();
+    // 2. Exposed Target View: draw pulsing crimson sonar circle at feet of viewer's team while revealed by enemy Sixth Sense
+    if (!isSpectator && enemyUntil > now) {
+        const expRem = enemyUntil - now;
+        const rawExpFade = expRem < FADE_OUT_SEC ? Math.max(0, expRem / FADE_OUT_SEC) : 1.0;
+        const expFadeAlpha = rawExpFade * rawExpFade * (3 - 2 * rawExpFade);
+        const exposedAllies = viewerTeam === "CT" ? (world.livingCT || []) : (world.livingT || []);
+
+        if (expFadeAlpha > 0.01 && exposedAllies.length > 0) {
+            const expPulse = (0.5 + 0.5 * Math.sin(now * 12)) * expFadeAlpha;
+
+            ctx.save();
+            ctx.setTransform(1, 0, 0, 1, 0, 0);
+            ctx.globalAlpha = expFadeAlpha;
+
+            for (let i = 0; i < exposedAllies.length; i++) {
+                const ally = exposedAllies[i];
+                if (!ally || ally.isDead) continue;
+
+                const sx = (ally.x - world.cameraX - screenWidth / 2) * zoom + screenWidth / 2;
+                const sy = (ally.y - world.cameraY - screenHeight / 2) * zoom + screenHeight / 2;
+                if (sx < -60 || sx > screenWidth + 60 || sy < -60 || sy > screenHeight + 60) continue;
+
+                const ringR = (TORSO_RADIUS + 7) * zoom + expPulse * 4;
+                ctx.strokeStyle = `rgba(239, 68, 68, ${(0.55 + 0.40 * expPulse).toFixed(2)})`;
+                ctx.lineWidth = 2.2;
+                ctx.beginPath();
+                ctx.arc(sx, sy, ringR, 0, Math.PI * 2);
+                ctx.stroke();
+
+                ctx.strokeStyle = `rgba(250, 204, 21, ${(0.28 + 0.28 * expPulse).toFixed(2)})`;
+                ctx.lineWidth = 1.2;
+                ctx.setLineDash([5, 4]);
+                ctx.beginPath();
+                ctx.arc(sx, sy, ringR + 4.5, 0, Math.PI * 2);
+                ctx.stroke();
+                ctx.setLineDash([]);
+            }
+
+            ctx.restore();
+        }
+    }
 }
