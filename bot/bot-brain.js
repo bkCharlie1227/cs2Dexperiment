@@ -9683,7 +9683,9 @@ export function updateBotAI(bot, dt) {
             bot.isPatrolling = false;
             destinationPos = { x: c4State.plantX, y: c4State.plantY };
         }
-    } else if (awpThreat && awpThreat.dist <= 780 && !isUnarmedC4Carrier && !isSoloTClutch && !isTClockUnder20s && !isTSideLaneDistraction(bot, awpThreat)) {
+    } else if (awpThreat && awpThreat.dist <= 780 && !isUnarmedC4Carrier && !isSoloTClutch && !isTClockUnder20s &&
+        (!isTPlantPriority || (tTargetSiteRect && Math.hypot(awpThreat.x - tTargetSiteRect.safeSpot.x, awpThreat.y - tTargetSiteRect.safeSpot.y) <= 480)) &&
+        !isTSideLaneDistraction(bot, awpThreat)) {
         const teammates = bot.team === "CT" ? world.livingCT : world.livingT;
         const postPlantDistantAWP = c4State.isPlanted && bot.team === "T" &&
             Math.hypot(awpThreat.x - c4State.plantX, awpThreat.y - c4State.plantY) > 620;
@@ -10437,7 +10439,14 @@ export function updateBotAI(bot, dt) {
     }
 
     // 6E. Dynamic Squad Coordinator Orders (Pre-Fires, Pinches & AWP Overwatch)
-    if (!destinationPos && !isUnarmedC4Carrier && bot.tacticalOrder && world.gameTime < bot.tacticalOrder.expiresAt) {
+    const skipOffSiteOrderForPlant = Boolean(
+        isTPlantPriority &&
+        bot.tacticalOrder &&
+        ["FLANK_PINCH", "SUPPRESS_COVER", "PROBE_PREFIRE", "CONTAIN_UTILITY"].includes(bot.tacticalOrder.role) &&
+        (!bot.tacticalOrder.focusPos || !tTargetSiteRect ||
+            Math.hypot(bot.tacticalOrder.focusPos.x - tTargetSiteRect.safeSpot.x, bot.tacticalOrder.focusPos.y - tTargetSiteRect.safeSpot.y) > 460)
+    );
+    if (!destinationPos && !isUnarmedC4Carrier && !skipOffSiteOrderForPlant && bot.tacticalOrder && world.gameTime < bot.tacticalOrder.expiresAt) {
         const order = bot.tacticalOrder;
 
         if (order.role === "SITE_PLANT_ESCORT") {
@@ -10916,6 +10925,11 @@ export function updateBotAI(bot, dt) {
                 if (bot.team === "CT") return shouldCTBotSupport(bot, s);
                 if (s.victim === bot || isUnarmedC4Carrier || isTDisengaging) return false;
                 const sigPos = s.approxPos || s.enemyPos;
+                if (isTPlantPriority && tTargetSiteRect &&
+                    !isInsideExpandedSite(sigPos.x, sigPos.y, tTargetSiteRect) &&
+                    Math.hypot(sigPos.x - tTargetSiteRect.safeSpot.x, sigPos.y - tTargetSiteRect.safeSpot.y) > 460) {
+                    return false;
+                }
                 const dSig = Math.hypot(sigPos.x - bot.x, sigPos.y - bot.y);
                 const isCloseFatalOrNearbyFight = (matchState.roundTimer || 0) > 20.0 &&
                     ((s.isFatalCall && dSig <= 560) || dSig <= 420);
