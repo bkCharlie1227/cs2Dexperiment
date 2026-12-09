@@ -7174,7 +7174,6 @@ export function executeTRotation(newStratKey, reasonLabel = "DEFENSE DETECTED", 
         bot.currentPath = firstPt ? findGridPath(bot.x, bot.y, firstPt.x, firstPt.y, bot) : [];
     });
 }
-}
 
 export function deployAntiAWPFlash(bot, threatX, threatY) {
     if (!bot.hasFlash) return false;
