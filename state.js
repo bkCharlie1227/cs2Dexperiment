@@ -213,11 +213,11 @@ export const APOCALYPSE_ABILITY_META = {
         name: "腎上腺素",
         enName: "ADRENALINE",
         defaultTitle: "ENTRY",
-        duration: 2.0,
+        duration: 2.5,
         killExtendSec: 0.5,
-        speedMult: 1.25,
+        speedMult: 1.50,
         color: "#38bdf8",
-        desc: "跑速增加25%，持續2秒，持續期間擊殺延長0.5秒"
+        desc: "跑速增加50%並免疫中彈減速，持續2秒，持續期間擊殺延長0.5秒"
     },
     PRIME_UTILITY: {
         key: "PRIME_UTILITY",
