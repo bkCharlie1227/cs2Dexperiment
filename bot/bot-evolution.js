@@ -8,7 +8,18 @@
    3. Individual Play: Range Micro + Emergent Rules + Reload Timing + Spatial Spots
    Paired with Silent Self-Reflection (System 2)
    ========================================================================== */
-import { world, matchState, c4State, getDifficultyConfig, rnd } from '../state.js';
+   import {
+    world,
+    matchState,
+    c4State,
+    getDifficultyConfig,
+    rnd,
+    APOCALYPSE_ABILITIES,
+    TITLE_ABILITY_MAP,
+    apocalypseState,
+    isApocalypseMode,
+    registerGoldApexResolver
+} from '../state.js';
 import { T_STRATEGIES, CT_STRATEGIES } from '../js-map-physics/dedust2map.js';
 import { checkWallCollision, getMapLineOfSight, isInsideSmoke } from '../js-map-physics/map-physics.js';
 import { WEAPONS } from '../combat-match/weapon-behavior.js';
@@ -77,9 +88,11 @@ const VALID_T_STRATS = () => {
 const VALID_CT_STRATS = () => Object.keys(CT_STRATEGIES || {});
 const PEEK_STYLES = ['JIGGLE_INFO', 'SHOULDER_BAIT', 'SLICE_BURST', 'WIDE_SWING'];
 const SMOKE_BAIT_MODES = ['HIDE_IN_SMOKE', 'DECOY_OUTSIDE', 'EVAC_ON_ALLY_DEATH'];
+const T_SMOKE_BREAK_STYLES = ['FLASH_POP_SPLIT', 'FAST_SWARM_BREAK', 'INSTANT_PIVOT'];
 const SMOKE_HE_OFFSET_MODES = ['DIRECT', 'EXIT_LEAD'];
 const SMOKE_MOLLY_RIM_MODES = ['CUTOFF_RETREAT', 'BLOCK_PUSH'];
 const SMOKE_SHOOT_ACTIONS = ['SPRAY_SPARK', 'HOLD_EDGE_SILENT', 'UTILITY_THEN_HOLD'];
+const SMOKE_HIT_REACTION_MODES = ['SILENT_EVADE_COVER', 'STRAFE_RETURN_BURST', 'COUNTER_PUSH_OUT', 'LATERAL_REANCHOR'];
 
 const T_CALL_STYLES = ['FLASH_FLOOD', 'SYNC_PINCER', 'FAKE_AND_HIT', 'LURK_SPLIT'];
 const CT_FORMATIONS = ['BALANCED', 'STACK_A', 'STACK_B', 'MID_CRUNCH'];
@@ -567,10 +580,14 @@ function makeDefaultSmokeBlindSpray() {
             smokeStepMaxDist: 320,
             smokeStepWaitSec: 0.28,
             smokeNoShootRiskBias: 0.30,
+            hitReactionMode: 'STRAFE_RETURN_BURST',
+            counterMinHp: 52,
+            counterMaxDist: 390,
+            hitBurstShots: 4,
             trials: 0,
             fitness: 0.52,
             lastUsedRound: -99,
-            note: 'Seed: Wide Off-Angle Smoke Spray'
+            note: 'Seed: Off-Axis Strafe Burst'
         },
         {
             id: 'SBS_2',
@@ -581,10 +598,14 @@ function makeDefaultSmokeBlindSpray() {
             smokeStepMaxDist: 250,
             smokeStepWaitSec: 0.45,
             smokeNoShootRiskBias: 0.55,
+            hitReactionMode: 'SILENT_EVADE_COVER',
+            counterMinHp: 68,
+            counterMaxDist: 300,
+            hitBurstShots: 0,
             trials: 0,
             fitness: 0.50,
             lastUsedRound: -99,
-            note: 'Seed: Patient Close-Step & Hold'
+            note: 'Seed: Silent Off-Axis Evade'
         }
     ];
 }
@@ -607,6 +628,135 @@ function makeDefaultMacroCT() {
         { id: 'CT_3', side: 'CT', buyTier: 'FULL', formation: 'MID_CRUNCH', rotateDiscipline: 'FAST_ROTATE', posture: 'INFO_PUSH',     retakeTempo: 'FAST_FLOOD',  stratKey: ctStrats[0] || 'PATROL_A', utilityTimingShift: -0.6, stalematePivotSec: 5.0, splitAggression: 0.75, trials: 0, wins: 0, fitness: 0.51, lastUsedRound: -99, note: 'Call: Info Push + Fast Retake' },
         { id: 'CT_4', side: 'CT', buyTier: 'ECO',  formation: 'STACK_A',    rotateDiscipline: 'FAST_ROTATE', posture: 'PASSIVE_HOLD',  retakeTempo: 'FAST_FLOOD',  stratKey: ctStrats[0] || 'PATROL_A', utilityTimingShift: 0.8,  stalematePivotSec: 5.0, splitAggression: 0.78, trials: 0, wins: 0, fitness: 0.50, lastUsedRound: -99, note: 'Call: Eco 3-Stack Gamble' }
     ];
+}
+
+const APOCALYPSE_ABILITY_KEYS = Object.keys(APOCALYPSE_ABILITIES);
+export const APOC_SITUATIONS = [
+    'SITE_HOLD',
+    'SITE_ATTACK',
+    'RETAKE_OBJECTIVE',
+    'OPEN_DUEL',
+    'OUTNUMBERED_PRESSURE',
+    'COUNTER_UTILITY',
+    'COUNTER_ABILITY',
+    'MID_ROUND_INFO'
+];
+
+const APOC_STANCE_CAP = 9;          // 3 seeds + 6 evolved per ability = 45 total
+const APOC_SEED_BASELINE = 15;      // 5 abilities × 3 baseline seeds
+const APOC_MAX_ACTIVE_MUTATIONS = (APOC_STANCE_CAP * 5) - APOC_SEED_BASELINE; // 30
+
+const APOC_COUNTER_CAP = 6;         // 2 seeds + 4 evolved per enemy ability = 30 total
+const APOC_COUNTER_SEED_BASELINE = 10; // 5 enemy abilities × 2 baseline seeds
+const APOC_MAX_COUNTER_MUTATIONS = (APOC_COUNTER_CAP * 5) - APOC_COUNTER_SEED_BASELINE; // 20
+
+const APOC_COUNTER_VOCAB = {
+    SIXTH_SENSE:     ['EVACUATE_SMOKE_COVER', 'ANCHOR_THICK_WALL', 'COUNTER_SWING_PRESSURE'],
+    ADRENALINE:      ['KITE_SPACING', 'HOLD_CROSSFIRE_ANGLE', 'STALL_UTILITY_CHECK'],
+    PRIME_UTILITY:   ['DISPERSE_WIDE', 'PUNISH_THROW_WINDOW', 'COUNTER_SMOKE_FLAME'],
+    SHADOW_CLONE:    ['DISCIPLINE_WAIT_SHOT', 'BACK_OFF_DENY_BAIT', 'AGGRO_CLEAR_CLONE'],
+    HUNTER_INSTINCT: ['TUCK_HARD_COVER', 'SMOKE_BREAK_LOCK', 'COMMIT_HEADSHOT_BURST']
+};
+
+const APOC_ABILITY_LABELS = {
+    SIXTH_SENSE: '第六感',
+    ADRENALINE: '腎上腺素',
+    PRIME_UTILITY: '花樣年華',
+    SHADOW_CLONE: '分身術',
+    HUNTER_INSTINCT: '獵人本能'
+};
+
+const APOC_STANCE_VOCAB = {
+    SIXTH_SENSE:     ['WALL_PREAIM', 'TEAM_EXECUTE', 'COUNTER_SMOKE'],
+    ADRENALINE:      ['WIDE_SWING', 'DODGE_REPOSITION', 'SITE_FLOOD'],
+    PRIME_UTILITY:   ['LETHAL_FLUSH', 'EXECUTE_DENIAL', 'INSTANT_COMBAT'],
+    SHADOW_CLONE:    ['BAIT_CROSSFIRE', 'FLANK_DECOY', 'ESCAPE_SCREEN'],
+    HUNTER_INSTINCT: ['FINISHER_BURST', 'INSTANT_PEEK', 'CLUTCH_COUNTER']
+};
+
+const APOC_DEFAULT_PRIORS = {
+    SIXTH_SENSE:     { SITE_HOLD: 0.50, SITE_ATTACK: 0.64, RETAKE_OBJECTIVE: 0.68, OPEN_DUEL: 0.44, OUTNUMBERED_PRESSURE: 0.52, COUNTER_UTILITY: 0.72, COUNTER_ABILITY: 0.66, MID_ROUND_INFO: 0.56 },
+    ADRENALINE:      { SITE_HOLD: 0.40, SITE_ATTACK: 0.68, RETAKE_OBJECTIVE: 0.62, OPEN_DUEL: 0.58, OUTNUMBERED_PRESSURE: 0.60, COUNTER_UTILITY: 0.64, COUNTER_ABILITY: 0.58, MID_ROUND_INFO: 0.36 },
+    PRIME_UTILITY:   { SITE_HOLD: 0.58, SITE_ATTACK: 0.68, RETAKE_OBJECTIVE: 0.70, OPEN_DUEL: 0.42, OUTNUMBERED_PRESSURE: 0.52, COUNTER_UTILITY: 0.66, COUNTER_ABILITY: 0.54, MID_ROUND_INFO: 0.44 },
+    SHADOW_CLONE:    { SITE_HOLD: 0.64, SITE_ATTACK: 0.58, RETAKE_OBJECTIVE: 0.62, OPEN_DUEL: 0.56, OUTNUMBERED_PRESSURE: 0.70, COUNTER_UTILITY: 0.50, COUNTER_ABILITY: 0.68, MID_ROUND_INFO: 0.46 },
+    HUNTER_INSTINCT: { SITE_HOLD: 0.52, SITE_ATTACK: 0.54, RETAKE_OBJECTIVE: 0.58, OPEN_DUEL: 0.74, OUTNUMBERED_PRESSURE: 0.66, COUNTER_UTILITY: 0.30, COUNTER_ABILITY: 0.64, MID_ROUND_INFO: 0.25 }
+};
+
+function makeDefaultApocalypseTacticalBrain() {
+    const matrix = {};
+    for (const aKey of APOCALYPSE_ABILITY_KEYS) {
+        matrix[aKey] = {};
+        const priors = APOC_DEFAULT_PRIORS[aKey] || {};
+        for (const sit of APOC_SITUATIONS) {
+            matrix[aKey][sit] = {
+                weight: priors[sit] ?? 0.50,
+                trials: 0,
+                lastRound: 0
+            };
+        }
+    }
+
+    return {
+        version: 3,
+        totalCasts: 0,
+        adaptations: 0,
+        forcedMovements: 0,
+        totalMutations: 0,
+        counterTotalEvents: 0,
+        counterTotalMutations: 0,
+        castThreshold: 0.50,
+        lastNote: '觀察天啟戰術與異能反制中...',
+        matrix,
+        counterResponses: {
+            SIXTH_SENSE: [
+                { id: 'APCT_SS_1', enemyAbility: 'SIXTH_SENSE', tactic: 'EVACUATE_SMOKE_COVER',   holdSec: 2.6, retreatBias: 0.75, coverSearchDist: 145, trials: 0, fitness: 0.55, lastUsedRound: -99 },
+                { id: 'APCT_SS_2', enemyAbility: 'SIXTH_SENSE', tactic: 'COUNTER_SWING_PRESSURE', holdSec: 1.8, retreatBias: 0.20, coverSearchDist: 95,  trials: 0, fitness: 0.52, lastUsedRound: -99 }
+            ],
+            ADRENALINE: [
+                { id: 'APCT_AD_1', enemyAbility: 'ADRENALINE', tactic: 'KITE_SPACING',         holdSec: 2.0, retreatBias: 0.72, coverSearchDist: 135, trials: 0, fitness: 0.54, lastUsedRound: -99 },
+                { id: 'APCT_AD_2', enemyAbility: 'ADRENALINE', tactic: 'HOLD_CROSSFIRE_ANGLE', holdSec: 1.8, retreatBias: 0.25, coverSearchDist: 110, trials: 0, fitness: 0.53, lastUsedRound: -99 }
+            ],
+            PRIME_UTILITY: [
+                { id: 'APCT_PU_1', enemyAbility: 'PRIME_UTILITY', tactic: 'DISPERSE_WIDE',       holdSec: 1.9, retreatBias: 0.80, coverSearchDist: 165, trials: 0, fitness: 0.55, lastUsedRound: -99 },
+                { id: 'APCT_PU_2', enemyAbility: 'PRIME_UTILITY', tactic: 'PUNISH_THROW_WINDOW', holdSec: 1.3, retreatBias: 0.15, coverSearchDist: 90,  trials: 0, fitness: 0.52, lastUsedRound: -99 }
+            ],
+            SHADOW_CLONE: [
+                { id: 'APCT_SC_1', enemyAbility: 'SHADOW_CLONE', tactic: 'DISCIPLINE_WAIT_SHOT', holdSec: 2.2, retreatBias: 0.55, coverSearchDist: 125, trials: 0, fitness: 0.55, lastUsedRound: -99 },
+                { id: 'APCT_SC_2', enemyAbility: 'SHADOW_CLONE', tactic: 'BACK_OFF_DENY_BAIT',   holdSec: 2.5, retreatBias: 0.82, coverSearchDist: 155, trials: 0, fitness: 0.53, lastUsedRound: -99 }
+            ],
+            HUNTER_INSTINCT: [
+                { id: 'APCT_HI_1', enemyAbility: 'HUNTER_INSTINCT', tactic: 'TUCK_HARD_COVER',  holdSec: 1.15, retreatBias: 0.85, coverSearchDist: 130, trials: 0, fitness: 0.56, lastUsedRound: -99 },
+                { id: 'APCT_HI_2', enemyAbility: 'HUNTER_INSTINCT', tactic: 'SMOKE_BREAK_LOCK', holdSec: 1.10, retreatBias: 0.68, coverSearchDist: 150, trials: 0, fitness: 0.52, lastUsedRound: -99 }
+            ]
+        },
+        stances: {
+            SIXTH_SENSE: [
+                { id: 'APST_SS_1', stance: 'WALL_PREAIM',   preferred: ['OPEN_DUEL', 'SITE_HOLD'],              castDelaySec: 0.06, hpThreshold: 100, trials: 0, fitness: 0.54, lastUsedRound: -99 },
+                { id: 'APST_SS_2', stance: 'TEAM_EXECUTE',  preferred: ['SITE_ATTACK', 'RETAKE_OBJECTIVE'],     castDelaySec: 0.12, hpThreshold: 100, trials: 0, fitness: 0.52, lastUsedRound: -99 },
+                { id: 'APST_SS_3', stance: 'COUNTER_SMOKE', preferred: ['COUNTER_UTILITY', 'COUNTER_ABILITY'],  castDelaySec: 0.08, hpThreshold: 100, trials: 0, fitness: 0.54, lastUsedRound: -99 }
+            ],
+            ADRENALINE: [
+                { id: 'APST_AD_1', stance: 'WIDE_SWING',       preferred: ['OPEN_DUEL', 'SITE_ATTACK'],            castDelaySec: 0.05, hpThreshold: 100, trials: 0, fitness: 0.54, lastUsedRound: -99 },
+                { id: 'APST_AD_2', stance: 'DODGE_REPOSITION', preferred: ['OUTNUMBERED_PRESSURE', 'COUNTER_UTILITY'], castDelaySec: 0.04, hpThreshold: 80, trials: 0, fitness: 0.52, lastUsedRound: -99 },
+                { id: 'APST_AD_3', stance: 'SITE_FLOOD',       preferred: ['SITE_ATTACK', 'RETAKE_OBJECTIVE'],     castDelaySec: 0.10, hpThreshold: 100, trials: 0, fitness: 0.52, lastUsedRound: -99 }
+            ],
+            PRIME_UTILITY: [
+                { id: 'APST_PU_1', stance: 'LETHAL_FLUSH',   preferred: ['SITE_HOLD', 'RETAKE_OBJECTIVE', 'COUNTER_UTILITY'], castDelaySec: 0.04, hpThreshold: 100, trials: 0, fitness: 0.55, lastUsedRound: -99 },
+                { id: 'APST_PU_2', stance: 'EXECUTE_DENIAL', preferred: ['SITE_ATTACK', 'COUNTER_ABILITY'],                   castDelaySec: 0.08, hpThreshold: 100, trials: 0, fitness: 0.53, lastUsedRound: -99 },
+                { id: 'APST_PU_3', stance: 'INSTANT_COMBAT', preferred: ['OPEN_DUEL', 'OUTNUMBERED_PRESSURE'],                castDelaySec: 0.02, hpThreshold: 85,  trials: 0, fitness: 0.50, lastUsedRound: -99 }
+            ],
+            SHADOW_CLONE: [
+                { id: 'APST_SC_1', stance: 'BAIT_CROSSFIRE', preferred: ['SITE_HOLD', 'OPEN_DUEL'],                castDelaySec: 0.06, hpThreshold: 100, trials: 0, fitness: 0.55, lastUsedRound: -99 },
+                { id: 'APST_SC_2', stance: 'FLANK_DECOY',    preferred: ['SITE_ATTACK', 'RETAKE_OBJECTIVE'],       castDelaySec: 0.10, hpThreshold: 100, trials: 0, fitness: 0.53, lastUsedRound: -99 },
+                { id: 'APST_SC_3', stance: 'ESCAPE_SCREEN',  preferred: ['OUTNUMBERED_PRESSURE', 'COUNTER_ABILITY'], castDelaySec: 0.04, hpThreshold: 75, trials: 0, fitness: 0.54, lastUsedRound: -99 }
+            ],
+            HUNTER_INSTINCT: [
+                { id: 'APST_HI_1', stance: 'FINISHER_BURST', preferred: ['OPEN_DUEL', 'RETAKE_OBJECTIVE'],         castDelaySec: 0.04, hpThreshold: 100, trials: 0, fitness: 0.55, lastUsedRound: -99 },
+                { id: 'APST_HI_2', stance: 'INSTANT_PEEK',   preferred: ['SITE_ATTACK', 'SITE_HOLD'],              castDelaySec: 0.06, hpThreshold: 100, trials: 0, fitness: 0.52, lastUsedRound: -99 },
+                { id: 'APST_HI_3', stance: 'CLUTCH_COUNTER', preferred: ['OUTNUMBERED_PRESSURE', 'COUNTER_ABILITY'], castDelaySec: 0.02, hpThreshold: 80, trials: 0, fitness: 0.54, lastUsedRound: -99 }
+            ]
+        }
+    };
 }
 
 function makeDefaultBrain() {
@@ -635,8 +785,8 @@ function makeDefaultBrain() {
                 { id: 'RT_2', fakeDefuseCap: 2, smokeBeforeDefuse: true, trials: 0, fitness: 0.50, lastUsedRound: -99, note: 'Double-Fake Bait' }
             ],
             SMOKE_SURVIVAL: [
-                { id: 'SM_1', evacOnBlindTag: true, evacOnEliminationRead: true, smokeWaitPatience: 0.72, minClockToWait: 22, trials: 0, fitness: 0.55, lastUsedRound: -99, note: 'Smart Evac + Patient Smoke Hold' },
-                { id: 'SM_2', evacOnBlindTag: true, evacOnEliminationRead: false, smokeWaitPatience: 0.44, minClockToWait: 26, trials: 0, fitness: 0.48, lastUsedRound: -99, note: 'Hold Until Tagged / Moderate Push' }
+                { id: 'SM_1', evacOnBlindTag: true, evacOnEliminationRead: true, smokeWaitPatience: 0.52, minClockToWait: 24, tSmokeBreakStyle: 'FLASH_POP_SPLIT', smokeDangerTolerance: 0.46, trials: 0, fitness: 0.55, lastUsedRound: -99, note: 'Flash-Pop Split Break / Smart Pivot' },
+                { id: 'SM_2', evacOnBlindTag: true, evacOnEliminationRead: false, smokeWaitPatience: 0.38, minClockToWait: 26, tSmokeBreakStyle: 'INSTANT_PIVOT', smokeDangerTolerance: 0.34, trials: 0, fitness: 0.50, lastUsedRound: -99, note: 'Low-Risk Angle Switch & Pivot' }
             ]
         },
         micro: {
@@ -670,6 +820,7 @@ function makeDefaultBrain() {
         spotCounterplay: [],
         smokePunish: makeDefaultSmokePunish(),
         smokeBlindSpray: makeDefaultSmokeBlindSpray(),
+        apocalypseTacticalBrain: makeDefaultApocalypseTacticalBrain(),
         reloadDiscipline: {
             safeDist: 380,
             lullTopOffRatio: 0.55,
@@ -847,6 +998,57 @@ function hydrateBrainUpgrade(parsed) {
     if (!Array.isArray(parsed.smokeBlindSpray) || parsed.smokeBlindSpray.length === 0) {
         parsed.smokeBlindSpray = makeDefaultSmokeBlindSpray();
         parsed.hasReachedMaxMutations = false;
+    } else {
+        parsed.smokeBlindSpray.forEach((g, idx) => {
+            if (!SMOKE_HIT_REACTION_MODES.includes(g.hitReactionMode)) {
+                g.hitReactionMode = idx % 2 === 0 ? 'STRAFE_RETURN_BURST' : 'SILENT_EVADE_COVER';
+            }
+            if (!Number.isFinite(g.counterMinHp)) g.counterMinHp = idx % 2 === 0 ? 52 : 68;
+            if (!Number.isFinite(g.counterMaxDist)) g.counterMaxDist = idx % 2 === 0 ? 390 : 300;
+            if (!Number.isFinite(g.hitBurstShots)) {
+                g.hitBurstShots = (g.hitReactionMode === 'SILENT_EVADE_COVER' || g.hitReactionMode === 'LATERAL_REANCHOR') ? 0 : 4;
+            }
+        });
+    }
+    if (!parsed.apocalypseTacticalBrain || typeof parsed.apocalypseTacticalBrain !== 'object' || !parsed.apocalypseTacticalBrain.matrix) {
+        parsed.apocalypseTacticalBrain = makeDefaultApocalypseTacticalBrain();
+    } else {
+        const defTB = makeDefaultApocalypseTacticalBrain();
+        const tb = parsed.apocalypseTacticalBrain;
+        if (!Number.isFinite(tb.totalCasts)) tb.totalCasts = 0;
+        if (!Number.isFinite(tb.adaptations)) tb.adaptations = 0;
+        if (!Number.isFinite(tb.castThreshold)) tb.castThreshold = 0.50;
+        if (typeof tb.lastNote !== 'string') tb.lastNote = defTB.lastNote;
+        if (!tb.stances || typeof tb.stances !== 'object') tb.stances = defTB.stances;
+        for (const aKey of APOCALYPSE_ABILITY_KEYS) {
+            if (!tb.matrix[aKey]) tb.matrix[aKey] = defTB.matrix[aKey];
+            for (const sit of APOC_SITUATIONS) {
+                if (!tb.matrix[aKey][sit] || !Number.isFinite(tb.matrix[aKey][sit].weight)) {
+                    tb.matrix[aKey][sit] = defTB.matrix[aKey][sit];
+                }
+            }
+            if (!Array.isArray(tb.stances[aKey]) || tb.stances[aKey].length === 0) {
+                tb.stances[aKey] = defTB.stances[aKey];
+            } else {
+                tb.stances[aKey].forEach(g => {
+                    if (!Number.isFinite(g.castDelaySec)) g.castDelaySec = 0.06;
+                    if (!Number.isFinite(g.hpThreshold)) g.hpThreshold = 100;
+                });
+            }
+        }
+        if (!Number.isFinite(tb.totalMutations)) tb.totalMutations = 0;
+        if (!Number.isFinite(tb.forcedMovements)) tb.forcedMovements = 0;
+        if (!Number.isFinite(tb.counterTotalEvents)) tb.counterTotalEvents = 0;
+        if (!Number.isFinite(tb.counterTotalMutations)) tb.counterTotalMutations = 0;
+        if (!tb.counterResponses || typeof tb.counterResponses !== 'object') {
+            tb.counterResponses = defTB.counterResponses;
+        } else {
+            for (const aKey of APOCALYPSE_ABILITY_KEYS) {
+                if (!Array.isArray(tb.counterResponses[aKey]) || tb.counterResponses[aKey].length === 0) {
+                    tb.counterResponses[aKey] = defTB.counterResponses[aKey];
+                }
+            }
+        }
     }
 
     if (Array.isArray(parsed.situational?.SMOKE_SURVIVAL)) {
@@ -855,6 +1057,12 @@ function hydrateBrainUpgrade(parsed) {
             const rawMinClk = Number.isFinite(s.minClockToWait) ? s.minClockToWait : 26;
             s.smokeWaitPatience = Number(clamp(rawPatience, 0.15, 0.55).toFixed(2));
             s.minClockToWait = Math.round(clamp(rawMinClk, 24, 36));
+            if (!T_SMOKE_BREAK_STYLES.includes(s.tSmokeBreakStyle)) {
+                s.tSmokeBreakStyle = idx % 2 === 0 ? 'FLASH_POP_SPLIT' : 'INSTANT_PIVOT';
+            }
+            if (!Number.isFinite(s.smokeDangerTolerance)) {
+                s.smokeDangerTolerance = idx % 2 === 0 ? 0.46 : 0.34;
+            }
         });
     }
     if (!parsed.reloadDiscipline) {
@@ -1073,6 +1281,7 @@ function getStageRigor() {
 export function isGoldAscendedMode() {
     return getEvolutionStage() >= MAX_EVOLUTION_CLEANS;
 }
+registerGoldApexResolver(() => isGoldAscendedMode());
 
 export function isGoldApexBot(char) {
     if (!char || !char.isBot) return false;
@@ -1379,6 +1588,10 @@ function runRotatingGenreClean(b, isPostAscension = false) {
         if (!isPostAscension || totalRemoved >= 10) break;
     }
 
+    if (isApocalypseMode()) {
+        totalRemoved += cleanApocalypseTacticalBrain(b, isPostAscension);
+    }
+
     if (totalRemoved > 0) {
         b.lastAdaptationNote = isPostAscension
             ? `APEX CLEAN (${lastBatchName}): Purged ${totalRemoved} weak/clone habits`
@@ -1423,6 +1636,7 @@ function consolidateAllPools(b, allowBottomCull = true) {
 
     if (allowBottomCull) {
         removed += consolidateSpatialSpots(b, 200, 12);
+        removed += cleanApocalypseTacticalBrain(b, true);
     }
     return removed;
 }
@@ -1597,6 +1811,9 @@ const roundCtx = {
     failureTagsByRange: { CLOSE: [], MID: [], LONG: [], SUPER: [] },
     failureTagsByRole: { ENTRY: [], SUPPORT: [], ANCHOR: [], AWPER: [] },
     awpFailureTags: [],
+    smokeBlindEvents: [],
+    smokeBlindTags: [],
+    smokeBlindActivity: false,
     pendingUtilityThrows: [],
     trackedPlayerGrenades: [],
     recordedContactEnemies: { CT: new Set(), T: new Set() },
@@ -1605,7 +1822,8 @@ const roundCtx = {
     playerMicroTracker: null,
     smokeWaitsT: 0,
     lastAllyDeathTime: { T: -99, CT: -99 },
-    lastAllyDeathPos: { T: null, CT: null }
+    lastAllyDeathPos: { T: null, CT: null },
+    apocalypseCasts: []
 };
 
 // Fair in-match counter memory (resets every match & halftime; tracks ONLY observed contacts, deaths, plants & own round outcomes)
@@ -1735,6 +1953,9 @@ function ensureRoundContextStarted() {
     roundCtx.failureTagsByRange = { CLOSE: [], MID: [], LONG: [], SUPER: [] };
     roundCtx.failureTagsByRole = { ENTRY: [], SUPPORT: [], ANCHOR: [], AWPER: [] };
     roundCtx.awpFailureTags = [];
+    roundCtx.smokeBlindEvents = [];
+    roundCtx.smokeBlindTags = [];
+    roundCtx.smokeBlindActivity = false;
     roundCtx.pendingUtilityThrows = [];
     roundCtx.trackedPlayerGrenades = [];
     roundCtx.recordedContactEnemies = { CT: new Set(), T: new Set() };
@@ -1744,6 +1965,7 @@ function ensureRoundContextStarted() {
     roundCtx.smokeWaitsT = 0;
     roundCtx.lastAllyDeathTime = { T: -99, CT: -99 };
     roundCtx.lastAllyDeathPos = { T: null, CT: null };
+    roundCtx.apocalypseCasts = [];
 
     syncMatchCounterReset();
     onReflectionNewRound();
@@ -2618,6 +2840,109 @@ export function getActiveSmokeBlindSprayTactic(bot = null, markAttempt = false) 
     return active;
 }
 
+export function onEvoSmokeHitReactStart(bot, mode, gene = null, willFireBack = false) {
+    if (!isEvolutionActive() || !bot || !bot.isBot) return;
+    ensureRoundContextStarted();
+    const activeGene = gene || getActiveSmokeBlindSprayTactic(bot, true);
+    if (!activeGene) return;
+
+    const now = world.gameTime;
+    roundCtx.smokeBlindActivity = true;
+
+    // Avoid duplicate episode entries for the same bot within 1.5s
+    const existing = roundCtx.smokeBlindEvents.find(ev => !ev.resolved && ev.botId === bot.id && (now - ev.startTime) < 1.5);
+    if (existing) {
+        if (willFireBack) existing.firedBack = true;
+        return;
+    }
+
+    roundCtx.smokeBlindEvents.push({
+        bot,
+        botId: bot.id,
+        mode,
+        gene: activeGene,
+        firedBack: Boolean(willFireBack),
+        startTime: now,
+        evalAt: now + 2.2,
+        hpAtStart: bot.health || 100,
+        startX: bot.x,
+        startY: bot.y,
+        dmgDealt: 0,
+        kills: 0,
+        resolved: false
+    });
+}
+
+function gradeSmokeHitEvent(ev, isPlayerKill = false) {
+    if (!ev || ev.resolved) return null;
+    ev.resolved = true;
+
+    const b = ev.bot;
+    const survived = Boolean(b && !b.isDead);
+    const extraDmgTaken = survived ? Math.max(0, ev.hpAtStart - (b.health || 0)) : ev.hpAtStart;
+    const movedDist = b ? Math.hypot(b.x - ev.startX, b.y - ev.startY) : 0;
+    const exitedSmoke = survived && !isInsideSmoke(b.x, b.y, 12);
+
+    let fit = 0.45;
+    let tag = null;
+
+    if (survived) {
+        if (ev.kills > 0) {
+            fit = 0.94;
+        } else if (ev.dmgDealt >= 25) {
+            fit = clamp(0.76 + (ev.dmgDealt / 220), 0.76, 0.90);
+        } else if ((exitedSmoke || movedDist >= 75) && extraDmgTaken <= 20) {
+            // Reward clean silent/off-axis evasion even with 0 shots fired
+            fit = 0.72;
+        } else if (extraDmgTaken <= 35) {
+            fit = 0.58;
+        } else {
+            fit = 0.34;
+        }
+    } else {
+        if (ev.kills > 0) {
+            fit = 0.58;
+        } else if (ev.firedBack) {
+            fit = clamp(0.12 + (ev.dmgDealt / 320), 0.10, 0.24);
+            tag = 'SMOKE_SHOT_PUNISHED';
+        } else {
+            fit = 0.18;
+            tag = 'SMOKE_EVADE_FAILED';
+        }
+    }
+
+    const g = ev.gene;
+    if (g) {
+        const rigor = getStageRigor();
+        const weight = isPlayerKill ? 1.0 : 0.75;
+        g.trials = (g.trials || 0) + weight;
+        const baseAlpha = g.trials <= rigor.minTrials ? rigor.emaEarly : rigor.emaMature;
+        const alpha = baseAlpha * weight;
+        g.fitness = Number(clamp((g.fitness ?? 0.50) * (1 - alpha) + fit * alpha, 0.08, 0.96).toFixed(3));
+    }
+
+    if (tag) {
+        roundCtx.smokeBlindTags.push(tag);
+    }
+    return tag;
+}
+
+function evaluatePendingSmokeHitEvents(forceFlush = false) {
+    if (!isEvolutionActive() || !Array.isArray(roundCtx.smokeBlindEvents) || roundCtx.smokeBlindEvents.length === 0) return;
+    const now = world.gameTime;
+    for (let i = roundCtx.smokeBlindEvents.length - 1; i >= 0; i--) {
+        const ev = roundCtx.smokeBlindEvents[i];
+        if (!ev || ev.resolved) {
+            roundCtx.smokeBlindEvents.splice(i, 1);
+            continue;
+        }
+        const deadNow = Boolean(!ev.bot || ev.bot.isDead);
+        if (!forceFlush && !deadNow && now < ev.evalAt) continue;
+        gradeSmokeHitEvent(ev, false);
+        roundCtx.smokeBlindEvents.splice(i, 1);
+    }
+}
+
 export function getEffectiveCTUtilityShift(bot = null) {
     if (!isEvolutionActive()) return 0;
     const macroCT = getActiveMacroPlaybook('CT');
@@ -3176,6 +3501,21 @@ export function onEvoRearCheckState(bot, isChecking) {
     }
 }
 
+export function getEffectiveTSmokeBreakConfig() {
+    if (!isEvolutionActive()) {
+        return {
+            style: 'FLASH_POP_SPLIT',
+            dangerTolerance: 0.45,
+            syncWaitSec: 0.42
+        };
+    }
+    const sm = getActiveSituationalTactic('SMOKE_SURVIVAL');
+    const style = T_SMOKE_BREAK_STYLES.includes(sm?.tSmokeBreakStyle) ? sm.tSmokeBreakStyle : 'FLASH_POP_SPLIT';
+    const dangerTolerance = clamp(sm?.smokeDangerTolerance ?? 0.45, 0.24, 0.72);
+    const syncWaitSec = style === 'FAST_SWARM_BREAK' ? 0.30 : (style === 'INSTANT_PIVOT' ? 0.25 : 0.44);
+    return { style, dangerTolerance, syncWaitSec };
+}
+
 // Smoke Patience & AWPer Anti-Dry-Push: stops AWPers (and patient riflers with clock) from blindly walking into enemy smokes
 export function shouldBotHoldOutsideSmoke(bot, smokeCluster, opts = {}) {
     if (!bot || !bot.isBot || !smokeCluster) return false;
@@ -3217,6 +3557,11 @@ export function shouldBotHoldOutsideSmoke(bot, smokeCluster, opts = {}) {
 
     if (isAWP) {
         return true;
+    }
+
+    // Pre-plant T riflers use coordinated Fast Smoke Break vs. Instant Pivot instead of per-bot rim pauses
+    if (bot.team === 'T' && !c4State.isPlanted) {
+        return false;
     }
 
     if (!isEvolutionActive()) return false;
@@ -3624,6 +3969,7 @@ function recordDiscoveredSpot(x, y, angle, side, successBoost, isSniper = false,
 
 export function onEvoCombatHit(attacker, victim, damage, killed, isHeadshot, weaponKey) {
     if (!isEvolutionActive() || !attacker || !victim || attacker.team === victim.team) return;
+    if (victim.isApocalypseClone || attacker.isApocalypseClone) return;
     loadBrain();
 
     const now = world.gameTime;
@@ -3639,16 +3985,51 @@ export function onEvoCombatHit(attacker, victim, damage, killed, isHeadshot, wea
         recordContactTimingObservation(victim.team, attacker, attacker.x, attacker.y);
     }
 
+    if (isApocalypseMode()) {
+        // Automatic credit for active Hunter's Instinct, Adrenaline & team Sixth Sense reveals
+        if (attacker.isBot && (attacker.hunterInstinctUntil || 0) > now) {
+            recordApocalypseAbilityEvent(attacker, killed ? 'HUNTER_KILL' : 'HUNTER_HIT', { damage });
+        }
+        if (attacker.isBot && (attacker.adrenalineUntil || 0) > now) {
+            recordApocalypseAbilityEvent(attacker, killed ? 'ADRENALINE_KILL' : 'ADRENALINE_DMG', { damage });
+        }
+        if ((apocalypseState.sixthSenseUntilByTeam?.[attacker.team] || 0) > now) {
+            const victimSmoked = isInsideSmoke(victim.x, victim.y, 14);
+            const wallOrBlind = victimSmoked || !getMapLineOfSight(attacker.x, attacker.y, victim.x, victim.y);
+            recordApocalypseAbilityEvent(attacker.team, 'SIXTH_SENSE_TEAM_HIT', {
+                damage,
+                killed: Boolean(killed),
+                inSmoke: victimSmoked,
+                hardReveal: wallOrBlind
+            });
+        }
+        if (attacker.isBot && attacker._apocCounterState && attacker._apocCounterState.expiresAt > now) {
+            recordApocalypseCounterCombat(attacker, damage, Boolean(killed));
+        }
+    }
+
     if (attacker.isBot) {
         const st = getBotStat(attacker);
         st.dmgDealt += damage;
+
+        const activeSmokeHitEv = Array.isArray(roundCtx.smokeBlindEvents)
+            ? roundCtx.smokeBlindEvents.find(ev => !ev.resolved && ev.botId === attacker.id && (now - ev.startTime) <= 2.4)
+            : null;
+        if (activeSmokeHitEv) {
+            activeSmokeHitEv.firedBack = true;
+            activeSmokeHitEv.dmgDealt += damage;
+            if (killed) activeSmokeHitEv.kills += 1;
+            roundCtx.smokeBlindActivity = true;
+        }
 
         if (isInsideSmoke(victim.x, victim.y, 14) || isInsideSmoke(attacker.x, attacker.y, 14)) {
             const blindCfg = getActiveSmokeBlindSprayTactic(attacker, false);
             const fSec = clamp(blindCfg?.smokeFollowupSec ?? 1.15, 0.65, 1.75);
             attacker._smokeHitFollowupUntil = world.gameTime + fSec;
             attacker._smokeHitFollowupPos = { x: victim.x, y: victim.y };
-            if (blindCfg) {
+            roundCtx.smokeBlindActivity = true;
+            // Avoid double-counting if this hit is already being graded inside an active smoke-hit reaction episode
+            if (blindCfg && !activeSmokeHitEv) {
                 blindCfg.trials = (blindCfg.trials || 0) + 0.40;
                 blindCfg.fitness = Number(clamp((blindCfg.fitness ?? 0.52) + (killed ? 0.06 : 0.025), 0.08, 0.96).toFixed(3));
             }
@@ -4037,10 +4418,23 @@ function reflectOnBotDeath(bot, killer, weaponKey, duelWeight = 1.0) {
         tags.push('PUSHED_SMOKE_DIED');
     }
 
-    // Inside-smoke blind shot penalty: if bot died right after firing a hit-return, step-test, or smoke-followup shot,
-    // penalize active smokeBlindSpray gene so it learns to wait longer, limit step distance, or hold fire
-    if (bot._evoLastBlindSmokeShotAt && (now - bot._evoLastBlindSmokeShotAt) <= 1.6) {
+    // Resolve active smoke-hit reaction episode on death (distinguishes punished return-fire vs. failed silent evade)
+    const deadSmokeEv = Array.isArray(roundCtx.smokeBlindEvents)
+        ? roundCtx.smokeBlindEvents.find(ev => !ev.resolved && ev.botId === bot.id)
+        : null;
+    if (deadSmokeEv) {
+        if (bot._evoLastBlindSmokeShotAt && (now - bot._evoLastBlindSmokeShotAt) <= 1.6) {
+            deadSmokeEv.firedBack = true;
+        }
+        const failTag = gradeSmokeHitEvent(deadSmokeEv, isPlayerKill);
+        if (failTag) tags.push(failTag);
+        roundCtx.smokeBlindActivity = true;
+        bot._evoLastBlindSmokeShotAt = 0;
+    } else if (bot._evoLastBlindSmokeShotAt && (now - bot._evoLastBlindSmokeShotAt) <= 1.6) {
+        // Step-test or smoke-followup shot got punished
         tags.push('SMOKE_SHOT_PUNISHED');
+        roundCtx.smokeBlindTags.push('SMOKE_SHOT_PUNISHED');
+        roundCtx.smokeBlindActivity = true;
         const blindCfg = getActiveSmokeBlindSprayTactic(bot, false);
         if (blindCfg) {
             const punW = isPlayerKill ? 1.0 : 0.65;
@@ -4062,6 +4456,13 @@ function reflectOnBotDeath(bot, killer, weaponKey, duelWeight = 1.0) {
             roundCtx.smokePunish.failureTags.push('SPARK_CAUGHT_THROWING');
         }
         bot._activeSmokeSparkPunish = null;
+    }
+
+    // If a 天啟 bot died while hoarding unused abilities during a fight, gently lower its cast threshold
+    if (isApocalypseMode() && brain.apocalypseTacticalBrain && !bot.apocalypseUsedThisRound) {
+        brain.apocalypseTacticalBrain.castThreshold = Number(
+            clamp((brain.apocalypseTacticalBrain.castThreshold ?? 0.50) - 0.006, 0.42, 0.64).toFixed(3)
+        );
     }
 
     // Feed System 2 (Reflection)
@@ -4371,7 +4772,6 @@ function mutateRole(roleKey) {
                 child.scopeZoomPref = rnd() < 0.40 ? (parent.scopeZoomPref === 2 ? 1 : 2) : (parent.scopeZoomPref || 1);
                 child.cornerHoldSec = Number(clamp((parent.cornerHoldSec ?? 1.15) + (rnd() - 0.5) * 0.45, 0.55, 1.85).toFixed(2));
                 child.note = `Role AWPer (Unscope ${child.unscopeCloseDist}px / Z${child.scopeZoomPref})`;
-            child.note = `Role AWPer (Unscope ${child.unscopeCloseDist}px / Z${child.scopeZoomPref})`;
             }
         }
         return child;
@@ -4383,16 +4783,23 @@ function mutateSituational(phaseKey) {
         if (phaseKey === 'SMOKE_SURVIVAL') {
             child.smokeWaitPatience = parent.smokeWaitPatience ?? 0.45;
             child.minClockToWait = parent.minClockToWait ?? 26;
+            child.tSmokeBreakStyle = T_SMOKE_BREAK_STYLES.includes(parent.tSmokeBreakStyle) ? parent.tSmokeBreakStyle : 'FLASH_POP_SPLIT';
+            child.smokeDangerTolerance = parent.smokeDangerTolerance ?? 0.45;
+
             if (tags.includes('PUSHED_SMOKE_DIED')) {
-                child.smokeWaitPatience = Number(clamp(child.smokeWaitPatience + 0.12, 0.15, 0.55).toFixed(2));
-                child.minClockToWait = Math.round(clamp(child.minClockToWait - 2, 24, 36));
-                child.note = `Smoke Patience (${Math.round(child.smokeWaitPatience * 100)}% Wait)`;
+                child.smokeWaitPatience = Number(clamp(child.smokeWaitPatience + 0.10, 0.15, 0.55).toFixed(2));
+                child.smokeDangerTolerance = Number(clamp(child.smokeDangerTolerance - 0.10, 0.24, 0.72).toFixed(2));
+                child.tSmokeBreakStyle = rnd() < 0.65 ? 'INSTANT_PIVOT' : 'FLASH_POP_SPLIT';
+                child.note = `T Smoke: ${child.tSmokeBreakStyle} (Tol ${Math.round(child.smokeDangerTolerance * 100)}%)`;
             } else if (tags.includes('SMOKE_TIMED_OUT')) {
                 child.smokeWaitPatience = Number(clamp(child.smokeWaitPatience - 0.14, 0.15, 0.55).toFixed(2));
                 child.minClockToWait = Math.round(clamp(child.minClockToWait + 3, 24, 36));
-                child.note = `Smoke Push Earlier (${child.minClockToWait}s)`;
+                child.smokeDangerTolerance = Number(clamp(child.smokeDangerTolerance + 0.12, 0.24, 0.72).toFixed(2));
+                child.tSmokeBreakStyle = rnd() < 0.55 ? 'FAST_SWARM_BREAK' : 'FLASH_POP_SPLIT';
+                child.note = `T Smoke: ${child.tSmokeBreakStyle} (Faster Break)`;
             } else if (tags.includes('TAGGED_THEN_SPRAYED')) {
                 child.evacOnBlindTag = true;
+                child.smokeDangerTolerance = Number(clamp(child.smokeDangerTolerance - 0.06, 0.24, 0.72).toFixed(2));
                 child.note = `Smoke Adapt: Evac On Tag`;
             } else if (tags.includes('ELIMINATION_READ')) {
                 child.evacOnEliminationRead = true;
@@ -4402,7 +4809,9 @@ function mutateSituational(phaseKey) {
                 child.evacOnEliminationRead = rnd() < 0.7 ? true : !parent.evacOnEliminationRead;
                 child.smokeWaitPatience = Number(clamp(child.smokeWaitPatience + (rnd() - 0.5) * 0.18, 0.15, 0.55).toFixed(2));
                 child.minClockToWait = Math.round(clamp(child.minClockToWait + (rnd() - 0.5) * 5, 24, 36));
-                child.note = `Smoke Adapt (${Math.round(child.smokeWaitPatience * 100)}% Wait)`;
+                if (rnd() < 0.50) child.tSmokeBreakStyle = pick(T_SMOKE_BREAK_STYLES);
+                child.smokeDangerTolerance = Number(clamp(child.smokeDangerTolerance + (rnd() - 0.5) * 0.16, 0.24, 0.72).toFixed(2));
+                child.note = `T Smoke: ${child.tSmokeBreakStyle} (Tol ${Math.round(child.smokeDangerTolerance * 100)}%)`;
             }
         } else if (phaseKey === 'POST_PLANT_T') {
             child.smokeBaitMode = tags.includes('ELIMINATION_READ') ? 'EVAC_ON_ALLY_DEATH' : pick(SMOKE_BAIT_MODES);
@@ -4679,6 +5088,10 @@ function mutateSmokeBlindSpray(parent, tags, nextId) {
     const child = {
         ...parent,
         id: `SBS_${nextId}`,
+        hitReactionMode: parent.hitReactionMode || 'STRAFE_RETURN_BURST',
+        counterMinHp: parent.counterMinHp ?? 55,
+        counterMaxDist: parent.counterMaxDist ?? 360,
+        hitBurstShots: parent.hitBurstShots ?? 4,
         trials: 0,
         fitness: 0.50,
         lastUsedRound: -99,
@@ -4686,22 +5099,38 @@ function mutateSmokeBlindSpray(parent, tags, nextId) {
     };
 
     if (tags.includes('SMOKE_SHOT_PUNISHED') || tags.includes('PUSHED_SMOKE_DIED') || tags.includes('SPARK_SPRAY_LEAKED')) {
+        child.hitReactionMode = rnd() < 0.65 ? 'SILENT_EVADE_COVER' : 'LATERAL_REANCHOR';
+        child.counterMinHp = Math.round(clamp((parent.counterMinHp ?? 55) + 12, 35, 85));
+        child.counterMaxDist = Math.round(clamp((parent.counterMaxDist ?? 360) - 55, 220, 560));
+        child.hitBurstShots = child.hitReactionMode === 'SILENT_EVADE_COVER' || child.hitReactionMode === 'LATERAL_REANCHOR'
+            ? 0
+            : clamp((parent.hitBurstShots ?? 4) - 2, 1, 7);
         child.smokeBlindFanRad = Number(clamp((parent.smokeBlindFanRad ?? 0.26) - 0.05, 0.14, 0.42).toFixed(2));
         child.smokeStepTestCooldown = Number(clamp((parent.smokeStepTestCooldown ?? 0.60) + 0.20, 0.35, 1.20).toFixed(2));
         child.smokeFollowupSec = Number(clamp((parent.smokeFollowupSec ?? 1.10) - 0.20, 0.65, 1.75).toFixed(2));
         child.smokeStepMaxDist = Math.round(clamp((parent.smokeStepMaxDist ?? 290) - 45, 180, 360));
         child.smokeStepWaitSec = Number(clamp((parent.smokeStepWaitSec ?? 0.35) + 0.14, 0.18, 0.75).toFixed(2));
         child.smokeNoShootRiskBias = Number(clamp((parent.smokeNoShootRiskBias ?? 0.40) + 0.16, 0.15, 0.85).toFixed(2));
-        child.note = `Smoke Spray: Wait ${child.smokeStepWaitSec}s / Hold ${Math.round(child.smokeNoShootRiskBias * 100)}%`;
-    } else if (tags.includes('TAGGED_THEN_SPRAYED') || tags.includes('ELIMINATION_READ')) {
+        child.note = `Smoke React: ${child.hitReactionMode} (HP>=${child.counterMinHp})`;
+    } else if (tags.includes('SMOKE_EVADE_FAILED') || tags.includes('TAGGED_THEN_SPRAYED') || tags.includes('ELIMINATION_READ')) {
+        child.hitReactionMode = rnd() < 0.55 ? 'STRAFE_RETURN_BURST' : 'COUNTER_PUSH_OUT';
+        child.counterMinHp = Math.round(clamp((parent.counterMinHp ?? 55) - 10, 35, 85));
+        child.counterMaxDist = Math.round(clamp((parent.counterMaxDist ?? 360) + 55, 220, 560));
+        child.hitBurstShots = clamp((parent.hitBurstShots ?? 3) + 2, 2, 7);
         child.smokeBlindFanRad = Number(clamp((parent.smokeBlindFanRad ?? 0.26) + 0.07, 0.14, 0.42).toFixed(2));
         child.smokeBlindLeadBias = Number(clamp((parent.smokeBlindLeadBias ?? 0.12) + (rnd() < 0.5 ? 0.06 : -0.06), -0.22, 0.22).toFixed(2));
         child.smokeFollowupSec = Number(clamp((parent.smokeFollowupSec ?? 1.10) + 0.22, 0.65, 1.75).toFixed(2));
         child.smokeStepMaxDist = Math.round(clamp((parent.smokeStepMaxDist ?? 290) + 25, 180, 360));
         child.smokeStepWaitSec = Number(clamp((parent.smokeStepWaitSec ?? 0.35) - 0.05, 0.18, 0.75).toFixed(2));
         child.smokeNoShootRiskBias = Number(clamp((parent.smokeNoShootRiskBias ?? 0.40) - 0.08, 0.15, 0.85).toFixed(2));
-        child.note = `Smoke Spray: Wider Sweep & Followup (${child.smokeBlindFanRad})`;
+        child.note = `Smoke React: ${child.hitReactionMode} (${child.hitBurstShots}rd / <=${child.counterMaxDist}px)`;
     } else {
+        if (rnd() < 0.50) child.hitReactionMode = pick(SMOKE_HIT_REACTION_MODES);
+        child.counterMinHp = Math.round(clamp((parent.counterMinHp ?? 55) + (rnd() - 0.5) * 24, 35, 85));
+        child.counterMaxDist = Math.round(clamp((parent.counterMaxDist ?? 360) + (rnd() - 0.5) * 110, 220, 560));
+        child.hitBurstShots = (child.hitReactionMode === 'SILENT_EVADE_COVER' || child.hitReactionMode === 'LATERAL_REANCHOR')
+            ? 0
+            : clamp(Math.round((parent.hitBurstShots ?? 4) + (rnd() - 0.5) * 4), 2, 7);
         child.smokeBlindFanRad = Number(clamp((parent.smokeBlindFanRad ?? 0.26) + (rnd() - 0.5) * 0.14, 0.14, 0.42).toFixed(2));
         child.smokeBlindLeadBias = Number(clamp((parent.smokeBlindLeadBias ?? 0.12) + (rnd() - 0.5) * 0.14, -0.22, 0.22).toFixed(2));
         child.smokeStepTestCooldown = Number(clamp((parent.smokeStepTestCooldown ?? 0.60) + (rnd() - 0.5) * 0.35, 0.35, 1.20).toFixed(2));
@@ -4709,7 +5138,7 @@ function mutateSmokeBlindSpray(parent, tags, nextId) {
         child.smokeStepMaxDist = Math.round(clamp((parent.smokeStepMaxDist ?? 290) + (rnd() - 0.5) * 70, 180, 360));
         child.smokeStepWaitSec = Number(clamp((parent.smokeStepWaitSec ?? 0.35) + (rnd() - 0.5) * 0.22, 0.18, 0.75).toFixed(2));
         child.smokeNoShootRiskBias = Number(clamp((parent.smokeNoShootRiskBias ?? 0.40) + (rnd() - 0.5) * 0.24, 0.15, 0.85).toFixed(2));
-        child.note = `Smoke Spray Trial #${nextId} (Wait ${child.smokeStepWaitSec}s / Max ${child.smokeStepMaxDist}px)`;
+        child.note = `Smoke React #${nextId} (${child.hitReactionMode} / HP>=${child.counterMinHp})`;
     }
     return child;
 }
@@ -4939,11 +5368,865 @@ function scoreAndEvolveRoles(tWon, ctWon, allTags) {
     return newestNote;
 }
 
+/* ==========================================================================
+   天啟 (APOCALYPSE) TITLE ABILITY RESOLVER & TRIGGER EVOLUTION
+   ========================================================================== */
+   export function getBotApocalypseAbilityKey(bot) {
+    if (!bot || !bot.isBot) return null;
+    if (bot.apocalypseAbility && APOCALYPSE_ABILITIES[bot.apocalypseAbility]) {
+        return bot.apocalypseAbility;
+    }
+
+    // Explicit title / roleTitle takes priority (AWPER -> SIXTH_SENSE, etc.)
+    const rawTitle = String(bot.title || bot.roleTitle || '').toUpperCase();
+    if (rawTitle && TITLE_ABILITY_MAP[rawTitle]) {
+        bot.apocalypseAbility = TITLE_ABILITY_MAP[rawTitle];
+        return bot.apocalypseAbility;
+    }
+
+    const arch = String(bot.archetype || '').toUpperCase();
+    if (arch === 'AWPER') {
+        bot.apocalypseAbility = APOCALYPSE_ABILITIES.SIXTH_SENSE;
+        return bot.apocalypseAbility;
+    }
+
+    // Ensure a 5-bot team covers HUNTER_INSTINCT if two bots share the same non-AWP archetype
+    const teamBots = (world.bots || []).filter(b => b && b.team === bot.team);
+    const sameArchPeers = teamBots.filter(b => String(b.archetype || '').toUpperCase() === arch);
+    const peerRank = sameArchPeers.indexOf(bot);
+    const hunterTaken = teamBots.some(b => b !== bot && b.apocalypseAbility === APOCALYPSE_ABILITIES.HUNTER_INSTINCT);
+    if (peerRank >= 1 && !hunterTaken) {
+        bot.apocalypseAbility = APOCALYPSE_ABILITIES.HUNTER_INSTINCT;
+        return bot.apocalypseAbility;
+    }
+
+    bot.apocalypseAbility = TITLE_ABILITY_MAP[arch] || APOCALYPSE_ABILITIES.HUNTER_INSTINCT;
+    return bot.apocalypseAbility;
+}
+
+function countApocalypseActiveMutations(tb) {
+    if (!tb || !tb.stances) return 0;
+    let total = 0;
+    for (const aKey of APOCALYPSE_ABILITY_KEYS) {
+        total += (tb.stances[aKey]?.length || 0);
+    }
+    return Math.max(0, Math.min(APOC_MAX_ACTIVE_MUTATIONS, total - APOC_SEED_BASELINE));
+}
+
+function countApocalypseCounterMutations(tb) {
+    if (!tb || !tb.counterResponses) return 0;
+    let total = 0;
+    for (const aKey of APOCALYPSE_ABILITY_KEYS) {
+        total += (tb.counterResponses[aKey]?.length || 0);
+    }
+    return Math.max(0, Math.min(APOC_MAX_COUNTER_MUTATIONS, total - APOC_COUNTER_SEED_BASELINE));
+}
+
+function mutateApocalypseCounterGene(enemyAbility) {
+    return (parent, tags, nextId) => {
+        const vocab = APOC_COUNTER_VOCAB[enemyAbility] || ['TUCK_HARD_COVER'];
+        const child = {
+            ...parent,
+            id: `APCT_${enemyAbility.slice(0, 2)}_${nextId}`,
+            enemyAbility,
+            holdSec: parent.holdSec ?? 1.8,
+            retreatBias: parent.retreatBias ?? 0.60,
+            coverSearchDist: parent.coverSearchDist ?? 130,
+            trials: 0,
+            fitness: 0.50,
+            lastUsedRound: -99,
+            parentId: parent.id
+        };
+
+        if (tags.includes('SURVIVAL_FAIL')) {
+            const altTactics = vocab.filter(t => t !== parent.tactic);
+            if (altTactics.length > 0 && rnd() < 0.72) child.tactic = pick(altTactics);
+            child.retreatBias = Number(clamp(child.retreatBias + 0.14, 0.10, 0.95).toFixed(2));
+            child.holdSec = Number(clamp(child.holdSec + 0.35, 0.9, 3.0).toFixed(2));
+            child.coverSearchDist = Math.round(clamp(child.coverSearchDist + 20, 80, 200));
+        } else if (tags.includes('HIGH_DAMAGE_TAKEN')) {
+            if (rnd() < 0.50) child.tactic = pick(vocab);
+            child.retreatBias = Number(clamp(child.retreatBias + (rnd() - 0.35) * 0.24, 0.10, 0.95).toFixed(2));
+            child.coverSearchDist = Math.round(clamp(child.coverSearchDist + (rnd() - 0.4) * 35, 80, 200));
+        } else {
+            if (rnd() < 0.40) child.tactic = pick(vocab);
+            child.holdSec = Number(clamp(child.holdSec + (rnd() - 0.5) * 0.5, 0.9, 3.0).toFixed(2));
+            child.retreatBias = Number(clamp(child.retreatBias + (rnd() - 0.5) * 0.22, 0.10, 0.95).toFixed(2));
+            child.coverSearchDist = Math.round(clamp(child.coverSearchDist + (rnd() - 0.5) * 30, 80, 200));
+        }
+
+        const abName = APOC_ABILITY_LABELS[enemyAbility] || enemyAbility;
+        child.note = `反制變異 ${abName}: ${child.tactic}`;
+        return child;
+    };
+}
+
+function evolveApocalypseCounterPool(enemyAbility, directedTags = []) {
+    const tb = brain?.apocalypseTacticalBrain;
+    const pool = tb?.counterResponses?.[enemyAbility];
+    if (!Array.isArray(pool) || pool.length === 0) return null;
+
+    const rigor = getStageRigor();
+    const effProbation = Math.max(PROBATION_TRIALS, rigor.minTrials);
+
+    pool.sort((a, b) => (b.fitness || 0) - (a.fitness || 0));
+    const elites = new Set(pool.filter(s => (s.trials || 0) >= effProbation).slice(0, ELITE_COUNT));
+    const activeProb = pool.filter(s => (s.trials || 0) < effProbation && s.parentId).length;
+    if (activeProb >= rigor.maxProbation) return null;
+
+    let worstIdx = -1;
+    if (pool.length >= APOC_COUNTER_CAP) {
+        let worstFit = Infinity;
+        for (let i = 0; i < pool.length; i++) {
+            const s = pool[i];
+            if (elites.has(s) || (s.trials || 0) < effProbation) continue;
+            if ((s.fitness ?? 0.5) < worstFit) {
+                worstFit = s.fitness ?? 0.5;
+                worstIdx = i;
+            }
+        }
+        if (worstIdx === -1) return null;
+    }
+
+    const parentPool = pool.slice(0, Math.min(rigor.parentTopK, pool.length));
+    const mutateFn = mutateApocalypseCounterGene(enemyAbility);
+    const minNovelty = Math.max(0.09, rigor.cloneDist + 0.01);
+
+    for (let attempt = 0; attempt < 5; attempt++) {
+        const parent = pick(parentPool);
+        const cand = mutateFn(parent, attempt < 3 ? directedTags : [], brain.nextId + 1);
+        if (!cand) continue;
+        const tooSimilar = pool.some((ex, idx) => idx !== worstIdx && computeGeneSimilarityDistance(ex, cand) < minNovelty);
+        if (!tooSimilar) {
+            brain.nextId++;
+            if (worstIdx !== -1) pool.splice(worstIdx, 1);
+            cand.createdRound = brain.roundsProcessed;
+            pool.push(cand);
+            tb.counterTotalMutations = (tb.counterTotalMutations || 0) + 1;
+            return cand;
+        }
+    }
+    return null;
+}
+
+function mutateApocalypseStance(abilityKey) {
+    return (parent, tags, nextId) => {
+        const vocab = APOC_STANCE_VOCAB[abilityKey] || ['DEFAULT'];
+        const child = {
+            ...parent,
+            id: `APST_${abilityKey.slice(0, 2)}_${nextId}`,
+            preferred: Array.isArray(parent.preferred) ? parent.preferred.slice() : ['OPEN_DUEL'],
+            castDelaySec: parent.castDelaySec ?? 0.06,
+            hpThreshold: parent.hpThreshold ?? 100,
+            trials: 0,
+            fitness: 0.50,
+            lastUsedRound: -99,
+            parentId: parent.id
+        };
+
+        if (tags.includes('WASTED_CAST')) {
+            child.castDelaySec = Number(clamp(child.castDelaySec - 0.04, 0.0, 0.45).toFixed(2));
+            child.hpThreshold = Math.round(clamp(child.hpThreshold - 10, 55, 100));
+            const altStances = vocab.filter(s => s !== parent.stance);
+            if (altStances.length > 0 && rnd() < 0.70) child.stance = pick(altStances);
+        } else if (tags.includes('LOW_IMPACT_CAST')) {
+            if (rnd() < 0.55) child.stance = pick(vocab);
+            const swapSit = pick(APOC_SITUATIONS);
+            if (!child.preferred.includes(swapSit)) {
+                if (child.preferred.length >= 3) child.preferred.shift();
+                child.preferred.push(swapSit);
+            }
+            child.castDelaySec = Number(clamp(child.castDelaySec + (rnd() - 0.5) * 0.18, 0.0, 0.45).toFixed(2));
+            child.hpThreshold = Math.round(clamp(child.hpThreshold + (rnd() - 0.5) * 24, 55, 100));
+        } else {
+            if (rnd() < 0.45) child.stance = pick(vocab);
+            if (rnd() < 0.50) {
+                const candSit = pick(APOC_SITUATIONS);
+                if (!child.preferred.includes(candSit)) {
+                    if (child.preferred.length >= 3) child.preferred.shift();
+                    child.preferred.push(candSit);
+                }
+            }
+            child.castDelaySec = Number(clamp(child.castDelaySec + (rnd() - 0.5) * 0.14, 0.0, 0.45).toFixed(2));
+            child.hpThreshold = Math.round(clamp(child.hpThreshold + (rnd() - 0.5) * 18, 55, 100));
+        }
+
+        const abName = APOC_ABILITY_LABELS[abilityKey] || abilityKey;
+        child.note = `天啟變異 ${abName}: ${child.stance} (HP≤${child.hpThreshold})`;
+        return child;
+    };
+}
+
+function evolveApocalypseTacticPool(abilityKey, directedTags = []) {
+    const tb = brain?.apocalypseTacticalBrain;
+    const pool = tb?.stances?.[abilityKey];
+    if (!Array.isArray(pool) || pool.length === 0) return null;
+
+    const rigor = getStageRigor();
+    const effProbation = Math.max(PROBATION_TRIALS, rigor.minTrials);
+
+    pool.sort((a, b) => (b.fitness || 0) - (a.fitness || 0));
+    const elites = new Set(pool.filter(s => (s.trials || 0) >= effProbation).slice(0, ELITE_COUNT));
+    const activeProb = pool.filter(s => (s.trials || 0) < effProbation && s.parentId).length;
+    if (activeProb >= rigor.maxProbation) return null;
+
+    let worstIdx = -1;
+    if (pool.length >= APOC_STANCE_CAP) {
+        let worstFit = Infinity;
+        for (let i = 0; i < pool.length; i++) {
+            const s = pool[i];
+            if (elites.has(s) || (s.trials || 0) < effProbation) continue;
+            if ((s.fitness ?? 0.5) < worstFit) {
+                worstFit = s.fitness ?? 0.5;
+                worstIdx = i;
+            }
+        }
+        if (worstIdx === -1) return null;
+    }
+
+    const parentPool = pool.slice(0, Math.min(rigor.parentTopK, pool.length));
+    const mutateFn = mutateApocalypseStance(abilityKey);
+    const minNovelty = Math.max(0.09, rigor.cloneDist + 0.01);
+
+    for (let attempt = 0; attempt < 5; attempt++) {
+        const parent = pick(parentPool);
+        const cand = mutateFn(parent, attempt < 3 ? directedTags : [], brain.nextId + 1);
+        if (!cand) continue;
+        const tooSimilar = pool.some((ex, idx) => idx !== worstIdx && computeGeneSimilarityDistance(ex, cand) < minNovelty);
+        if (!tooSimilar) {
+            brain.nextId++;
+            if (worstIdx !== -1) pool.splice(worstIdx, 1);
+            cand.createdRound = brain.roundsProcessed;
+            pool.push(cand);
+            tb.totalMutations = (tb.totalMutations || 0) + 1;
+            return cand;
+        }
+    }
+    return null;
+}
+
+function cleanApocalypseTacticalBrain(b, isPostAscension = false) {
+    const tb = b?.apocalypseTacticalBrain;
+    if (!tb || !tb.matrix || !tb.stances) return 0;
+
+    // 1. Gently decay stale (ability, situation) matrix weights back toward 0.50 so bots stay versatile
+    const curRound = b.roundsProcessed || 0;
+    for (const aKey of APOCALYPSE_ABILITY_KEYS) {
+        const row = tb.matrix[aKey];
+        if (!row) continue;
+        for (const sit of APOC_SITUATIONS) {
+            const cell = row[sit];
+            if (!cell || (cell.trials || 0) === 0) continue;
+            const staleRounds = curRound - (cell.lastRound || 0);
+            if (staleRounds >= 6) {
+                cell.weight = Number((0.50 + ((cell.weight ?? 0.50) - 0.50) * 0.90).toFixed(3));
+            }
+        }
+    }
+
+    // 2. Purge proven weak / duplicate ability stance mutants using DOOM's own consolidator
+    const rigor = getStageRigor();
+    const opts = {
+        allowBottomCull: isPostAscension,
+        cloneDist: rigor.cloneDist,
+        floorRatio: rigor.floorRatio,
+        trashFitnessCutoff: rigor.trashCutoff,
+        decayElites: isPostAscension,
+        strictRules: false,
+        protectProbation: true,
+        protectWinnerFitness: 0.58,
+        minTrials: rigor.minTrials
+    };
+
+    let removed = 0;
+    for (const aKey of APOCALYPSE_ABILITY_KEYS) {
+        removed += consolidateSinglePool(tb.stances[aKey], APOC_STANCE_CAP, opts);
+        if (tb.counterResponses?.[aKey]) {
+            removed += consolidateSinglePool(tb.counterResponses[aKey], APOC_COUNTER_CAP, opts);
+        }
+    }
+    if (removed > 0) {
+        tb.lastNote = `異能基因清理: 汰除 ${removed} 個低效/重複異能習慣`;
+    }
+    return removed;
+}
+
+export function getApocalypseBrainUIStatus() {
+    const b = loadBrain();
+    const tb = b.apocalypseTacticalBrain || makeDefaultApocalypseTacticalBrain();
+    let learnedCells = 0;
+    for (const aKey of APOCALYPSE_ABILITY_KEYS) {
+        for (const sit of APOC_SITUATIONS) {
+            if ((tb.matrix?.[aKey]?.[sit]?.trials || 0) >= 2) learnedCells++;
+        }
+    }
+    return {
+        totalCasts: tb.totalCasts || 0,
+        adaptations: tb.adaptations || 0,
+        forcedMovements: tb.forcedMovements || 0,
+        activeMutations: countApocalypseActiveMutations(tb),
+        maxMutations: APOC_MAX_ACTIVE_MUTATIONS,
+        totalMutations: tb.totalMutations || 0,
+        activeCounterMutations: countApocalypseCounterMutations(tb),
+        maxCounterMutations: APOC_MAX_COUNTER_MUTATIONS,
+        counterTotalEvents: tb.counterTotalEvents || 0,
+        learnedCells,
+        maxCells: APOCALYPSE_ABILITY_KEYS.length * APOC_SITUATIONS.length,
+        castThreshold: tb.castThreshold ?? 0.50,
+        lastNote: tb.lastNote || '觀察天啟戰術與異能反制中...'
+    };
+}
+
+export function selectBotApocalypseCounterGene(bot, enemyAbility) {
+    if (!isApocalypseMode() || !bot || !bot.isBot || !enemyAbility) return null;
+    ensureRoundContextStarted();
+    loadBrain();
+    const pool = brain.apocalypseTacticalBrain?.counterResponses?.[enemyAbility];
+    if (!Array.isArray(pool) || pool.length === 0) return null;
+
+    const curRound = matchState.roundNumber || 1;
+    if (!bot._apocCounterGenes || bot._apocCounterGenesRound !== curRound) {
+        bot._apocCounterGenes = {};
+        bot._apocCounterGenesRound = curRound;
+    }
+    if (!bot._apocCounterGenes[enemyAbility]) {
+        const chosen = selectFromPool(pool, null, brain.roundsProcessed, PROBATION_TRIALS);
+        bot._apocCounterGenes[enemyAbility] = chosen;
+        if (chosen) chosen.lastUsedRound = brain.roundsProcessed;
+    }
+    return bot._apocCounterGenes[enemyAbility];
+}
+
+export function onEvoApocalypseCounterStart(bot, enemyAbility, gene, threatPos = null) {
+    if (!isApocalypseMode() || !bot || !bot.isBot || !gene) return;
+    ensureRoundContextStarted();
+    loadBrain();
+    if (!Array.isArray(roundCtx.apocalypseCounters)) roundCtx.apocalypseCounters = [];
+
+    const now = world.gameTime;
+    const evalWindow = Math.max(1.0, Math.min(3.2, (gene.holdSec ?? 1.8) + 0.35));
+    if ((gene.trials || 0) >= 2 && (gene.fitness ?? 0.5) >= 0.58) {
+        triggerBotMutationPopup(bot, bot.team, 'ACTIVATED', `APCT_${enemyAbility}_${gene.tactic}`);
+    }
+
+    roundCtx.apocalypseCounters.push({
+        bot,
+        botId: bot.id,
+        team: bot.team,
+        enemyAbility,
+        gene,
+        startTime: now,
+        evalAt: now + evalWindow,
+        hpAtStart: bot.health || 100,
+        startX: bot.x,
+        startY: bot.y,
+        wasInSmoke: isInsideSmoke(bot.x, bot.y, 12),
+        hadObjectiveHold: Boolean(bot.isHoldingSiteGuard || bot.isHoldingCrossfire || c4State.isPlanted),
+        threatX: threatPos?.x ?? null,
+        threatY: threatPos?.y ?? null,
+        counterDmg: 0,
+        counterKills: 0,
+        resolved: false
+    });
+}
+
+export function recordApocalypseCounterCombat(bot, damage = 0, killed = false) {
+    if (!isApocalypseMode() || !bot || !Array.isArray(roundCtx.apocalypseCounters)) return;
+    for (let i = roundCtx.apocalypseCounters.length - 1; i >= 0; i--) {
+        const rec = roundCtx.apocalypseCounters[i];
+        if (!rec || rec.resolved || rec.botId !== bot.id) continue;
+        rec.counterDmg += damage;
+        if (killed) rec.counterKills += 1;
+        break;
+    }
+}
+
+export function getBotApocalypseStance(bot, abilityKey) {
+    if (!isApocalypseMode() || !bot || !bot.isBot || !abilityKey) return null;
+    ensureRoundContextStarted();
+    loadBrain();
+    const tb = brain.apocalypseTacticalBrain;
+    const pool = tb?.stances?.[abilityKey];
+    if (!Array.isArray(pool) || pool.length === 0) return null;
+
+    const curRound = matchState.roundNumber || 1;
+    if (!bot._apocStances || bot._apocStancesRound !== curRound) {
+        bot._apocStances = {};
+        bot._apocStancesRound = curRound;
+    }
+    if (!bot._apocStances[abilityKey]) {
+        const chosen = selectFromPool(pool, null, brain.roundsProcessed, PROBATION_TRIALS);
+        bot._apocStances[abilityKey] = chosen;
+        if (chosen) chosen.lastUsedRound = brain.roundsProcessed;
+    }
+    return bot._apocStances[abilityKey];
+}
+
+export function selectBotApocalypseDecision(bot, readyAbilities, ctx) {
+    if (!isApocalypseMode() || !bot || !bot.isBot || !Array.isArray(readyAbilities) || readyAbilities.length === 0) {
+        return null;
+    }
+    if (!ctx || !Array.isArray(ctx.activeSituations) || ctx.activeSituations.length === 0) {
+        return null;
+    }
+
+    ensureRoundContextStarted();
+    loadBrain();
+    const tb = brain.apocalypseTacticalBrain;
+    if (!tb || !tb.matrix) return null;
+
+    const baseThreshold = tb.castThreshold ?? 0.50;
+    const effectiveThreshold = ctx.isEmergencyContact ? Math.max(0.36, baseThreshold - 0.10) : baseThreshold;
+
+    let bestDecision = null;
+    let bestScore = -Infinity;
+
+    for (let i = 0; i < readyAbilities.length; i++) {
+        const abilityKey = readyAbilities[i];
+        const row = tb.matrix[abilityKey];
+        if (!row) continue;
+
+        const stanceObj = getBotApocalypseStance(bot, abilityKey);
+        const preferredSits = stanceObj?.preferred || [];
+        const stanceFit = stanceObj?.fitness ?? 0.52;
+
+        let bestSitForAbility = null;
+        let bestSitScore = -Infinity;
+
+        for (let s = 0; s < ctx.activeSituations.length; s++) {
+            const sit = ctx.activeSituations[s];
+            const cell = row[sit];
+            if (!cell) continue;
+
+            // Untested situation-ability pairs get a mild exploration boost so bots adapt within 1-2 matches
+            const exploreBoost = (cell.trials || 0) < 2 ? 0.08 : ((cell.trials || 0) < 4 ? 0.03 : 0);
+            const synergy = preferredSits.includes(sit) ? 0.06 : 0;
+            const stanceBias = (stanceFit - 0.50) * 0.20;
+            const score = (cell.weight ?? 0.50) + exploreBoost + synergy + stanceBias;
+
+            if (score > bestSitScore) {
+                bestSitScore = score;
+                bestSitForAbility = sit;
+            }
+        }
+
+        if (bestSitForAbility && bestSitScore > bestScore) {
+            bestScore = bestSitScore;
+            bestDecision = {
+                abilityKey,
+                situation: bestSitForAbility,
+                stanceObj,
+                stance: stanceObj?.stance || 'DEFAULT',
+                score: bestSitScore
+            };
+        }
+    }
+
+    if (!bestDecision || bestDecision.score < effectiveThreshold) {
+        return null;
+    }
+    return bestDecision;
+}
+
+export function onEvoApocalypseAbilityCast(bot, abilityKey, situation = 'OPEN_DUEL', stanceObj = null) {
+    if (!isApocalypseMode() || !bot || !bot.isBot || !abilityKey) return;
+    ensureRoundContextStarted();
+    loadBrain();
+
+    const now = world.gameTime;
+    const isAWP = bot.getEquippedKey?.() === 'AWP';
+    const evalWindows = {
+        HUNTER_INSTINCT: isAWP ? 0.85 : 1.35,
+        ADRENALINE: 2.8,
+        SIXTH_SENSE: 3.3,
+        SHADOW_CLONE: 3.6,
+        PRIME_UTILITY: 5.5
+    };
+
+    const stance = stanceObj || getBotApocalypseStance(bot, abilityKey);
+    if (stance && (stance.trials || 0) >= 2 && (stance.fitness ?? 0.5) >= 0.58) {
+        triggerBotMutationPopup(bot, bot.team, 'ACTIVATED', `APOC_${abilityKey}_${situation}`);
+    }
+
+    // Snapshot nearby/contested enemies at cast time to measure forced displacement (anti-false-positive)
+    const enemies = bot.team === 'CT' ? (world.livingT || []) : (world.livingCT || []);
+    const enemySnapshots = [];
+    for (let i = 0; i < enemies.length; i++) {
+        const e = enemies[i];
+        if (!e || e.isDead) continue;
+        const distToCaster = Math.hypot(e.x - bot.x, e.y - bot.y);
+        const inSmoke = isInsideSmoke(e.x, e.y, 12);
+        const nearC4 = c4State.isPlanted && Math.hypot(e.x - c4State.plantX, e.y - c4State.plantY) <= 420;
+        if (distToCaster <= 680 || (inSmoke && distToCaster <= 780) || nearC4) {
+            const speedAtCast = Math.hypot(e.vx || 0, e.vy || 0);
+            const hadLOS = getMapLineOfSight(bot.x, bot.y, e.x, e.y);
+            enemySnapshots.push({
+                enemy: e,
+                x: e.x,
+                y: e.y,
+                inSmoke,
+                distToCaster,
+                hadLOS,
+                speedAtCast,
+                wasHolding: speedAtCast < 95,
+                hadSmokeCover: inSmoke || !hadLOS
+            });
+        }
+    }
+
+    roundCtx.apocalypseCasts.push({
+        bot,
+        botId: bot.id,
+        team: bot.team,
+        abilityKey,
+        situation: APOC_SITUATIONS.includes(situation) ? situation : 'OPEN_DUEL',
+        stanceObj: stance,
+        castTime: now,
+        evalAt: now + (evalWindows[abilityKey] || 3.2),
+        hpAtCast: bot.health || 100,
+        castX: bot.x,
+        castY: bot.y,
+        enemySnapshots,
+        // Ability-specific metrics
+        hunterShots: 0,
+        hunterHits: 0,
+        hunterKills: 0,
+        adrenalineDmg: 0,
+        adrenalineKills: 0,
+        adrenalineEscaped: false,
+        sixthSenseHits: 0,
+        sixthSenseHardHits: 0,
+        sixthSenseKills: 0,
+        cloneDamageAbsorbed: 0,
+        cloneHitsBaited: 0,
+        cloneSpots: 0,
+        primeUtilScore: 0,
+        primeUtilAllyBlinded: false,
+        primeUtilResolved: false,
+        resolved: false
+    });
+}
+
+export function recordApocalypseAbilityEvent(actorOrTeam, eventType, data = {}) {
+    if (!isApocalypseMode() || !roundCtx.apocalypseCasts || roundCtx.apocalypseCasts.length === 0) return;
+
+    const isTeamEvent = typeof actorOrTeam === 'string';
+    const actorId = !isTeamEvent ? actorOrTeam?.id : null;
+    const team = isTeamEvent ? actorOrTeam : actorOrTeam?.team;
+
+    for (let i = roundCtx.apocalypseCasts.length - 1; i >= 0; i--) {
+        const c = roundCtx.apocalypseCasts[i];
+        if (!c || c.resolved) continue;
+
+        if (eventType === 'SIXTH_SENSE_TEAM_HIT' && c.abilityKey === 'SIXTH_SENSE' && c.team === team) {
+            c.sixthSenseHits += 1;
+            if (data.inSmoke || data.hardReveal) c.sixthSenseHardHits += 1;
+            if (data.killed) c.sixthSenseKills += 1;
+            break;
+        }
+
+        if (actorId === null || c.botId !== actorId) continue;
+
+        if (c.abilityKey === 'HUNTER_INSTINCT') {
+            if (eventType === 'HUNTER_SHOT') c.hunterShots += (data.count || 1);
+            else if (eventType === 'HUNTER_HIT') c.hunterHits += 1;
+            else if (eventType === 'HUNTER_KILL') {
+                c.hunterHits += 1;
+                c.hunterKills += 1;
+                c.evalAt = Math.min(c.evalAt, world.gameTime + 0.1);
+            }
+        } else if (c.abilityKey === 'ADRENALINE') {
+            if (eventType === 'ADRENALINE_DMG') c.adrenalineDmg += (data.damage || 0);
+            else if (eventType === 'ADRENALINE_KILL') {
+                c.adrenalineDmg += (data.damage || 0);
+                c.adrenalineKills += 1;
+            } else if (eventType === 'ADRENALINE_ESCAPED') {
+                c.adrenalineEscaped = true;
+            }
+        } else if (c.abilityKey === 'SHADOW_CLONE') {
+            if (eventType === 'CLONE_BAITED_HIT') {
+                c.cloneHitsBaited += 1;
+                c.cloneDamageAbsorbed += (data.damage || 0);
+            } else if (eventType === 'CLONE_SPOTTED_ENEMY') {
+                c.cloneSpots += (data.count || 1);
+            }
+        } else if (c.abilityKey === 'PRIME_UTILITY' && eventType === 'PRIME_UTIL_IMPACT') {
+            c.primeUtilScore += (data.score || 0);
+            if (data.allyBlinded) c.primeUtilAllyBlinded = true;
+            c.primeUtilResolved = true;
+        }
+    }
+}
+
+function measureForcedEnemyDisplacement(c) {
+    const snaps = c.enemySnapshots;
+    if (!Array.isArray(snaps) || snaps.length === 0) {
+        return { credit: 0, smokeFlushes: 0, forcedRetreats: 0, forcedPushes: 0, totalEvents: 0 };
+    }
+
+    const refX = (c.bot && !c.bot.isDead) ? c.bot.x : (c.castX ?? 0);
+    const refY = (c.bot && !c.bot.isDead) ? c.bot.y : (c.castY ?? 0);
+
+    let smokeFlushes = 0;
+    let forcedRetreats = 0;
+    let forcedPushes = 0;
+
+    for (let i = 0; i < snaps.length; i++) {
+        const s = snaps[i];
+        const e = s.enemy;
+        if (!e || e.isDead) continue;
+
+        const movedDist = Math.hypot(e.x - s.x, e.y - s.y);
+        if (movedDist < 65) continue;
+
+        const nowInSmoke = isInsideSmoke(e.x, e.y, 12);
+        const nowDistToCaster = Math.hypot(e.x - refX, e.y - refY);
+        const nowHasLOS = getMapLineOfSight(refX, refY, e.x, e.y);
+
+        // 1. Smoke flush: was inside smoke at cast time and exited smoke
+        if (s.inSmoke && !nowInSmoke) {
+            smokeFlushes++;
+            continue;
+        }
+
+        // 2. Forced retreat: was holding (or close in duel), gave up space / broke LOS (ignores already-rotating sprinters)
+        if ((s.wasHolding || s.distToCaster <= 460) && s.speedAtCast < 125 && movedDist >= 95) {
+            const backedAway = (nowDistToCaster - s.distToCaster) >= 85;
+            const brokeHoldLOS = s.hadLOS && !nowHasLOS;
+            if (backedAway || brokeHoldLOS) {
+                forcedRetreats++;
+                continue;
+            }
+        }
+
+        // 3. Forced push / bait exposure: was tucked behind smoke/cover and swung out into open LOS
+        if (s.hadSmokeCover && !nowInSmoke && nowHasLOS && movedDist >= 75) {
+            forcedPushes++;
+        }
+    }
+
+    const rawCredit = (smokeFlushes * 0.22) + (forcedRetreats * 0.18) + (forcedPushes * 0.16);
+    const totalEvents = smokeFlushes + forcedRetreats + forcedPushes;
+    return {
+        credit: Math.min(0.32, rawCredit), // Capped below a kill so space-making complements lethality
+        smokeFlushes,
+        forcedRetreats,
+        forcedPushes,
+        totalEvents
+    };
+}
+
+function gradeApocalypseCastRecord(c, now, winningTeam) {
+    const botDead = Boolean(!c.bot || c.bot.isDead);
+    const wonBonus = (winningTeam && c.team === winningTeam) ? 0.08 : 0;
+    const disp = measureForcedEnemyDisplacement(c);
+    c._displacement = disp;
+
+    if (c.abilityKey === 'HUNTER_INSTINCT') {
+        if (c.hunterShots === 0) return clamp(0.08 + disp.credit * 0.35, 0.08, 0.24);
+        return clamp(
+            0.22 +
+            (c.hunterKills > 0 ? 0.58 : 0) +
+            Math.min(0.32, c.hunterHits * 0.14) +
+            disp.credit * 0.55 +
+            wonBonus,
+            0.08, 0.98
+        );
+    }
+
+    if (c.abilityKey === 'SIXTH_SENSE') {
+        const impact = (c.sixthSenseKills * 0.42) +
+            Math.min(0.30, c.sixthSenseHardHits * 0.16) +
+            Math.min(0.20, c.sixthSenseHits * 0.08);
+        return clamp(0.18 + impact + disp.credit + wonBonus, 0.08, 0.98);
+    }
+
+    if (c.abilityKey === 'ADRENALINE') {
+        const diedFastEmpty = botDead && c.adrenalineKills === 0 && c.adrenalineDmg < 25;
+        return clamp(
+            0.24 +
+            Math.min(0.50, c.adrenalineKills * 0.36) +
+            Math.min(0.26, c.adrenalineDmg / 110) +
+            (c.adrenalineEscaped && !botDead ? 0.28 : 0) +
+            disp.credit * 0.75 +
+            wonBonus -
+            (diedFastEmpty ? 0.18 : 0),
+            0.08, 0.98
+        );
+    }
+
+    if (c.abilityKey === 'SHADOW_CLONE') {
+        const baitScore = Math.min(0.42, c.cloneHitsBaited * 0.14 + c.cloneDamageAbsorbed / 180);
+        const intelScore = Math.min(0.30, c.cloneSpots * 0.18);
+        const surviveScore = !botDead ? 0.16 : 0;
+        return clamp(0.18 + baitScore + intelScore + surviveScore + disp.credit + wonBonus, 0.08, 0.98);
+    }
+
+    if (c.abilityKey === 'PRIME_UTILITY') {
+        if (!c.primeUtilResolved && c.bot?.primeUtilityCharged) {
+            return 0.14;
+        }
+        return clamp(
+            0.22 +
+            Math.min(0.68, c.primeUtilScore) +
+            disp.credit +
+            wonBonus -
+            (c.primeUtilAllyBlinded ? 0.24 : 0),
+            0.08, 0.98
+        );
+    }
+
+    return 0.50;
+}
+
+function evaluatePendingApocalypseCounters(forceFlush = false, winningTeam = null) {
+    if (!isApocalypseMode() || !Array.isArray(roundCtx.apocalypseCounters) || roundCtx.apocalypseCounters.length === 0) return;
+    loadBrain();
+    const tb = brain.apocalypseTacticalBrain;
+    if (!tb || !tb.counterResponses) return;
+
+    const now = world.gameTime;
+    const rigor = getStageRigor();
+
+    for (let i = roundCtx.apocalypseCounters.length - 1; i >= 0; i--) {
+        const rec = roundCtx.apocalypseCounters[i];
+        if (!rec || rec.resolved) {
+            roundCtx.apocalypseCounters.splice(i, 1);
+            continue;
+        }
+        const botDead = Boolean(!rec.bot || rec.bot.isDead);
+        if (!forceFlush && !botDead && now < rec.evalAt) continue;
+
+        rec.resolved = true;
+        tb.counterTotalEvents = (tb.counterTotalEvents || 0) + 1;
+
+        const survived = !botDead;
+        const dmgTaken = survived ? Math.max(0, rec.hpAtStart - (rec.bot.health || 0)) : rec.hpAtStart;
+        const escapedSmokeAlert = rec.enemyAbility === 'SIXTH_SENSE' && rec.wasInSmoke && survived && !isInsideSmoke(rec.bot.x, rec.bot.y, 12);
+        const heldObjective = survived && rec.hadObjectiveHold && Math.hypot(rec.bot.x - rec.startX, rec.bot.y - rec.startY) <= 320;
+        const wonBonus = (winningTeam && rec.team === winningTeam) ? 0.06 : 0;
+
+        let fit = 0.14;
+        if (survived) fit += 0.34;
+        if (survived && dmgTaken <= 15) fit += 0.22;
+        else if (survived && dmgTaken <= 40) fit += 0.10;
+        if (rec.counterKills > 0) fit += 0.32;
+        fit += Math.min(0.16, (rec.counterDmg || 0) / 100);
+        if (escapedSmokeAlert) fit += 0.12;
+        if (heldObjective) fit += 0.08;
+        if (botDead && (rec.counterDmg || 0) < 25) fit -= 0.12;
+        fit = clamp(fit + wonBonus, 0.08, 0.98);
+
+        if (rec.gene) {
+            rec.gene.trials = (rec.gene.trials || 0) + 1;
+            const alpha = rec.gene.trials <= 3 ? 0.30 : Math.max(0.14, rigor.emaMature);
+            rec.gene.fitness = Number(clamp((rec.gene.fitness ?? 0.52) * (1 - alpha) + fit * alpha, 0.10, 0.96).toFixed(3));
+        }
+
+        const tags = [];
+        if (botDead) tags.push('SURVIVAL_FAIL');
+        else if (dmgTaken >= 50) tags.push('HIGH_DAMAGE_TAKEN');
+
+        if (tags.length > 0 || rnd() < 0.22) {
+            const child = evolveApocalypseCounterPool(rec.enemyAbility, tags);
+            if (child) {
+                tb.lastNote = child.note;
+                triggerTeamMutationPopup(rec.team, rec.team, 'GENERATED', `GEN_${child.id}`);
+            }
+        }
+
+        roundCtx.apocalypseCounters.splice(i, 1);
+    }
+}
+
+function evaluatePendingApocalypseCasts(forceFlush = false, winningTeam = null) {
+    if (!isApocalypseMode()) return;
+    evaluatePendingApocalypseCounters(forceFlush, winningTeam);
+
+    if (!roundCtx.apocalypseCasts || roundCtx.apocalypseCasts.length === 0) return;
+    loadBrain();
+    const tb = brain.apocalypseTacticalBrain;
+    if (!tb || !tb.matrix) return;
+
+    const now = world.gameTime;
+    const rigor = getStageRigor();
+
+    for (let i = roundCtx.apocalypseCasts.length - 1; i >= 0; i--) {
+        const c = roundCtx.apocalypseCasts[i];
+        if (!c || c.resolved) {
+            roundCtx.apocalypseCasts.splice(i, 1);
+            continue;
+        }
+        if (!forceFlush && now < c.evalAt) continue;
+
+        c.resolved = true;
+        const impactFit = gradeApocalypseCastRecord(c, now, winningTeam);
+        tb.totalCasts = (tb.totalCasts || 0) + 1;
+
+        const dispEvents = c._displacement?.totalEvents || 0;
+        if (dispEvents > 0) {
+            tb.forcedMovements = (tb.forcedMovements || 0) + dispEvents;
+        }
+
+        const cell = tb.matrix?.[c.abilityKey]?.[c.situation];
+        if (cell) {
+            const prevWeight = cell.weight ?? 0.50;
+            cell.trials = (cell.trials || 0) + 1;
+            cell.lastRound = brain.roundsProcessed || 0;
+            const alpha = cell.trials <= 3 ? 0.30 : Math.max(0.14, rigor.emaMature);
+            cell.weight = Number(clamp(prevWeight * (1 - alpha) + impactFit * alpha, 0.12, 0.95).toFixed(3));
+
+            if (Math.abs(cell.weight - prevWeight) >= 0.035) {
+                tb.adaptations = (tb.adaptations || 0) + 1;
+                const abName = APOC_ABILITY_LABELS[c.abilityKey] || c.abilityKey;
+                const dirLabel = cell.weight > prevWeight ? '強化' : '收斂';
+                const stName = c.stanceObj?.stance || 'DEFAULT';
+                const dispTag = dispEvents > 0 ? ' (逼退/驅離)' : '';
+                tb.lastNote = `${dirLabel} ${abName} [${stName}] @ ${c.situation}${dispTag}`;
+                if (cell.weight > prevWeight + 0.05) {
+                    triggerTeamMutationPopup(c.team, c.team, 'GENERATED', `APOC_ADAPT_${tb.adaptations}`);
+                }
+            }
+        }
+
+        if (c.stanceObj) {
+            c.stanceObj.trials = (c.stanceObj.trials || 0) + 1;
+            const stAlpha = c.stanceObj.trials <= 3 ? 0.30 : 0.16;
+            c.stanceObj.fitness = Number(
+                clamp((c.stanceObj.fitness ?? 0.52) * (1 - stAlpha) + impactFit * stAlpha, 0.10, 0.96).toFixed(3)
+            );
+        }
+
+        // Self-tune cast threshold: punish empty casts, reward decisive casts
+        const tags = [];
+        if (impactFit < 0.24) {
+            tb.castThreshold = Number(clamp((tb.castThreshold ?? 0.50) + 0.008, 0.42, 0.64).toFixed(3));
+            tags.push('WASTED_CAST');
+        } else if (impactFit < 0.44) {
+            tags.push('LOW_IMPACT_CAST');
+        } else if (impactFit > 0.72) {
+            tb.castThreshold = Number(clamp((tb.castThreshold ?? 0.50) - 0.004, 0.42, 0.64).toFixed(3));
+        }
+
+        // Breed new ability tactic mutant when a cast underperforms or periodically to explore
+        if (tags.length > 0 || rnd() < 0.24) {
+            const child = evolveApocalypseTacticPool(c.abilityKey, tags);
+            if (child) {
+                tb.lastNote = child.note;
+                triggerTeamMutationPopup(c.team, c.team, 'GENERATED', `GEN_${child.id}`);
+            }
+        }
+
+        roundCtx.apocalypseCasts.splice(i, 1);
+    }
+}
+
 function finalizeRoundReflection() {
     if (!isEvolutionActive()) return;
     loadBrain();
     evaluatePendingUtilityImpacts(true);
     evaluateActiveSmokeSparkPunishes(true);
+    evaluatePendingSmokeHitEvents(true);
     brain.roundsProcessed++;
     brain.generation++;
 
@@ -4991,11 +6274,11 @@ function finalizeRoundReflection() {
     const ctWon = ctScored
         ? true
         : (tScored ? false : ((tAlive === 0 && !c4State.isPlanted) || (!c4State.isPlanted && (matchState.roundTimer || 0) <= 0.1)));
-    const tWon = !ctWon;
-    const timeUsed = clamp((115 - (matchState.roundTimer || 0)) / 90, 0, 1);
-
-    updateEnemyMacroProfileAtRoundEnd();
-
+        const tWon = !ctWon;
+        const timeUsed = clamp((115 - (matchState.roundTimer || 0)) / 90, 0, 1);
+    
+        evaluatePendingApocalypseCasts(true, tWon ? 'T' : 'CT');
+        updateEnemyMacroProfileAtRoundEnd();
     // Update fair in-match counter-memory (observed enemy contacts/plants + own failed strats/formations)
     syncMatchCounterReset();
     for (const k in matchCounter.failedStratsT) {
@@ -5244,6 +6527,15 @@ function finalizeRoundReflection() {
         }
     }
 
+    if ((roundCtx.smokeBlindActivity || (roundCtx.smokeBlindTags?.length || 0) > 0) && roundCtx.activeSmokeBlindSpray) {
+        const sbTags = (roundCtx.smokeBlindTags || []).slice();
+        const m = evolvePool(brain.smokeBlindSpray, SMOKE_BLIND_CAP, mutateSmokeBlindSpray, sbTags, PROBATION_TRIALS);
+        if (m) {
+            newestNote = m.note;
+            triggerTeamMutationPopup('BOTH', 'GEN', 'GENERATED', `GEN_${m.id}`);
+        }
+    }
+
     // Real-experience-first pre-ascension climb: core combat pools (Macro, Roles, Micro) NEVER fake-rehearse;
     // only genuinely rare/stage-locked pools get a slow 1-in-3-round trickle so progression never soft-locks
     if (!isPostAscension && !capLocked && brain.roundsProcessed % 3 === 0) {
@@ -5355,6 +6647,8 @@ export function syncEvolutionRoundState() {
     trackPlayerPlaystyleObservation();
     evaluatePendingUtilityImpacts();
     evaluateActiveSmokeSparkPunishes();
+    evaluatePendingSmokeHitEvents();
+    evaluatePendingApocalypseCasts(false);
 
     const curKey = `${world.matchSeed || 0}_${matchState.roundNumber || 1}`;
 
@@ -5409,6 +6703,7 @@ if (typeof window !== 'undefined') {
             learnedUtilityLineups: b.learnedUtilityLineups,
             playerMicroStyle: b.playerMicroStyle,
             spotCounterplay: b.spotCounterplay,
+            apocalypseTacticalBrain: b.apocalypseTacticalBrain,
             recentReflections: b.recentReflections
         });
         return b;
