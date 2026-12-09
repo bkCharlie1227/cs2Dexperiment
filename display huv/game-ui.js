@@ -588,7 +588,7 @@ export function renderApocalypseLobbyUI() {
         const active = world.difficulty === "APOCALYPSE";
         apocBtn.disabled = !status.isUnlocked;
         if (!status.isUnlocked) {
-            apocBtn.innerHTML = `🔒 天啟 <span id="apocalypse-lock-sub" class="block text-[9px] font-bold text-rose-300/80">Gold Apex 連勝 ${status.goldApexWinStreak}/${status.requiredWins} 解鎖</span>`;
+            apocBtn.innerHTML = `🔒 天啟 <span id="apocalypse-lock-sub" class="block text-[9px] font-bold text-rose-300/80">蛻變難度 連勝 ${status.goldApexWinStreak}/${status.requiredWins} 解鎖</span>`;
             apocBtn.className = "col-span-2 py-2 px-2 rounded-lg border border-zinc-700 bg-black/50 text-zinc-500 font-black text-xs transition-all cursor-not-allowed";
         } else {
             apocBtn.innerHTML = `☄️ 天啟 <span id="apocalypse-lock-sub" class="block text-[9px] font-bold text-amber-300">${streakSub}</span>`;
