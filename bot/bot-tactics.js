@@ -7297,7 +7297,100 @@ export function executeBotGunplay(bot, activeTarget, aimPoint, distToTarget, dt,
         }
     }
 
-    const curDir = bot.counterStrafeDir || 1;
+    const useFancyOpenFootwork = !inTightCorridor && !hasNearbyCornerToHug(bot);
+
+    if (bot.combatCadenceState === "BURST_RESET") {
+        bot.isCrouching = false;
+        bot.isSilentWalking = false;
+        const curDir = bot.counterStrafeDir || 1;
+        const jukeWave = useFancyOpenFootwork
+            ? Math.sin((bot.combatCadenceTimer || 0) * 14.0) * 0.42
+            : 0;
+        const resetBias = ((bot.health < 55 || distToTarget < 240) ? 0.28 : -0.16) + jukeWave;
+        let strafeAngle = normalizeAngle(aimAngle + (curDir * (Math.PI * 0.5 + resetBias)));
+        const oppAngle = normalizeAngle(aimAngle - (curDir * (Math.PI * 0.5 + resetBias)));
+        const curBlocked = checkWallCollision(bot.x + Math.cos(strafeAngle) * 30, bot.y + Math.sin(strafeAngle) * 30, bot.radius);
+        const oppBlocked = checkWallCollision(bot.x + Math.cos(oppAngle) * 30, bot.y + Math.sin(oppAngle) * 30, bot.radius);
+        if (curBlocked && !oppBlocked) {
+            bot.counterStrafeDir = -curDir;
+            bot.strafeDirLockUntil = world.gameTime + 0.34;
+            strafeAngle = oppAngle;
+        }
+        if (!curBlocked || !oppBlocked) {
+            moveBotWithSliding(bot, strafeAngle, 190, dt, false);
+        } else {
+            brakeBot(bot, dt);
+        }
+
+        if (bot.combatCadenceTimer >= bot.nextStrafeWindow) {
+            bot.combatCadenceState = "STOP_AND_BURST";
+            bot.combatCadenceTimer = 0;
+            bot.nextStopWindow = bot.isSegmentedRespray ? (0.22 + rnd() * 0.08) : (0.15 + rnd() * 0.08);
+            // 65% reverse direction, 35% double-strafe fake to break player tracking
+            if (world.gameTime >= (bot.strafeDirLockUntil || 0) && rnd() < 0.65) {
+                bot.counterStrafeDir = -(bot.counterStrafeDir || 1);
+                bot.strafeDirLockUntil = world.gameTime + 0.28;
+            }
+        }
+        return;
+    }
+
+    const shouldADADBait = !isFinishable && !isRunAndGunWep && !inTightCorridor && !enemyBoltOnCooldown &&
+        distToTarget >= 165 && distToTarget <= 560;
+
+    // Single-move utility cover tuck: never stack a 2nd moveBotWithSliding on top of STRAFE or STOP_AND_BURST
+    const threwUtilityNow = tryExecuteTacticalUtility(bot, dt, activeTarget);
+    const activeUtilRetreat = !threwUtilityNow &&
+        bot.utilityCoverRetreat &&
+        world.gameTime < bot.utilityCoverRetreat.expiresAt &&
+        Math.hypot(bot.utilityCoverRetreat.x - bot.x, bot.utilityCoverRetreat.y - bot.y) > 18;
+
+    if (activeUtilRetreat) {
+        bot.isCrouching = false;
+        steerBotToDestination(bot, bot.utilityCoverRetreat.x, bot.utilityCoverRetreat.y, 185, dt, { stopRadius: 12, autoAim: false });
+        const deagleReadyToTap = !isDeagle || distToTarget <= 195 || (world.gameTime - (bot.lastShotTime || -99)) >= 0.92;
+        if ((bot.equipTimer || 0) <= 0 && !isFlickSettling && deagleReadyToTap && alignedDiff < 0.16) {
+            performAttack(bot, aimPoint.x, aimPoint.y, false);
+        }
+        return;
+    }
+
+    if (bot.combatCadenceState === "STRAFE") {
+        bot.isCrouching = false;
+        bot.isSilentWalking = false;
+
+        // Roll a versatile combat footwork bias per strafe cycle (wide lateral, forward-diagonal press, or diagonal kite)
+        if (!bot._combatMoveStyle || world.gameTime >= (bot._combatMoveStyleUntil || 0)) {
+            const pressAdvantage = isRunAndGunWep || isFinishable || bot.archetype === "ENTRY" || (activeTarget && activeTarget.health <= 45);
+            const wantKite = (bot.health < 55 || distToTarget < 210) && !teammatesBehindInChoke;
+            const r = rnd();
+            let depthBias = 0; // 0 = pure lateral, negative = forward-diagonal press, positive = back-diagonal kite
+            if (wantKite && r < 0.58) depthBias = 0.34;
+            else if (pressAdvantage && distToTarget > 135 && r < 0.55) depthBias = -0.34;
+            else if (r < 0.25) depthBias = -0.22;
+            else if (r < 0.50 && !teammatesBehindInChoke) depthBias = 0.24;
+            bot._combatMoveStyle = { depthBias };
+            bot._combatMoveStyleUntil = world.gameTime + (0.45 + rnd() * 0.45);
+        }
+
+        if (world.gameTime >= (bot.strafeDirLockUntil || 0)) {
+            const nearbyDuelMate = world.allCharacters.find(other =>
+                other && !other.isDead && other !== bot && other.team === bot.team &&
+                (other.targetEnemy === activeTarget || Math.hypot(other.x - bot.x, other.y - bot.y) < 220)
+            );
+            if (nearbyDuelMate) {
+                const toMateAngle = Math.atan2(nearbyDuelMate.y - bot.y, nearbyDuelMate.x - bot.x);
+                const preferredDir = normalizeAngle(toMateAngle - aimAngle) > 0 ? -1 : 1;
+                const testAng = aimAngle + (preferredDir * (Math.PI / 2));
+                if (preferredDir !== bot.counterStrafeDir &&
+                    !checkWallCollision(bot.x + Math.cos(testAng) * 30, bot.y + Math.sin(testAng) * 30, bot.radius)) {
+                    bot.counterStrafeDir = preferredDir;
+                    bot.strafeDirLockUntil = world.gameTime + 0.32;
+                }
+            }
+        }
+
+        const curDir = bot.counterStrafeDir || 1;
         let fancyMove = null;
         if (useFancyOpenFootwork) {
             fancyMove = resolveFancyOpenFootwork(
@@ -7368,88 +7461,14 @@ export function executeBotGunplay(bot, activeTarget, aimPoint, distToTarget, dt,
                 : (shouldADADBait ? (0.19 + rnd() * 0.08) : (0.22 + rnd() * 0.10));
             // Keep open-ground micro-stops snappier so bots flow smoothly between fancy footwork bursts
             bot.nextStopWindow = useFancyOpenFootwork ? Math.min(0.20, rawStop * 0.78) : rawStop;
-        if (bot.combatCadenceTimer >= bot.nextStrafeWindow) {
-            bot.combatCadenceState = "STOP_AND_BURST";
-            bot.combatCadenceTimer = 0;
-            bot.nextStopWindow = bot.isSegmentedRespray ? (0.22 + rnd() * 0.08) : (0.15 + rnd() * 0.08);
-            // 65% reverse direction, 35% double-strafe fake to break player tracking
+            const dirLockCooldown = isTFastFlood ? 0.50 : 0.28;
+            // 65% snap-reverse, 35% double-strafe fake to stay unpredictable
             if (world.gameTime >= (bot.strafeDirLockUntil || 0) && rnd() < 0.65) {
-                bot.counterStrafeDir = -(bot.counterStrafeDir || 1);
-                bot.strafeDirLockUntil = world.gameTime + 0.28;
+                bot.counterStrafeDir = -bot.counterStrafeDir;
+                bot.strafeDirLockUntil = world.gameTime + dirLockCooldown;
             }
         }
-        return;
-    }
-
-    const shouldADADBait = !isFinishable && !isRunAndGunWep && !inTightCorridor && !enemyBoltOnCooldown &&
-        distToTarget >= 165 && distToTarget <= 560;
-
-    // Single-move utility cover tuck: never stack a 2nd moveBotWithSliding on top of STRAFE or STOP_AND_BURST
-    const threwUtilityNow = tryExecuteTacticalUtility(bot, dt, activeTarget);
-    const activeUtilRetreat = !threwUtilityNow &&
-        bot.utilityCoverRetreat &&
-        world.gameTime < bot.utilityCoverRetreat.expiresAt &&
-        Math.hypot(bot.utilityCoverRetreat.x - bot.x, bot.utilityCoverRetreat.y - bot.y) > 18;
-
-    if (activeUtilRetreat) {
-        bot.isCrouching = false;
-        steerBotToDestination(bot, bot.utilityCoverRetreat.x, bot.utilityCoverRetreat.y, 185, dt, { stopRadius: 12, autoAim: false });
-        const deagleReadyToTap = !isDeagle || distToTarget <= 195 || (world.gameTime - (bot.lastShotTime || -99)) >= 0.92;
-        if ((bot.equipTimer || 0) <= 0 && !isFlickSettling && deagleReadyToTap && alignedDiff < 0.16) {
-            performAttack(bot, aimPoint.x, aimPoint.y, false);
-        }
-        return;
-    }
-
-    if (bot.combatCadenceState === "STRAFE") {
-        bot.isCrouching = false;
-        bot.isSilentWalking = false;
-
-        // Roll a versatile combat footwork bias per strafe cycle (wide lateral, forward-diagonal press, or diagonal kite)
-        if (!bot._combatMoveStyle || world.gameTime >= (bot._combatMoveStyleUntil || 0)) {
-            const pressAdvantage = isRunAndGunWep || isFinishable || bot.archetype === "ENTRY" || (activeTarget && activeTarget.health <= 45);
-            const wantKite = (bot.health < 55 || distToTarget < 210) && !teammatesBehindInChoke;
-            const r = rnd();
-            let depthBias = 0; // 0 = pure lateral, negative = forward-diagonal press, positive = back-diagonal kite
-            if (wantKite && r < 0.58) depthBias = 0.34;
-            else if (pressAdvantage && distToTarget > 135 && r < 0.55) depthBias = -0.34;
-            else if (r < 0.25) depthBias = -0.22;
-            else if (r < 0.50 && !teammatesBehindInChoke) depthBias = 0.24;
-            bot._combatMoveStyle = { depthBias };
-            bot._combatMoveStyleUntil = world.gameTime + (0.45 + rnd() * 0.45);
-        }
-
-        if (world.gameTime >= (bot.strafeDirLockUntil || 0)) {
-            const nearbyDuelMate = world.allCharacters.find(other =>
-                other && !other.isDead && other !== bot && other.team === bot.team &&
-                (other.targetEnemy === activeTarget || Math.hypot(other.x - bot.x, other.y - bot.y) < 220)
-            );
-            if (nearbyDuelMate) {
-                const toMateAngle = Math.atan2(nearbyDuelMate.y - bot.y, nearbyDuelMate.x - bot.x);
-                const preferredDir = normalizeAngle(toMateAngle - aimAngle) > 0 ? -1 : 1;
-                const testAng = aimAngle + (preferredDir * (Math.PI / 2));
-                if (preferredDir !== bot.counterStrafeDir &&
-                    !checkWallCollision(bot.x + Math.cos(testAng) * 30, bot.y + Math.sin(testAng) * 30, bot.radius)) {
-                    bot.counterStrafeDir = preferredDir;
-                    bot.strafeDirLockUntil = world.gameTime + 0.32;
-                }
-            }
-        }
-
-        const depthBias = inTightCorridor ? 0 : (bot._combatMoveStyle?.depthBias || 0);
-        const curDir = bot.counterStrafeDir || 1;
-        let strafeAngle = normalizeAngle(aimAngle + (curDir * (Math.PI / 2 + depthBias)));
-        const oppStrafeAngle = normalizeAngle(aimAngle - (curDir * (Math.PI / 2 + depthBias)));
-        const probeDist = inTightCorridor ? 22 : 30;
-        const curSideBlocked = checkWallCollision(bot.x + Math.cos(strafeAngle) * probeDist, bot.y + Math.sin(strafeAngle) * probeDist, bot.radius);
-        const oppSideBlocked = checkWallCollision(bot.x + Math.cos(oppStrafeAngle) * probeDist, bot.y + Math.sin(oppStrafeAngle) * probeDist, bot.radius);
-
-        if (curSideBlocked && !oppSideBlocked) {
-            if (world.gameTime >= (bot.strafeDirLockUntil || 0)) {
-                bot.counterStrafeDir = -curDir;
-                bot.strafeDirLockUntil = world.gameTime + 0.32;
-            }
-            strafeAngle = oppStrafeAngle;
+    } else {;
         }
 
         const sideBlocked = curSideBlocked && oppSideBlocked;
