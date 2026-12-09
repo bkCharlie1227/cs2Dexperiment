@@ -95,7 +95,8 @@ import {
     getEvoSpotCounterplay,
     onEvoSpotCounterplayStart,
     getLearnedUtilityLineupForBot,
-    claimLearnedUtilityLineup
+    claimLearnedUtilityLineup,
+    getEffectiveTSmokeBreakConfig
 } from './bot-evolution.js';
 const T_ROTATION_COOLDOWN = 8.5;
 const EARLY_MID_DOOR_LOCK_SECONDS = 22.0;
@@ -2829,19 +2830,29 @@ export function executeBotGrenadeThrow(bot, slotNum, targetX, targetY, isExtende
     return true;
 }
 
+function hasUrgentCloseAudioThreat(bot, maxDist = 320, maxAge = 0.95) {
+    const s = bot?.lastHeardSound;
+    if (!s || !Number.isFinite(s.time)) return false;
+    const age = world.gameTime - s.time;
+    if (age < 0 || age > maxAge) return false;
+    if (s.shooter && (s.shooter.isDead || s.shooter.team === bot.team)) return false;
+    return Math.hypot(s.x - bot.x, s.y - bot.y) <= maxDist;
+}
+
 function processPostUtilityPopWait(bot, dt, abortForCloseCombat = false) {
     const holdState = bot?.postThrowHoldState;
     if (!holdState) return false;
 
     const wasJustHit = bot.lastHitBy && !bot.lastHitBy.isDead && (world.gameTime - (bot.lastHitTime || -99) < 0.45);
+    const closeFlankAudio = hasUrgentCloseAudioThreat(bot, 320, 0.95);
     const tDefuseAlert = c4State.isPlanted && bot.team === "T" &&
         (c4State.isBeingDefused || ((world.gameTime - (c4State.lastDefuseSoundTime ?? -99)) >= 0 && (world.gameTime - (c4State.lastDefuseSoundTime ?? -99)) < 5.0));
     const isUrgentClock = (c4State.isPlanted && bot.team === "CT" && c4State.timer <= (bot.hasDefuseKit ? 7.5 : 12.5)) ||
         tDefuseAlert ||
         (!c4State.isPlanted && bot.team === "T" && matchState.roundTimer <= 18.0);
 
-    // Abort wait immediately if peeked/shot, planting/defusing, or clock becomes critical
-    if (bot.isDead || abortForCloseCombat || wasJustHit || isUrgentClock ||
+    // Abort wait immediately if peeked/shot, hearing close footsteps, planting/defusing, or clock becomes critical
+    if (bot.isDead || abortForCloseCombat || wasJustHit || closeFlankAudio || isUrgentClock ||
         bot.isDefusing || bot.executePhase === "PLANT_LOCK" || world.gameTime >= holdState.maxWaitUntil) {
         bot.postThrowHoldState = null;
         return false;
@@ -2947,9 +2958,10 @@ export function processPendingUtilityThrow(bot, dt, abortForCloseCombat = false)
     }
     const wepAvailable = !pending.wepFlag || Boolean(bot[pending.wepFlag]);
     const wasJustHit = bot.lastHitBy && !bot.lastHitBy.isDead && (world.gameTime - bot.lastHitTime < 0.45);
+    const closeFlankAudio = hasUrgentCloseAudioThreat(bot, 300, 0.85);
     const isBlinded = (bot.blindTimer || 0) > 0.65;
 
-    if (bot.isDead || abortForCloseCombat || wasJustHit || isBlinded || bot.isDefusing ||
+    if (bot.isDead || abortForCloseCombat || wasJustHit || closeFlankAudio || isBlinded || bot.isDefusing ||
         bot.executePhase === "PLANT_LOCK" || !wepAvailable || world.gameTime >= pending.expiresAt) {
         bot.pendingUtilityThrow = null;
         bot._pendingCounterplayMeta = null;
@@ -4396,6 +4408,7 @@ export function trySmokeSparkContainmentUtility(bot, spark) {
 export function executeSmokeSparkContainment(bot, spark, dt) {
     if (!bot || bot.isDead || !spark) return false;
     if (isInsideSmoke(bot.x, bot.y, 10)) return false;
+    if (hasUrgentCloseAudioThreat(bot, 300, 0.90)) return false;
 
     const cfg = resolveSmokeSparkPunishParams(bot);
     if ((spark.shotCount || 1) < cfg.minShotsToCommit) return false;
@@ -4606,6 +4619,7 @@ export function tryExecuteTacticalUtility(bot, dt, closestEnemy) {
     if (bot.executePhase === "PLANT_LOCK") return false;
     if (world.gameTime - (bot.lastUtilityThrowTime || -99) < 1.65) return false;
     if (!bot.hasSmoke && !bot.hasHE && !bot.hasFlash && !bot.hasMolotov) return false;
+    if (!closestEnemy && hasUrgentCloseAudioThreat(bot, 320, 0.95)) return false;
 
     const roundElapsed = getRoundElapsed();
     const fastExecute = bot.team === "T" && isTFastExecuteActive(bot.assignedSite || "A");
@@ -5228,13 +5242,19 @@ export function evaluateAdaptiveTStrategy() {
         c.team === "T" && isPointInTacticalSector(c.x, c.y, currentTargetSite)
     ).length;
 
+    const isNearTargetForSmoke = (t) =>
+        isPointInTacticalSector(t.x, t.y, currentTargetSite) ||
+        Math.hypot(
+            (currentTargetSite === "A" ? MAP.siteA.safeSpot.x : MAP.siteB.safeSpot.x) - t.x,
+            (currentTargetSite === "A" ? MAP.siteA.safeSpot.y : MAP.siteB.safeSpot.y) - t.y
+        ) < 760;
+
     const tsSmokedAtTarget = aliveTs.filter(t =>
-        t.smokedChokeUntil && world.gameTime < t.smokedChokeUntil &&
-        (isPointInTacticalSector(t.x, t.y, currentTargetSite) ||
-            Math.hypot(
-                (currentTargetSite === "A" ? MAP.siteA.safeSpot.x : MAP.siteB.safeSpot.x) - t.x,
-                (currentTargetSite === "A" ? MAP.siteA.safeSpot.y : MAP.siteB.safeSpot.y) - t.y
-            ) < 760)
+        t.smokedChokeUntil && world.gameTime < t.smokedChokeUntil && isNearTargetForSmoke(t)
+    ).length;
+
+    const tsDangerousSmokeAtTarget = aliveTs.filter(t =>
+        t.smokedChokeDangerousUntil && world.gameTime < t.smokedChokeDangerousUntil && isNearTargetForSmoke(t)
     ).length;
 
     const allCTs = [world.player, ...(world.bots || [])].filter(e => e && e.team === "CT");
@@ -5254,17 +5274,25 @@ export function evaluateAdaptiveTStrategy() {
         ctAtTarget >= 1 &&
         ctAtOpposite <= 1;
 
-    // Never pivot away when firing lines, entry picks, or T utility already show the target site is mostly clean/advantaged
-    // (Exception: 5s+ engagement stalemate with zero CT kills and no site entry)
-    if (!engagementStalemate && isTargetSiteCleanOrAdvantaged(currentTargetSite, ctAtTarget, ctAtOpposite, ctAtMid, tsNearTarget)) {
-        return;
-    }
-
-    // Only pivot when genuinely stacked/outnumbered, baited, stalled, or stuck in a 5s+ no-advantage engagement
-    const outnumberedAtChoke = ctAtTarget >= 2 && (ctAtTarget >= tsNearTarget || ctAtTarget >= 3);
-    const baitedCTUtility = ctDumpedUtilAtTarget && ctAtTarget >= 2 && ctAtOpposite === 0 && roundElapsed >= 9.5;
-    const smokedOutAtChoke = tsSmokedAtTarget >= 2 && ctAtTarget >= 2 && ctAtOpposite === 0 && roundElapsed >= 9.5;
-    const stalledWithCasualties = recentTCasualtiesNearChoke >= 2 && ctAtTarget >= 2;
+        const smokeBreakCfg = getEffectiveTSmokeBreakConfig();
+        const dangerousSmokePivot = !ctDiedAtTarget &&
+            matchState.roundTimer > 26.0 &&
+            (
+                (tsDangerousSmokeAtTarget >= 1 && ctAtOpposite <= Math.max(1, ctAtTarget)) ||
+                (smokeBreakCfg.style === "INSTANT_PIVOT" && tsSmokedAtTarget >= 1 && ctAtOpposite === 0 && roundElapsed >= 8.0)
+            );
+    
+        // Never pivot away when firing lines, entry picks, or T utility already show the target site is mostly clean/advantaged
+        // (Exceptions: 5s+ stalemate or a choke sealed by a dangerous AWP/fire/spam smoke)
+        if (!engagementStalemate && !dangerousSmokePivot && isTargetSiteCleanOrAdvantaged(currentTargetSite, ctAtTarget, ctAtOpposite, ctAtMid, tsNearTarget)) {
+            return;
+        }
+    
+        // Only pivot when genuinely stacked/outnumbered, baited, stalled, sealed by dangerous smoke, or in a 5s+ stalemate
+        const outnumberedAtChoke = ctAtTarget >= 2 && (ctAtTarget >= tsNearTarget || ctAtTarget >= 3);
+        const baitedCTUtility = ctDumpedUtilAtTarget && ctAtTarget >= 2 && ctAtOpposite === 0 && roundElapsed >= 9.5;
+        const smokedOutAtChoke = dangerousSmokePivot || (tsSmokedAtTarget >= 2 && ctAtTarget >= 1 && ctAtOpposite === 0 && roundElapsed >= 8.5);
+        const stalledWithCasualties = recentTCasualtiesNearChoke >= 2 && ctAtTarget >= 2;
 
     let shouldRotate = false;
     let pivotReason = "OUTNUMBERED AT CHOKE";
@@ -5300,7 +5328,7 @@ export function evaluateAdaptiveTStrategy() {
             pivotReason = "5S STALEMATE — PIVOTING";
             if (world.tEngagementStalemate) world.tEngagementStalemate.pivotsThisRound++;
         } else if (smokedOutAtChoke && !outnumberedAtChoke) {
-            pivotReason = "SMOKED CHOKE — ROTATING";
+            pivotReason = tsDangerousSmokeAtTarget >= 1 ? "DANGEROUS SMOKE — PIVOTING" : "SMOKED CHOKE — ROTATING";
         } else if (baitedCTUtility && !outnumberedAtChoke) {
             pivotReason = "CT UTILITY BAITED";
         }
