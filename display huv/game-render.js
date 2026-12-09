@@ -2290,15 +2290,6 @@ export function renderGame(ctx, radarCtx, screenWidth, screenHeight) {
         if (activeFocus && !activeFocus.isDead && activeFocus.isScoped && activeFocus.getEquippedKey() === "AWP") {
             renderAWPScopeOverlay(ctx, screenWidth, screenHeight, activeFocus.scopeLevel || 1);
         }
-
-        if (player && !player.isDead && player.blindTimer > 0) {
-            const flashAlpha = Math.min(1.0, player.blindTimer / 1.5);
-            ctx.save();
-            ctx.setTransform(1, 0, 0, 1, 0, 0);
-            ctx.fillStyle = `rgba(255, 255, 255, ${flashAlpha * 0.95})`;
-            ctx.fillRect(0, 0, screenWidth, screenHeight);
-            ctx.restore();
-        }
     } finally {
         ctx.restore();
     }
@@ -2307,15 +2298,37 @@ export function renderGame(ctx, radarCtx, screenWidth, screenHeight) {
     renderSixthSenseOverlay(ctx, viewerTeam, player, screenWidth, screenHeight);
     renderKillFinishers(ctx, screenWidth, screenHeight, activeFocus, viewerTeam, player);
     renderPlantedC4SmokeBeepLight(ctx, activeFocus, viewerTeam, player, screenWidth, screenHeight);
+    renderBotKillBanners(ctx, screenWidth, screenHeight, activeFocus, viewerTeam, player);
+
+    // Full opaque whiteout over all world, smoke, radar, and Sixth Sense layers
+    const flashBlindTimer = (activeFocus && !activeFocus.isDead) ? (activeFocus.blindTimer || 0) : 0;
+    const flashAlpha = flashBlindTimer > 0
+        ? (flashBlindTimer >= 0.85 ? 1.0 : Math.min(1.0, flashBlindTimer / 0.85))
+        : 0;
+    if (flashAlpha > 0) {
+        ctx.save();
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.globalAlpha = 1.0;
+        ctx.fillStyle = flashAlpha >= 1.0 ? "#ffffff" : `rgba(255, 255, 255, ${flashAlpha.toFixed(3)})`;
+        ctx.fillRect(0, 0, screenWidth, screenHeight);
+        ctx.restore();
+    }
+
     renderDirectionalDamageIndicators(ctx, screenWidth / 2, screenHeight / 2);
     renderActiveKillBanner(ctx, screenWidth, screenHeight);
-    renderBotKillBanners(ctx, screenWidth, screenHeight, activeFocus, viewerTeam, player);
     renderActiveStreakBanner(ctx, screenWidth, screenHeight);
     renderExpertKillBanner(ctx, screenWidth, screenHeight);
     renderEasyPurifyBanner(ctx, screenWidth, screenHeight);
     renderHardCaughtBanner(ctx, screenWidth, screenHeight);
     if (radarCtx) {
         renderRadar(radarCtx, canViewerSeePointAcrossSmoke);
+        if (flashAlpha > 0) {
+            radarCtx.save();
+            radarCtx.setTransform(1, 0, 0, 1, 0, 0);
+            radarCtx.fillStyle = flashAlpha >= 1.0 ? "#ffffff" : `rgba(255, 255, 255, ${flashAlpha.toFixed(3)})`;
+            radarCtx.fillRect(0, 0, radarCtx.canvas.width, radarCtx.canvas.height);
+            radarCtx.restore();
+        }
     }
 }
 
