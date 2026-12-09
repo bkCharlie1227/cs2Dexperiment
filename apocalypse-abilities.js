@@ -1013,7 +1013,7 @@ export function updateApocalypseRuntime(dt) {
         ctx.fillStyle = isGoldClone ? "#fde047" : (isCT ? "#93c5fd" : "#fca5a5");
         ctx.textAlign = "center";
         const enemyTag = cl.owner?.isBot ? `${cl.name} [${cl.archetype}]` : cl.name;
-        const tag = !isEnemyClone ? `${cl.name} [分身]` : enemyTag;
+        const tag = !isEnemyClone ? `${cl.name}` : enemyTag;
         ctx.fillText(tag, cl.x, cl.y - 32);
         ctx.restore();
     }
