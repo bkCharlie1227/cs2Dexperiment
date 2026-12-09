@@ -178,6 +178,17 @@
                         </svg>
                         <span id="hud-armor" class="text-3xl font-black cs-hud-blue">100</span>
                     </div>
+                    <!-- 天啟 Ability Status Badge -->
+                    <div id="hud-apocalypse-ability" class="hidden border-l border-amber-500/30 pl-3 flex items-center gap-2.5">
+                        <div class="text-left leading-tight">
+                            <div class="text-[9px] text-rose-300 font-black tracking-wider">[SPACE] 發動 • [F] 切換</div>
+                            <div id="hud-apocalypse-ability-name" class="text-sm font-black text-amber-300">第六感</div>
+                            <div id="hud-apocalypse-ability-slots" class="flex items-center gap-1 mt-0.5"></div>
+                        </div>
+                        <span id="hud-apocalypse-ability-state" class="px-2 py-0.5 rounded bg-emerald-950/90 border border-emerald-400 text-[10px] font-black text-emerald-300 whitespace-nowrap">
+                            READY
+                        </span>
+                    </div>
                 </div>
 
                 <!-- Weapon & Ammo Bar -->
@@ -452,7 +463,7 @@
                     <!-- Controls / Memo anchored bottom-left -->
                     <div class="bg-black/55 backdrop-blur-sm rounded-xl p-3 border border-amber-500/20 text-left text-[11px] space-y-1 text-amber-200/85">
                         <div class="text-[10px] text-amber-400 font-black tracking-wider border-b border-amber-500/25 pb-1 mb-1">備忘錄</div>
-                        <p>• <span class="text-green-400 font-bold">行動:</span> B購買武器; WASD 移動; Shift 靜步; E 設置/拆除C4</p>
+                        <p>• <span class="text-green-400 font-bold">行動:</span> B購買武器; WASD 移動; Shift 靜步; E 設置/拆除C4; Space 發動 / F 切換天啟異能</p>
                         <p>• <span class="text-cyan-400 font-bold">武器:</span> AWP 3段鏡; 拋擲物左鍵近/右鍵遠</p>
                         <p>• <span class="text-amber-400 font-bold">交流:</span> 小心被秒! Threads @bk_charlie1227</p>
                     </div>
@@ -558,6 +569,9 @@
                             <button id="btn-diff-doom" data-diff="DOOM" class="py-2 px-2 rounded-lg border border-fuchsia-500/40 bg-black/70 text-gray-300 font-black text-xs hover:border-fuchsia-400 transition-all cursor-pointer">
                                 🧬 覺醒 <span class="block text-[9px] font-bold text-fuchsia-300">進化 AI</span>
                             </button>
+                            <button id="btn-diff-apocalypse" data-diff="APOCALYPSE" class="col-span-2 py-2 px-2 rounded-lg border border-rose-500/40 bg-black/70 text-gray-400 font-black text-xs transition-all cursor-not-allowed">
+                                🔒 天啟 <span id="apocalypse-lock-sub" class="block text-[9px] font-bold text-rose-300/80">Gold Apex 連勝 0/5 解鎖</span>
+                            </button>
                         </div>
                         <!-- EASY Briefing Box -->
                         <div id="easy-mode-notice" class="hidden mt-2.5 p-2.5 rounded-lg bg-emerald-950/60 border border-emerald-500/50 text-left">
@@ -600,6 +614,25 @@
                                         class="shrink-0 px-2.5 py-1 rounded-md border border-zinc-600/70 bg-zinc-800/85 text-zinc-400 text-[9px] font-black tracking-wider uppercase transition-all cursor-not-allowed">
                                         進化0/3
                                     </button>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- APOCALYPSE (天啟) Briefing & Lobby Power Selector -->
+                        <div id="apocalypse-mode-notice" class="hidden mt-2 p-2.5 rounded-lg bg-rose-950/65 border border-rose-500/60 text-left">
+                            <div class="text-[10px] leading-snug text-rose-100">
+                                <span class="font-black text-amber-300 tracking-wider">☄️ 天啟 — 變異與異能對決：</span>
+                                <div class="mt-0.5 text-rose-200/90">每 2 連勝提升 1 階（最高 LV.5）：電腦於預設能力外隨機多獲得 1 項異能，你亦可同步多選 1 項。按 <kbd class="px-1 py-0.5 bg-black/70 border border-amber-400/60 rounded text-amber-300 font-bold">SPACE</kbd> 發動、<kbd class="px-1 py-0.5 bg-black/70 border border-cyan-400/60 rounded text-cyan-300 font-bold">F</kbd> 切換（施放後冷卻 5 秒）。</div>
+                                <div class="mt-2 mb-1 flex items-center justify-between gap-2">
+                                    <span class="text-[9px] font-black text-amber-300 tracking-wider uppercase">選擇你的天啟能力（大廳配置）</span>
+                                    <span id="apocalypse-level-badge" class="text-[9px] font-mono font-black text-cyan-300">LV.1/5 • 1/1</span>
+                                </div>
+                                <div id="apocalypse-ability-selector" class="grid grid-cols-1 gap-1.5"></div>
+                                <div id="apocalypse-brain-stats" class="mt-2 pt-1.5 border-t border-rose-500/35 text-[9px] font-mono text-rose-200/90 space-y-0.5">
+                                    <div id="apoc-stat-summary">異能變異: 0/30 • 0 次施放</div>
+                                    <div id="apoc-stat-adaptation" class="text-cyan-300/90">異能適應: 0/40 情境 (0 次適應 • 0 次逼位)</div>
+                                    <div id="apoc-stat-counter" class="text-emerald-300/90">異能反制: 0/20 • 0 次應對</div>
+                                    <div id="apoc-stat-note" class="text-amber-300/90 truncate">觀察天啟戰術與異能反制中...</div>
                                 </div>
                             </div>
                         </div>
