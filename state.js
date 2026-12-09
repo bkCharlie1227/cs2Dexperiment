@@ -105,7 +105,7 @@ export const DIFFICULTY_CONFIG = {
     DOOM: {
         key: "DOOM",
         label: "DOOM",
-        xpMult: 1.0,
+        xpMult: 1.5,
         reactionMult: 1.0,
         aimDriftMult: 1.0,
         recoilCompMult: 1.0,
@@ -119,7 +119,28 @@ export const DIFFICULTY_CONFIG = {
         allowAWPBuy: true,
         allowRearSnap: true,
         allowAWPDangerSmoke: true,
-        allowEvolution: true
+        allowEvolution: true,
+        allowApocalypseAbilities: false
+    },
+    APOCALYPSE: {
+        key: "APOCALYPSE",
+        label: "天啟",
+        xpMult: 1.75,
+        reactionMult: 1.0,
+        aimDriftMult: 1.0,
+        recoilCompMult: 1.0,
+        headBiasMult: 1.0,
+        allowCoverKite: true,
+        allowSprayTransfer: true,
+        allowPrefire: true,
+        maxTraders: 2,
+        allowUtilityBuy: true,
+        utilityLimit: 4,
+        allowAWPBuy: true,
+        allowRearSnap: true,
+        allowAWPDangerSmoke: true,
+        allowEvolution: true,
+        allowApocalypseAbilities: true
     }
 };
 export function getDifficultyConfig() {
@@ -161,9 +182,351 @@ export function getMutationStatus() {
     };
 }
 
+export const APOCALYPSE_ABILITIES = {
+    SIXTH_SENSE: "SIXTH_SENSE",
+    ADRENALINE: "ADRENALINE",
+    PRIME_UTILITY: "PRIME_UTILITY",
+    SHADOW_CLONE: "SHADOW_CLONE",
+    HUNTER_INSTINCT: "HUNTER_INSTINCT"
+};
+
+export const APOCALYPSE_ABILITY_ORDER = [
+    APOCALYPSE_ABILITIES.SIXTH_SENSE,
+    APOCALYPSE_ABILITIES.ADRENALINE,
+    APOCALYPSE_ABILITIES.PRIME_UTILITY,
+    APOCALYPSE_ABILITIES.SHADOW_CLONE,
+    APOCALYPSE_ABILITIES.HUNTER_INSTINCT
+];
+
+export const APOCALYPSE_ABILITY_META = {
+    SIXTH_SENSE: {
+        key: "SIXTH_SENSE",
+        name: "第六感",
+        enName: "SIXTH SENSE",
+        defaultTitle: "AWPER",
+        duration: 3.0,
+        color: "#ef4444",
+        desc: "揭示所有對手位置（含煙霧內紅三角黃驚嘆號標記），持續3秒"
+    },
+    ADRENALINE: {
+        key: "ADRENALINE",
+        name: "腎上腺素",
+        enName: "ADRENALINE",
+        defaultTitle: "ENTRY",
+        duration: 2.0,
+        killExtendSec: 0.5,
+        speedMult: 1.25,
+        color: "#38bdf8",
+        desc: "跑速增加25%，持續2秒，持續期間擊殺延長0.5秒"
+    },
+    PRIME_UTILITY: {
+        key: "PRIME_UTILITY",
+        name: "花樣年華",
+        enName: "PRIME UTILITY",
+        defaultTitle: "SUPPORT",
+        duration: 0,
+        effectMult: 1.5,
+        color: "#facc15",
+        desc: "下一個投擲物的範圍、持續時間、傷害、效果變為1.5倍"
+    },
+    SHADOW_CLONE: {
+        key: "SHADOW_CLONE",
+        name: "分身術",
+        enName: "SHADOW CLONE",
+        defaultTitle: "ANCHOR",
+        duration: 3.0,
+        color: "#a855f7",
+        desc: "身旁生成兩個滿血滿護甲分身，可移動並提供視野，不計擊殺數，持續3秒"
+    },
+    HUNTER_INSTINCT: {
+        key: "HUNTER_INSTINCT",
+        name: "獵人本能",
+        enName: "HUNTER'S INSTINCT",
+        defaultTitle: "LURKER",
+        duration: 1.0,
+        awpDuration: 0.5,
+        color: "#f97316",
+        desc: "子彈自動追蹤視線範圍內敵人（無爆頭加成），持續1秒（AWP為0.5秒），擊殺後立即失效"
+    }
+};
+
+export const TITLE_ABILITY_MAP = {
+    AWPER: APOCALYPSE_ABILITIES.SIXTH_SENSE,
+    ENTRY: APOCALYPSE_ABILITIES.ADRENALINE,
+    SUPPORT: APOCALYPSE_ABILITIES.PRIME_UTILITY,
+    ANCHOR: APOCALYPSE_ABILITIES.SHADOW_CLONE,
+    LURKER: APOCALYPSE_ABILITIES.HUNTER_INSTINCT,
+    DUELIST: APOCALYPSE_ABILITIES.HUNTER_INSTINCT
+};
+
+const APOCALYPSE_STORAGE_KEY = "cs2d_apocalypse_state_v1";
+export const APOCALYPSE_REQUIRED_STREAK = 5;
+export const APOCALYPSE_MAX_LEVEL = 5;
+export const APOCALYPSE_WINS_PER_LEVEL = 2;
+export const APOCALYPSE_CAST_GAP_SEC = 5.0;
+
+let goldApexResolverFn = () => false;
+export function registerGoldApexResolver(fn) {
+    goldApexResolverFn = fn;
+}
+
+export const apocalypseState = {
+    goldApexWinStreak: 0,
+    isUnlocked: false,
+    level: 1, // 1..5 (every 2-win streak in 天啟 unlocks +1 ability slot, max 5)
+    apocalypseWinStreak: 0,
+    selectedPlayerAbilities: [APOCALYPSE_ABILITIES.SIXTH_SENSE],
+    selectedPlayerAbility: APOCALYPSE_ABILITIES.SIXTH_SENSE,
+    // Per-round runtime tracking
+    activePlayerAbilityIndex: 0,
+    playerUsedAbilities: [],
+    playerUsedThisRound: false,
+    usedByEntityId: {},
+    sixthSenseUntilByTeam: { CT: 0, T: 0 },
+    clones: []
+};
+
+function sanitizeSelectedAbilities(list, maxSlots) {
+    const valid = [];
+    const src = Array.isArray(list) ? list : [];
+    for (let i = 0; i < src.length; i++) {
+        const k = src[i];
+        if (APOCALYPSE_ABILITIES[k] && !valid.includes(k)) {
+            valid.push(k);
+        }
+    }
+    if (valid.length === 0) {
+        valid.push(APOCALYPSE_ABILITIES.SIXTH_SENSE);
+    }
+    return valid.slice(0, Math.max(1, Math.min(APOCALYPSE_MAX_LEVEL, maxSlots)));
+}
+
+function loadApocalypseState() {
+    if (typeof localStorage === "undefined") return;
+    try {
+        const raw = localStorage.getItem(APOCALYPSE_STORAGE_KEY);
+        if (!raw) return;
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== "object") return;
+        apocalypseState.goldApexWinStreak = Number.isFinite(parsed.goldApexWinStreak) && parsed.goldApexWinStreak >= 0
+            ? Math.floor(parsed.goldApexWinStreak)
+            : 0;
+        apocalypseState.isUnlocked = Boolean(parsed.isUnlocked) || apocalypseState.goldApexWinStreak >= APOCALYPSE_REQUIRED_STREAK;
+        apocalypseState.level = Number.isFinite(parsed.level)
+            ? Math.max(1, Math.min(APOCALYPSE_MAX_LEVEL, Math.floor(parsed.level)))
+            : 1;
+        apocalypseState.apocalypseWinStreak = Number.isFinite(parsed.apocalypseWinStreak) && parsed.apocalypseWinStreak >= 0
+            ? Math.floor(parsed.apocalypseWinStreak)
+            : 0;
+
+        const savedList = Array.isArray(parsed.selectedPlayerAbilities)
+            ? parsed.selectedPlayerAbilities
+            : (parsed.selectedPlayerAbility ? [parsed.selectedPlayerAbility] : []);
+        apocalypseState.selectedPlayerAbilities = sanitizeSelectedAbilities(savedList, apocalypseState.level);
+        apocalypseState.selectedPlayerAbility = apocalypseState.selectedPlayerAbilities[0];
+    } catch (_) {}
+}
+loadApocalypseState();
+
+export function saveApocalypseState() {
+    if (typeof localStorage === "undefined") return;
+    try {
+        localStorage.setItem(APOCALYPSE_STORAGE_KEY, JSON.stringify({
+            goldApexWinStreak: apocalypseState.goldApexWinStreak,
+            isUnlocked: apocalypseState.isUnlocked,
+            level: apocalypseState.level,
+            apocalypseWinStreak: apocalypseState.apocalypseWinStreak,
+            selectedPlayerAbilities: apocalypseState.selectedPlayerAbilities,
+            selectedPlayerAbility: apocalypseState.selectedPlayerAbilities[0]
+        }));
+    } catch (_) {}
+}
+
+export function isApocalypseMode() {
+    return world.gameMode === "PRACTICE" || Boolean(getDifficultyConfig().allowApocalypseAbilities);
+}
+
+export function isApocalypseUnlocked() {
+    return Boolean(apocalypseState.isUnlocked);
+}
+
+export function getApocalypseLevel() {
+    return Math.max(1, Math.min(APOCALYPSE_MAX_LEVEL, Math.floor(apocalypseState.level || 1)));
+}
+
+export function getPlayerEquippedAbilities() {
+    if (world.gameMode === "PRACTICE") {
+        return APOCALYPSE_ABILITY_ORDER.slice();
+    }
+    const maxSlots = getApocalypseLevel();
+    apocalypseState.selectedPlayerAbilities = sanitizeSelectedAbilities(apocalypseState.selectedPlayerAbilities, maxSlots);
+    apocalypseState.selectedPlayerAbility = apocalypseState.selectedPlayerAbilities[0];
+    return apocalypseState.selectedPlayerAbilities;
+}
+
+export function getActivePlayerAbilityKey() {
+    const list = getPlayerEquippedAbilities();
+    const idx = ((apocalypseState.activePlayerAbilityIndex || 0) % list.length + list.length) % list.length;
+    apocalypseState.activePlayerAbilityIndex = idx;
+    return list[idx];
+}
+
+export function cyclePlayerActiveAbility(preferUnused = true) {
+    const list = getPlayerEquippedAbilities();
+    if (list.length <= 1) return list[0];
+
+    const used = world.player?.apocalypseUsedAbilities || {};
+    const startIdx = apocalypseState.activePlayerAbilityIndex || 0;
+
+    if (preferUnused) {
+        for (let step = 1; step <= list.length; step++) {
+            const candIdx = (startIdx + step) % list.length;
+            if (!used[list[candIdx]]) {
+                apocalypseState.activePlayerAbilityIndex = candIdx;
+                return list[candIdx];
+            }
+        }
+    }
+
+    apocalypseState.activePlayerAbilityIndex = (startIdx + 1) % list.length;
+    return list[apocalypseState.activePlayerAbilityIndex];
+}
+
+export function getApocalypseStatus() {
+    const equipped = getPlayerEquippedAbilities();
+    return {
+        isUnlocked: Boolean(apocalypseState.isUnlocked),
+        goldApexWinStreak: apocalypseState.goldApexWinStreak,
+        requiredWins: APOCALYPSE_REQUIRED_STREAK,
+        level: getApocalypseLevel(),
+        maxLevel: APOCALYPSE_MAX_LEVEL,
+        apocalypseWinStreak: apocalypseState.apocalypseWinStreak,
+        winsPerLevel: APOCALYPSE_WINS_PER_LEVEL,
+        selectedPlayerAbilities: equipped.slice(),
+        selectedPlayerAbility: equipped[0],
+        activePlayerAbility: getActivePlayerAbilityKey(),
+        playerUsedThisRound: Boolean(apocalypseState.playerUsedThisRound)
+    };
+}
+
+export function toggleLobbyPlayerAbility(abilityKey) {
+    if (!APOCALYPSE_ABILITIES[abilityKey]) return getPlayerEquippedAbilities();
+    const maxSlots = getApocalypseLevel();
+    const list = getPlayerEquippedAbilities().slice();
+    const existingIdx = list.indexOf(abilityKey);
+
+    if (maxSlots <= 1) {
+        apocalypseState.selectedPlayerAbilities = [abilityKey];
+    } else if (existingIdx !== -1) {
+        if (list.length > 1) {
+            list.splice(existingIdx, 1);
+            apocalypseState.selectedPlayerAbilities = list;
+        }
+    } else {
+        if (list.length >= maxSlots) {
+            list.shift(); // Drop oldest slot so switching stays effortless
+        }
+        list.push(abilityKey);
+        apocalypseState.selectedPlayerAbilities = list;
+    }
+
+    apocalypseState.selectedPlayerAbility = apocalypseState.selectedPlayerAbilities[0];
+    apocalypseState.activePlayerAbilityIndex = 0;
+    saveApocalypseState();
+    return apocalypseState.selectedPlayerAbilities;
+}
+
+export function setLobbyPlayerAbility(abilityKey) {
+    return toggleLobbyPlayerAbility(abilityKey)[0];
+}
+
+export function recordApocalypseMatchOutcome(playerWon) {
+    if (world.gameMode === "PRACTICE") return getApocalypseStatus();
+    if (String(world.difficulty || "").toUpperCase() !== "APOCALYPSE") return getApocalypseStatus();
+    if (getApocalypseLevel() >= APOCALYPSE_MAX_LEVEL) return getApocalypseStatus();
+
+    if (playerWon) {
+        apocalypseState.apocalypseWinStreak += 1;
+        if (apocalypseState.apocalypseWinStreak >= APOCALYPSE_WINS_PER_LEVEL) {
+            apocalypseState.level = Math.min(APOCALYPSE_MAX_LEVEL, getApocalypseLevel() + 1);
+            apocalypseState.apocalypseWinStreak = 0;
+            showAnnouncerBanner(
+                `天啟階級提升：LV.${apocalypseState.level}`,
+                `電腦獲得 1 項額外隨機異能！你現在可於大廳裝備 ${apocalypseState.level} 項異能（[F] 切換）`,
+                "ALL"
+            );
+        }
+    } else {
+        apocalypseState.apocalypseWinStreak = 0;
+    }
+    saveApocalypseState();
+    return getApocalypseStatus();
+}
+
+export function resetApocalypseRoundState() {
+    apocalypseState.activePlayerAbilityIndex = 0;
+    apocalypseState.playerUsedAbilities = [];
+    apocalypseState.playerUsedThisRound = false;
+    apocalypseState.usedByEntityId = {};
+    apocalypseState.sixthSenseUntilByTeam = { CT: 0, T: 0 };
+    apocalypseState.clones = [];
+    const chars = world.allCharacters || [];
+    for (let i = 0; i < chars.length; i++) {
+        const c = chars[i];
+        if (!c) continue;
+        c.apocalypseAbilities = null;
+        c._apocLoadoutRound = -1;
+        c.apocalypseUsedAbilities = {};
+        c.apocalypseUsedThisRound = false;
+        c.apocalypseCooldownUntil = 0;
+        c.hunterInstinctUntil = 0;
+        c.hunterInstinctCastAt = 0;
+        c.adrenalineUntil = 0;
+        c.primeUtilityCharged = false;
+        c.sixthSenseCastUntil = 0;
+        c.apocalypseActivePopup = null;
+        c._apocTriggerTimers = {};
+        c._apocTriggerTimer = 0;
+    }
+}
+
+export function recordGoldApexMatchOutcome(playerWon, forceGoldApexFlag = null) {
+    if (world.gameMode === "PRACTICE") return getApocalypseStatus();
+    if (String(world.difficulty || "").toUpperCase() !== "DOOM") return getApocalypseStatus();
+    const isGoldApexMatch = forceGoldApexFlag !== null ? Boolean(forceGoldApexFlag) : Boolean(goldApexResolverFn());
+    if (!isGoldApexMatch) return getApocalypseStatus();
+
+    // Permanent unlock once 5-win Gold Apex streak is achieved
+    if (apocalypseState.isUnlocked) return getApocalypseStatus();
+
+    if (playerWon) {
+        apocalypseState.goldApexWinStreak += 1;
+        if (apocalypseState.goldApexWinStreak >= APOCALYPSE_REQUIRED_STREAK) {
+            apocalypseState.isUnlocked = true;
+            showAnnouncerBanner(
+                "天啟模式已解鎖",
+                "GOLD APEX 5連勝達成 — 可於大廳選擇「天啟」模式與專屬能力",
+                "ALL"
+            );
+        }
+    } else {
+        apocalypseState.goldApexWinStreak = 0;
+    }
+    saveApocalypseState();
+    return getApocalypseStatus();
+}
+
 export function recordDoomMatchOutcome(playerWon) {
     if (world.gameMode === "PRACTICE") return getMutationStatus();
-    if (String(world.difficulty || "").toUpperCase() !== "DOOM") return getMutationStatus();
+    const diffUpper = String(world.difficulty || "").toUpperCase();
+    if (diffUpper !== "DOOM" && diffUpper !== "APOCALYPSE") return getMutationStatus();
+
+    // Always track Gold Apex 5-win streak for 天啟 unlock, and 2-win streaks inside 天啟 for LV.1-5
+    if (diffUpper === "DOOM") {
+        recordGoldApexMatchOutcome(playerWon);
+    } else if (diffUpper === "APOCALYPSE") {
+        recordApocalypseMatchOutcome(playerWon);
+    }
 
     // Permanent unlock: never revoke once mutated
     if (mutationState.isMutated) return getMutationStatus();
@@ -255,6 +618,7 @@ export function getActiveStreakThemeKey() {
 
 export function triggerStreakKillShowcase(attacker, victim, isHeadshot = false) {
     if (!attacker || !victim || attacker.team === victim.team) return;
+    if (victim.isApocalypseClone || attacker.isApocalypseClone) return;
 
     const guardNow = performance.now() / 1000;
     if (victim._lastStreakShowcaseTime && (guardNow - victim._lastStreakShowcaseTime) < 0.25) {
@@ -299,9 +663,9 @@ export function triggerStreakKillShowcase(attacker, victim, isHeadshot = false) 
     }
 
     const diffUpper = String(world.difficulty || "").toUpperCase();
-    const isExpertMode = diffUpper === "EXPERT" || diffUpper === "DOOM";
-    const isEasyOrAbove = ["EASY", "HARD", "EXPERT", "DOOM"].includes(diffUpper);
-    const isHardOrAbove = ["HARD", "EXPERT", "DOOM"].includes(diffUpper);
+    const isExpertMode = diffUpper === "EXPERT" || diffUpper === "DOOM" || diffUpper === "APOCALYPSE";
+    const isEasyOrAbove = ["EASY", "HARD", "EXPERT", "DOOM", "APOCALYPSE"].includes(diffUpper);
+    const isHardOrAbove = ["HARD", "EXPERT", "DOOM", "APOCALYPSE"].includes(diffUpper);
     const isPracticeMode = world.gameMode === "PRACTICE";
     const playerMutated = isPlayerKillingBot && isPlayerMutated();
     const badgeKillExp = playerMutated ? 2 : 1;
@@ -758,6 +1122,7 @@ export function resetTacticalIntelForRound(clearMatchMemory = false) {
     resetRoundSoulHarvestVFX();
     resetRoundEasyPurifyVFX();
     resetRoundHardCaughtVFX();
+    resetApocalypseRoundState();
     if (clearMatchMemory) {
         world.tacticalIntel.killerHotzones = { CT: [], T: [] };
     } else {
