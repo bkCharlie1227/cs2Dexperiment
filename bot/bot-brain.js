@@ -10749,7 +10749,7 @@ export function updateBotAI(bot, dt) {
 
                     // Evolved Where-to-Cover #1: CHOKE_UTIL_PINCH — throw counter-utility onto the T entry choke before pinching
                     if (bot.team === "CT" && ctCoverStyle === 'CHOKE_UTIL_PINCH' &&
-                        !hasUsableAWP(bot) && (bot.hasFlash || bot.hasMolotov || bot.hasHE || bot.hasSmoke)) {
+                        bot.getEquippedKey() !== "AWP" && (bot.hasFlash || bot.hasMolotov || bot.hasHE || bot.hasSmoke)) {
                         if (tryAreaEffectUtilityOnSpot(bot, shooterPos, false)) {
                             brakeBot(bot, dt);
                             return;
