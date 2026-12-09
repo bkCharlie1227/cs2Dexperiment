@@ -4534,7 +4534,13 @@ const CT_PROACTIVE_CHOKES = [
 ];
 
 function ensureCTChokeMemory() {
-    if (!world.ctChokeMemory) {
+    const curHalf = (matchState.roundNumber || 1) >= 16 ? 2 : 1;
+    if (!world.ctChokeMemory ||
+        world.ctChokeMemorySeed !== world.matchSeed ||
+        world.ctChokeMemoryHalf !== curHalf) {
+        world.ctChokeMemorySeed = world.matchSeed;
+        world.ctChokeMemoryHalf = curHalf;
+        world.ctChokeMemoryRound = matchState.roundNumber;
         world.ctChokeMemory = {};
         for (let i = 0; i < CT_PROACTIVE_CHOKES.length; i++) {
             const c = CT_PROACTIVE_CHOKES[i];
