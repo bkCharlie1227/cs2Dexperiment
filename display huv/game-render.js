@@ -1114,6 +1114,36 @@ function renderUtilityLayer(ctx, activeFocus, viewerTeam, player) {
             ctx.stroke();
         }
         ctx.restore();
+
+        // Upright small red ▲ + yellow ! warning icon above 花樣年華 super grenades
+        if (g.isPrimeUtility) {
+            const pulse = 0.5 + 0.5 * Math.sin(world.gameTime * 14);
+            const triSize = 7.5 + pulse * 1.1;
+            const iconX = g.x;
+            const iconY = g.y - 19 - pulse * 1.5;
+
+            ctx.save();
+            ctx.translate(iconX, iconY);
+
+            ctx.beginPath();
+            ctx.moveTo(0, -triSize);
+            ctx.lineTo(triSize * 0.92, triSize * 0.72);
+            ctx.lineTo(-triSize * 0.92, triSize * 0.72);
+            ctx.closePath();
+
+            ctx.fillStyle = "rgba(220, 38, 38, 0.94)";
+            ctx.fill();
+            ctx.strokeStyle = "#facc15";
+            ctx.lineWidth = 1.5;
+            ctx.stroke();
+
+            ctx.fillStyle = "#fde047";
+            ctx.font = "900 9px 'Inter', sans-serif";
+            ctx.textAlign = "center";
+            ctx.textBaseline = "middle";
+            ctx.fillText("!", 0, 0.8);
+            ctx.restore();
+        }
     }
 }
 
@@ -1617,6 +1647,162 @@ function drawPracticeDamageMeter(ctx, char, activeFocus) {
     ctx.restore();
 }
 
+function renderOperativeRig(ctx, char, renderAngle, isGoldBot, drawX = char.x, drawY = char.y, extraUnderlayFn = null) {
+    const prevX = char._prevRenderX !== undefined ? char._prevRenderX : char.x;
+    const prevY = char._prevRenderY !== undefined ? char._prevRenderY : char.y;
+    const distMoved = Math.hypot(char.x - prevX, char.y - prevY);
+    char._prevRenderX = char.x;
+    char._prevRenderY = char.y;
+
+    const wepKey = char.getEquippedKey();
+    const isAwp = wepKey === "AWP";
+    const isScoped = Boolean(char.isScoped) && isAwp;
+    const holdDur = OPERATIVE_RIG_CONFIG.stanceHoldDuration ?? 1.0;
+    const timeSinceShot = (char.lastShotTime || 0) > 0 ? (world.gameTime - char.lastShotTime) : Infinity;
+    const isShooting = timeSinceShot >= 0 && timeSinceShot < holdDur;
+    const isRecoilKick = timeSinceShot >= 0 && timeSinceShot < 0.14;
+    const isMoving = Boolean(char.isMoving) || distMoved > 0.25;
+
+    const nowSec = performance.now() / 1000;
+    const frameDt = Math.min(0.05, Math.max(0.001, nowSec - (char._lastStanceTick || nowSec)));
+    char._lastStanceTick = nowSec;
+
+    const targetStance = (isMoving && !char.isSilentWalking && !isScoped && !isShooting) ? 1.0 : 0.0;
+    char.stanceProgress = char.stanceProgress !== undefined ? char.stanceProgress : 0;
+
+    // Fast raise into combat shot (22/s), smooth gradual ease-out into sprint carry (5.5/s)
+    const transitionSpeed = targetStance < char.stanceProgress ? 22.0 : 5.5;
+    char.stanceProgress += (targetStance - char.stanceProgress) * (1 - Math.exp(-transitionSpeed * frameDt));
+    if (Math.abs(targetStance - char.stanceProgress) < 0.002) {
+        char.stanceProgress = targetStance;
+    }
+
+    const rawT = char.stanceProgress;
+    const t = rawT * rawT * (3 - 2 * rawT);
+    const runBob = Math.sin(world.gameTime * 14) * 2.0 * t;
+    const recoilDisplacement = isRecoilKick ? 3.5 : 0;
+
+    const skinId = char.activeWeaponSkins?.[wepKey] ||
+        (char === world.player ? getEquippedSkinId(wepKey) : null);
+    const baseHands = getWeaponHandAnchors(wepKey, skinId, t);
+
+    const mountX = (1 - t) * (14 - recoilDisplacement) + t * 6;
+    const mountY = (1 - t) * 6 + t * (12 + runBob);
+    const mountAngle = (1 - t) * 0.0 + t * 0.45;
+
+    const hands = {
+        leftHandX: baseHands.leftHandX - recoilDisplacement,
+        leftHandY: baseHands.leftHandY + (wepKey === "DUALIES" ? -runBob * 0.5 : runBob),
+        rightHandX: baseHands.rightHandX - recoilDisplacement,
+        rightHandY: baseHands.rightHandY + (wepKey === "DUALIES" ? runBob * 0.5 : runBob)
+    };
+
+    const isCT = char.team === "CT";
+    const teamVest = isGoldBot ? "#a16207" : (isCT ? "#1e3a8a" : "#7f1d1d");
+    const teamPlate = isGoldBot ? "#eab308" : (isCT ? "#2563eb" : "#b91c1c");
+    const sleeveColor = isGoldBot ? "#713f12" : (isCT ? "#172554" : "#450a0a");
+    const gloveColor = "#27272a";
+    const showHelmet = (char.isApocalypseClone && char.owner) ? Boolean(char.owner.hasHelmet) : Boolean(char.hasHelmet);
+
+    ctx.save();
+    ctx.translate(drawX, drawY);
+    ctx.rotate(renderAngle);
+
+    const torso = char.getTorsoHitbox();
+
+    if (char.isPracticeImmune && char.isPracticeImmune()) {
+        drawHolyLightAura(ctx, torso.radius);
+    } else if (isGoldBot) {
+        drawGoldApexAura(ctx, torso.radius);
+    }
+    if (extraUnderlayFn) {
+        extraUnderlayFn(ctx, torso.radius);
+    }
+
+    // LAYER 1 (BOTTOM): BODY (C4 Satchel, Torso Circle & Tactical Plate)
+    if (char.hasC4 && !c4State.isPlanted) {
+        ctx.fillStyle = "#7c4a21";
+        ctx.strokeStyle = "#3b200c";
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        if (ctx.roundRect) {
+            ctx.roundRect(-torso.radius - 5, -7, 8, 14, 2.5);
+        } else {
+            ctx.rect(-torso.radius - 5, -7, 8, 14);
+        }
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.fillStyle = "#5c3415";
+        ctx.fillRect(-torso.radius - 4, -5, 3, 10);
+
+        const ledPulse = 0.55 + 0.45 * Math.sin(world.gameTime * 8);
+        ctx.fillStyle = `rgba(239, 68, 68, ${ledPulse.toFixed(2)})`;
+        ctx.beginPath();
+        ctx.arc(-torso.radius - 2, 0, 1.4, 0, Math.PI * 2);
+        ctx.fill();
+    }
+
+    ctx.fillStyle = teamVest;
+    ctx.strokeStyle = "#09090b";
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.arc(0, 0, torso.radius, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = teamPlate;
+    ctx.beginPath();
+    if (ctx.roundRect) {
+        ctx.roundRect(-8, -10, 16, 20, 4);
+    } else {
+        ctx.rect(-8, -10, 16, 20);
+    }
+    ctx.fill();
+
+    // LAYER 2: ARMS / HANDS / SHOULDERS
+    const shRad = OPERATIVE_RIG_CONFIG.shoulderRadius ?? 4.0;
+    const shX = OPERATIVE_RIG_CONFIG.shoulderOffsetX ?? -2.0;
+    const shY = OPERATIVE_RIG_CONFIG.shoulderOffsetY ?? 18.0;
+
+    ctx.fillStyle = sleeveColor;
+    ctx.strokeStyle = "#09090b";
+    ctx.lineWidth = 1.5;
+
+    ctx.beginPath();
+    ctx.arc(shX, -shY, shRad, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(shX, shY, shRad, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    drawTacticalArmSegment(ctx, sleeveColor, gloveColor, shX, -shY, hands.leftHandX, hands.leftHandY, -1);
+    drawTacticalArmSegment(ctx, sleeveColor, gloveColor, shX, shY, hands.rightHandX, hands.rightHandY, 1);
+
+    // LAYER 3: GUN / HELD WEAPON / GRENADE
+    renderCharacterWeapon(ctx, char, mountX, mountY, mountAngle, t, hands);
+
+    // LAYER 4 (TOP-MOST): HEAD / HELMET
+    const head = char.getHeadHitbox();
+    ctx.fillStyle = isGoldBot ? (showHelmet ? "#ca8a04" : "#fef08a") : (showHelmet ? "#475569" : "#fbcfe8");
+    ctx.strokeStyle = "#09090b";
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(HEAD_OFFSET, 0, head.radius, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    if (showHelmet) {
+        ctx.fillStyle = "#1e293b";
+        ctx.fillRect(HEAD_OFFSET + 2, -3.5, 3, 7);
+    }
+
+    ctx.restore();
+}
+
 function renderEntitiesLayer(ctx, activeFocus, viewerTeam, player) {
     // Corpses
     for (const c of world.corpses) {
@@ -1683,65 +1869,12 @@ function renderEntitiesLayer(ctx, activeFocus, viewerTeam, player) {
         const fadeShiftY = 0;
         ctx.globalAlpha = charAlpha;
 
-        // Track movement & 3.0s shooting stance lock
-        const prevX = char._prevRenderX !== undefined ? char._prevRenderX : char.x;
-        const prevY = char._prevRenderY !== undefined ? char._prevRenderY : char.y;
-        const distMoved = Math.hypot(char.x - prevX, char.y - prevY);
-        char._prevRenderX = char.x;
-        char._prevRenderY = char.y;
-
-        const wepKey = char.getEquippedKey();
-        const isAwp = wepKey === "AWP";
-        const isScoped = Boolean(char.isScoped) && isAwp;
-        const holdDur = OPERATIVE_RIG_CONFIG.stanceHoldDuration ?? 1.0;
-        const timeSinceShot = (char.lastShotTime || 0) > 0 ? (world.gameTime - char.lastShotTime) : Infinity;
-        const isShooting = timeSinceShot >= 0 && timeSinceShot < holdDur;
-        const isRecoilKick = timeSinceShot >= 0 && timeSinceShot < 0.14;
-        const isMoving = Boolean(char.isMoving) || distMoved > 0.25;
-
         const nowSec = performance.now() / 1000;
-        const frameDt = Math.min(0.05, Math.max(0.001, nowSec - (char._lastStanceTick || nowSec)));
-        char._lastStanceTick = nowSec;
-
-        const targetStance = (isMoving && !char.isSilentWalking && !isScoped && !isShooting) ? 1.0 : 0.0;
-        char.stanceProgress = char.stanceProgress !== undefined ? char.stanceProgress : 0;
-
-        // Fast raise into combat shot (22/s), smooth gradual ease-out into sprint carry (5.5/s)
-        const transitionSpeed = targetStance < char.stanceProgress ? 22.0 : 5.5;
-        char.stanceProgress += (targetStance - char.stanceProgress) * (1 - Math.exp(-transitionSpeed * frameDt));
-        if (Math.abs(targetStance - char.stanceProgress) < 0.002) {
-            char.stanceProgress = targetStance;
-        }
-
-        // Cubic smoothstep matches getWeaponMuzzleWorldPos() in state.js for a seamless blend
-        const rawT = char.stanceProgress;
-        const t = rawT * rawT * (3 - 2 * rawT);
-        const runBob = Math.sin(world.gameTime * 14) * 2.0 * t;
-        const recoilDisplacement = isRecoilKick ? 3.5 : 0;
-
-        const skinId = char.activeWeaponSkins?.[wepKey] ||
-            (char === world.player ? getEquippedSkinId(wepKey) : null);
-        const baseHands = getWeaponHandAnchors(wepKey, skinId, t);
-
-        const mountX = (1 - t) * (14 - recoilDisplacement) + t * 6;
-        const mountY = (1 - t) * 6 + t * (12 + runBob);
-        const mountAngle = (1 - t) * 0.0 + t * 0.45;
-
-        const hands = {
-            leftHandX: baseHands.leftHandX - recoilDisplacement,
-            leftHandY: baseHands.leftHandY + (wepKey === "DUALIES" ? -runBob * 0.5 : runBob),
-            rightHandX: baseHands.rightHandX - recoilDisplacement,
-            rightHandY: baseHands.rightHandY + (wepKey === "DUALIES" ? runBob * 0.5 : runBob)
-        };
-
-        const isCT = char.team === "CT";
+        const frameDt = Math.min(0.05, Math.max(0.001, nowSec - (char._lastAngleTick || nowSec)));
+        char._lastAngleTick = nowSec;
         const isGoldBot = isGoldApexBot(char);
-        const teamVest = isGoldBot ? "#a16207" : (isCT ? "#1e3a8a" : "#7f1d1d");
-        const teamPlate = isGoldBot ? "#eab308" : (isCT ? "#2563eb" : "#b91c1c");
-        const sleeveColor = isGoldBot ? "#713f12" : (isCT ? "#172554" : "#450a0a");
-        const gloveColor = "#27272a";
 
-      // Smooth high-refresh visual interpolation synced 1:1 with the bot's true AI vision & free-look angle
+        // Smooth high-refresh visual interpolation synced 1:1 with the bot's true AI vision & free-look angle
         let renderAngle = rawVisible ? char.angle : (char._lastSeenAngle ?? char.angle);
         if (char.isBot) {
             if (char._smoothRenderAngle === undefined || !Number.isFinite(char._smoothRenderAngle)) {
@@ -1764,108 +1897,7 @@ function renderEntitiesLayer(ctx, activeFocus, viewerTeam, player) {
         ctx.restore();
         ctx.globalAlpha = charAlpha;
 
-        ctx.save();
-        ctx.translate(drawX, drawY);
-        ctx.rotate(renderAngle);
-
-        const torso = char.getTorsoHitbox();
-
-        if (char.isPracticeImmune && char.isPracticeImmune()) {
-            drawHolyLightAura(ctx, torso.radius);
-        } else if (isGoldBot) {
-            drawGoldApexAura(ctx, torso.radius);
-        }
-
-        // ==================================================================
-        // LAYER 1 (BOTTOM): BODY (C4 Satchel, Torso Circle & Tactical Plate)
-        // ==================================================================
-        if (char.hasC4 && !c4State.isPlanted) {
-            ctx.fillStyle = "#7c4a21";
-            ctx.strokeStyle = "#3b200c";
-            ctx.lineWidth = 1.5;
-            ctx.beginPath();
-            if (ctx.roundRect) {
-                ctx.roundRect(-torso.radius - 5, -7, 8, 14, 2.5);
-            } else {
-                ctx.rect(-torso.radius - 5, -7, 8, 14);
-            }
-            ctx.fill();
-            ctx.stroke();
-
-            ctx.fillStyle = "#5c3415";
-            ctx.fillRect(-torso.radius - 4, -5, 3, 10);
-
-            const ledPulse = 0.55 + 0.45 * Math.sin(world.gameTime * 8);
-            ctx.fillStyle = `rgba(239, 68, 68, ${ledPulse.toFixed(2)})`;
-            ctx.beginPath();
-            ctx.arc(-torso.radius - 2, 0, 1.4, 0, Math.PI * 2);
-            ctx.fill();
-        }
-
-        ctx.fillStyle = teamVest;
-        ctx.strokeStyle = "#09090b";
-        ctx.lineWidth = 1.6;
-        ctx.beginPath();
-        ctx.arc(0, 0, torso.radius, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-
-        ctx.fillStyle = teamPlate;
-        ctx.beginPath();
-        if (ctx.roundRect) {
-            ctx.roundRect(-8, -10, 16, 20, 4);
-        } else {
-            ctx.rect(-8, -10, 16, 20);
-        }
-        ctx.fill();
-
-        // ==================================================================
-        // LAYER 2: ARMS / HANDS / SHOULDERS (Above Body, Below Gun & Head)
-        // ==================================================================
-        const shRad = OPERATIVE_RIG_CONFIG.shoulderRadius ?? 4.0;
-        const shX = OPERATIVE_RIG_CONFIG.shoulderOffsetX ?? -2.0;
-        const shY = OPERATIVE_RIG_CONFIG.shoulderOffsetY ?? 18.0;
-
-        ctx.fillStyle = sleeveColor;
-        ctx.strokeStyle = "#09090b";
-        ctx.lineWidth = 1.5;
-
-        ctx.beginPath();
-        ctx.arc(shX, -shY, shRad, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-
-        ctx.beginPath();
-        ctx.arc(shX, shY, shRad, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-
-        drawTacticalArmSegment(ctx, sleeveColor, gloveColor, shX, -shY, hands.leftHandX, hands.leftHandY, -1);
-        drawTacticalArmSegment(ctx, sleeveColor, gloveColor, shX, shY, hands.rightHandX, hands.rightHandY, 1);
-
-        // ==================================================================
-        // LAYER 3: GUN / HELD WEAPON / GRENADE (Above Arms, Below Head)
-        // ==================================================================
-        renderCharacterWeapon(ctx, char, mountX, mountY, mountAngle, t, hands);
-
-        // ==================================================================
-        // LAYER 4 (TOP-MOST): HEAD / HELMET
-        // ==================================================================
-        const head = char.getHeadHitbox();
-        ctx.fillStyle = isGoldBot ? (char.hasHelmet ? "#ca8a04" : "#fef08a") : (char.hasHelmet ? "#475569" : "#fbcfe8");
-        ctx.strokeStyle = "#09090b";
-        ctx.lineWidth = 1.5;
-        ctx.beginPath();
-        ctx.arc(HEAD_OFFSET, 0, head.radius, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-
-        if (char.hasHelmet) {
-            ctx.fillStyle = "#1e293b";
-            ctx.fillRect(HEAD_OFFSET + 2, -3.5, 3, 7);
-        }
-
-        ctx.restore();
+        renderOperativeRig(ctx, char, renderAngle, isGoldBot, drawX, drawY);
 
         ctx.save();
         if (!rawVisible) ctx.translate(fadeShiftX, fadeShiftY);
@@ -1930,8 +1962,8 @@ function renderEntitiesLayer(ctx, activeFocus, viewerTeam, player) {
         }
     }
 
-    // Render active & fading Shadow Clones (分身術)
-    renderApocalypseClones(ctx, activeFocus, viewerTeam, player, canViewerSeePointAcrossSmoke);
+    // Render active & fading Shadow Clones (分身術) using the exact same operative rig
+    renderApocalypseClones(ctx, activeFocus, viewerTeam, player, canViewerSeePointAcrossSmoke, renderOperativeRig);
 
     // Outermost Entity Layer: DNA Mutation Pop-Ups (always above all name tags & health bars)
     for (let i = 0; i < visibleMutationPopups.length; i++) {
