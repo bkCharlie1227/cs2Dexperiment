@@ -66,6 +66,11 @@ import {
     renderHardCaughtBanner
 } from '../hard-caught.js';
 import { renderBotMutationPopup, isGoldApexBot } from '../bot/bot-evolution.js';
+import {
+    renderApocalypseClones,
+    renderApocalypseEntityEffects,
+    renderSixthSenseOverlay
+} from '../apocalypse-abilities.js';
 let lastSmokeTransitionTime = performance.now();
 let recentFriendlyOrdnance = [];
 
@@ -121,17 +126,16 @@ function isUtilityAreaInTeamSight(x, y, radius, viewerTeam, poly = null) {
     if (isPointVisibleToTeam(x, y, viewerTeam)) return true;
 
     if (poly && poly.length >= 3) {
-        for (let i = 0; i < poly.length; i++) {
+        const stride = Math.max(1, Math.floor(poly.length / 8));
+        for (let i = 0; i < poly.length; i += stride) {
             const p1 = poly[i];
-            const p2 = poly[(i + 1) % poly.length];
             if (isPointVisibleToTeam(p1.x, p1.y, viewerTeam)) return true;
-            if (isPointVisibleToTeam((p1.x + p2.x) * 0.5, (p1.y + p2.y) * 0.5, viewerTeam)) return true;
         }
         return false;
     }
 
     const checkR = Math.max(16, (radius || 60) * 0.9);
-    const steps = 12;
+    const steps = 8;
     for (let i = 0; i < steps; i++) {
         const ang = (i / steps) * Math.PI * 2;
         if (isPointVisibleToTeam(x + Math.cos(ang) * checkR, y + Math.sin(ang) * checkR, viewerTeam)) {
@@ -178,7 +182,13 @@ function isUtilityEffectVisible(effect, viewerTeam, player, expectedType = null)
         return true;
     }
 
-    // 2. Check whether any living teammate or the player has sight of this hazard area
+    // 2. Throttle team-sight checks on unseen smoke/fire to ~8Hz instead of every frame
+    if (!effect._nextSightCheck) effect._nextSightCheck = {};
+    if (world.gameTime < (effect._nextSightCheck[viewerTeam] || 0)) {
+        return false;
+    }
+    effect._nextSightCheck[viewerTeam] = world.gameTime + 0.12;
+
     const checkRadius = effect.radius || effect.maxRadius || 60;
     if (isUtilityAreaInTeamSight(effect.x, effect.y, checkRadius, viewerTeam, effect.poly || null)) {
         effect._seenBy[viewerTeam] = true;
@@ -1046,8 +1056,10 @@ function renderUtilityLayer(ctx, activeFocus, viewerTeam, player) {
             ctx.closePath();
             ctx.clip();
         }
-        ctx.strokeStyle = `rgba(255, 200, 100, ${sw.alpha})`;
-        ctx.lineWidth = 3;
+        ctx.strokeStyle = sw.isPrimeUtility
+            ? `rgba(250, 204, 21, ${sw.alpha})`
+            : `rgba(255, 200, 100, ${sw.alpha})`;
+        ctx.lineWidth = sw.isPrimeUtility ? 4.5 : 3;
         ctx.beginPath();
         ctx.arc(sw.x, sw.y, sw.radius, 0, Math.PI * 2);
         ctx.stroke();
@@ -1069,7 +1081,13 @@ function renderUtilityLayer(ctx, activeFocus, viewerTeam, player) {
         ctx.ellipse(0, 4, 7, 3.5, 0, 0, Math.PI * 2);
         ctx.fill();
 
-        if (g.isExtended) {
+        if (g.isPrimeUtility) {
+            ctx.strokeStyle = "rgba(250, 204, 21, 0.95)";
+            ctx.lineWidth = 2.4;
+            ctx.beginPath();
+            ctx.arc(0, 0, 12, 0, Math.PI * 2);
+            ctx.stroke();
+        } else if (g.isExtended) {
             ctx.strokeStyle = "rgba(34, 211, 238, 0.85)";
             ctx.lineWidth = 1.5;
             ctx.beginPath();
@@ -1905,10 +1923,15 @@ function renderEntitiesLayer(ctx, activeFocus, viewerTeam, player) {
             drawPracticeDamageMeter(ctx, char, activeFocus);
         }
 
+        renderApocalypseEntityEffects(ctx, char);
+
         if (char._mutationPopup && charAlpha > 0.01) {
             visibleMutationPopups.push({ char, alpha: charAlpha });
         }
     }
+
+    // Render active & fading Shadow Clones (分身術)
+    renderApocalypseClones(ctx, activeFocus, viewerTeam, player, canViewerSeePointAcrossSmoke);
 
     // Outermost Entity Layer: DNA Mutation Pop-Ups (always above all name tags & health bars)
     for (let i = 0; i < visibleMutationPopups.length; i++) {
@@ -1951,6 +1974,24 @@ function renderEffectsAndVision(ctx, activeFocus, viewerTeam, player) {
     // Bullets (Hitbox unchanged; optional minimal pixel-trail tracer for active 3-win streak theme)
     for (const b of world.bullets) {
         if (!Number.isFinite(b.x) || !Number.isFinite(b.y) || !Number.isFinite(b.vx) || !Number.isFinite(b.vy)) continue;
+
+        if (b.isHunterHoming) {
+            ctx.save();
+            ctx.strokeStyle = "#f97316";
+            ctx.lineWidth = 3.8;
+            ctx.beginPath();
+            ctx.moveTo(b.x, b.y);
+            ctx.lineTo(b.x - b.vx * 0.04, b.y - b.vy * 0.04);
+            ctx.stroke();
+            ctx.strokeStyle = "#fef08a";
+            ctx.lineWidth = 1.6;
+            ctx.beginPath();
+            ctx.moveTo(b.x, b.y);
+            ctx.lineTo(b.x - b.vx * 0.025, b.y - b.vy * 0.025);
+            ctx.stroke();
+            ctx.restore();
+            continue;
+        }
 
         const theme = b.tracerTheme ? STREAK_THEMES[b.tracerTheme] : null;
         if (!theme) {
@@ -2231,6 +2272,7 @@ export function renderGame(ctx, radarCtx, screenWidth, screenHeight) {
     }
 
     renderPlayerSmokeScreen(ctx, activeFocus, screenWidth, screenHeight);
+    renderSixthSenseOverlay(ctx, viewerTeam, player, screenWidth, screenHeight);
     renderKillFinishers(ctx, screenWidth, screenHeight, activeFocus, viewerTeam, player);
     renderPlantedC4SmokeBeepLight(ctx, activeFocus, viewerTeam, player, screenWidth, screenHeight);
     renderDirectionalDamageIndicators(ctx, screenWidth / 2, screenHeight / 2);
