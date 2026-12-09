@@ -25,7 +25,8 @@ import {
     recordDeducedAWPNest,
     recordAWPDangerSpot,
     updateAWPDangerMemoryForNewRound,
-    recordDoomMatchOutcome
+    recordDoomMatchOutcome,
+    resetApocalypseRoundState
 } from '../state.js';
 import {
     MAP,
@@ -224,6 +225,15 @@ export function respawnPracticeCharacter(char, spawnIdx = 0) {
         char.hasHelmet = true;
         char.hasDefuseKit = char.team === "CT";
         char.angle = char.team === "CT" ? Math.PI : 0;
+        char.apocalypseUsedAbilities = {};
+        char.apocalypseUsedThisRound = false;
+        char.apocalypseCooldownUntil = 0;
+        char.hunterInstinctUntil = 0;
+        char.hunterInstinctCastAt = 0;
+        char.adrenalineUntil = 0;
+        char.primeUtilityCharged = false;
+        char.sixthSenseCastUntil = 0;
+        char.apocalypseActivePopup = null;
     } else {
         char.isDead = true;
         char.resetForNewRound(sp.x, sp.y);
@@ -334,6 +344,7 @@ export function switchPracticeTeam() {
     world.playerTeam = world.playerTeam === "CT" ? "T" : "CT";
     const enemyTeam = world.playerTeam === "CT" ? "T" : "CT";
 
+    resetApocalypseRoundState();
     world.player.team = world.playerTeam;
     respawnPracticeCharacter(world.player, 0);
 
