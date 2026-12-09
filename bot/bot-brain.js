@@ -2897,7 +2897,6 @@ function evaluateInSmokeDecision(bot, rawSmoke, smokeCluster, preferredDest, ctx
             Math.hypot(bot.lastHeardSound.x - bot.x, bot.lastHeardSound.y - bot.y) + 90)
     );
 
-    const isCTPrePlantDefense = bot.team === "CT" && !c4State.isPlanted;
     const isCTRotatingAcrossMap = Boolean(
         isCTPrePlantDefense &&
         bot.committedRotateSite &&
