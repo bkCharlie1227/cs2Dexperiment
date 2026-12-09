@@ -19,7 +19,6 @@ import {
     showAnnouncerBanner
 } from '../state.js';
 import {
-    MAP,
     TACTICAL_CORNERS,
     SITE_PATROL_POINTS,
     T_SITE_HOLD_ANGLES,
@@ -117,6 +116,7 @@ import {
     executeSmokeSparkContainment
 } from './bot-tactics.js';
 import {
+    MAP,
     getBotMicroGenes,
     getBotRoleGenes,
     getBotRoundRoll,
@@ -372,7 +372,7 @@ function hasActiveDefuseInfoForT(bot = null) {
     }
 
     const defuseAge = world.gameTime - lastDefuseTime;
-    if (defuseAge < 0 || defuseAge >= 45.0) return false;
+    if (defuseAge < 0 || defuseAge >= 5.0) return false;
 
     if ((world.tDefuseInfoClearedAt ?? -99) >= lastDefuseTime) {
         return false;
@@ -445,12 +445,19 @@ function findNearestDefuseCheckSpot(bot) {
 
     // Already in valid unsmoked sightline & vision range -> check right from current spot
     const curDistToBomb = Math.hypot(bombX - bot.x, bombY - bot.y);
-    const curLineSmoked = !bombSmoked && isSegmentObscuredBySmoke(bot.x, bot.y, bombX, bombY);
-    if (curDistToBomb <= maxCheckDist &&
+    const curLineSmoked = isSegmentObscuredBySmoke(bot.x, bot.y, bombX, bombY);
+    if (!bombSmoked &&
+        curDistToBomb <= maxCheckDist &&
         getMapLineOfSight(bot.x, bot.y, bombX, bombY) &&
         !curLineSmoked &&
         !hasFireAt(bot.x, bot.y)) {
         const spot = { x: bot.x, y: bot.y };
+        bot._defuseCheckCache = { botX: bot.x, botY: bot.y, spot, until: world.gameTime + 0.25 };
+        return spot;
+    }
+    // Bomb itself is inside smoke -> push directly toward the bomb rather than freezing at current spot
+    if (bombSmoked) {
+        const spot = { x: bombX, y: bombY };
         bot._defuseCheckCache = { botX: bot.x, botY: bot.y, spot, until: world.gameTime + 0.25 };
         return spot;
     }
@@ -8675,10 +8682,12 @@ export function updateBotAI(bot, dt) {
                 .sort((a, b) => {
                     const scoreA = Math.hypot(c4State.plantX - a.x, c4State.plantY - a.y)
                         - (getMapLineOfSight(a.x, a.y, c4State.plantX, c4State.plantY) ? 450 : 0)
+                        - (a.isDefuseContesting ? 260 : 0)
                         - ((a.hasMolotov || a.hasHE) ? 160 : 0)
                         + (hasCloseFlankCue(a) ? 320 : 0);
                     const scoreB = Math.hypot(c4State.plantX - b.x, c4State.plantY - b.y)
                         - (getMapLineOfSight(b.x, b.y, c4State.plantX, c4State.plantY) ? 450 : 0)
+                        - (b.isDefuseContesting ? 260 : 0)
                         - ((b.hasMolotov || b.hasHE) ? 160 : 0)
                         + (hasCloseFlankCue(b) ? 320 : 0);
                     return scoreA - scoreB;
@@ -8696,15 +8705,21 @@ export function updateBotAI(bot, dt) {
                 ((contestRank !== -1 && contestRank < maxContesters &&
                 (contestRank === 0 || !(hasFlankSound && Math.hypot(bot.lastHeardSound.x - bot.x, bot.lastHeardSound.y - bot.y) < 340))) || isFallbackContester);
             if (shouldContestBomb) {
+                bot.isDefuseContesting = true;
                 bot.isPatrolling = false;
                 const defuseCheckSpot = findNearestDefuseCheckSpot(bot);
+                const distToCheckSpotEarly = defuseCheckSpot
+                    ? Math.hypot(defuseCheckSpot.x - bot.x, defuseCheckSpot.y - bot.y)
+                    : distToPlantedC4;
                 const canQuietlyCheck = canTShiftWalkToCheckDefuse(bot, defuseCheckSpot);
                 // Sprint immediately when C4 is actively being defused beyond close range so 5s kit defuses aren't lost to shift-walking
                 const mustSprintToDeny = c4State.isBeingDefused && distToPlantedC4 > 260;
                 bot.isSilentWalking = !mustSprintToDeny && canQuietlyCheck && (distToPlantedC4 <= FOOTSTEP_LISTEN_RADIUS + 100);
 
                 if (bot.activeSlot === 3 || wep.category === "grenade" || wep.category === "c4") {
-                    bot.selectSlot(bot.primaryKey ? 1 : (bot.secondaryKey ? 2 : 3));
+                    const priReady = bot.primaryKey && ((bot.clips?.[bot.primaryKey] || 0) + (bot.reserves?.[bot.primaryKey] || 0)) > 0;
+                    const secReady = bot.secondaryKey && ((bot.clips?.[bot.secondaryKey] || 0) + (bot.reserves?.[bot.secondaryKey] || 0)) > 0;
+                    bot.selectSlot(priReady ? 1 : (secReady ? 2 : 3));
                 }
 
                 if (tryPostPlantDenial(bot)) return;
@@ -8714,27 +8729,37 @@ export function updateBotAI(bot, dt) {
                     isSegmentObscuredBySmoke(bot.x, bot.y, c4State.plantX, c4State.plantY);
                 const isCriticalTimer = c4State.timer <= 8.5;
 
-                // Evolved anti-fake delay: keep response within ~2s so T bots react promptly to defuses
+                // Evolved anti-fake delay: only pause briefly when already staged near the check spot (never freeze far away)
                 bot.defuseReactionTimer = (bot.defuseReactionTimer || 0) + dt;
-                const walkTimeEst = defuseCheckSpot
-                    ? (Math.hypot(defuseCheckSpot.x - bot.x, defuseCheckSpot.y - bot.y) / 190)
-                    : 0.6;
-                const maxSafeDelay = Math.max(0.10, Math.min(0.85, 1.45 - walkTimeEst));
+                const walkTimeEst = distToCheckSpotEarly / 190;
+                const maxSafeDelay = Math.max(0.10, Math.min(0.65, 1.25 - walkTimeEst));
                 const evoPeekDelay = (tAntiDefuseEvo && !isCriticalTimer && !bombIsSmoked)
-                    ? Math.min(maxSafeDelay, Math.min(0.75, tAntiDefuseEvo.peekDelaySec ?? 0.35))
+                    ? Math.min(maxSafeDelay, Math.min(0.55, tAntiDefuseEvo.peekDelaySec ?? 0.30))
                     : 0;
-                const defuseReactDelay = Math.min(0.95, (bot.humanReactionDelay || 0.1775) + 0.06 + evoPeekDelay);
-                if (bot.defuseReactionTimer < defuseReactDelay) {
+                const defuseReactDelay = Math.min(0.75, (bot.humanReactionDelay || 0.1775) + 0.05 + evoPeekDelay);
+                if (distToCheckSpotEarly <= 95 && bot.defuseReactionTimer < defuseReactDelay) {
                     brakeBot(bot, dt);
                     bot.angle = rotateTowardsDamped(bot.angle, bombAngleFromBot, 10.0, dt);
                     return;
                 }
 
-                if (bot.getCurrentClip() <= 0) {
-                    startReload(bot);
-                    const coverPt = findTacticalCover(bot, c4State.plantX, c4State.plantY);
-                    steerBotToDestination(bot, coverPt.x, coverPt.y, 190, dt, { stopRadius: 14, autoAim: false });
-                    return;
+                if (hasShootingWeapon && bot.getCurrentClip() <= 0) {
+                    const curKey = bot.getEquippedKey?.();
+                    const curRes = curKey && bot.reserves ? (bot.reserves[curKey] || 0) : 0;
+                    const secClip = bot.secondaryKey ? (bot.clips?.[bot.secondaryKey] || 0) : 0;
+                    const priClip = bot.primaryKey ? (bot.clips?.[bot.primaryKey] || 0) : 0;
+                    if (bot.activeSlot === 1 && secClip > 0) {
+                        bot.selectSlot(2);
+                    } else if (bot.activeSlot === 2 && priClip > 0) {
+                        bot.selectSlot(1);
+                    } else if (curRes > 0) {
+                        if (!bot.isReloading) startReload(bot);
+                        const coverPt = findTacticalCover(bot, c4State.plantX, c4State.plantY);
+                        steerBotToDestination(bot, coverPt.x, coverPt.y, 190, dt, { stopRadius: 14, autoAim: false });
+                        return;
+                    } else {
+                        bot.selectSlot(3);
+                    }
                 }
 
                 if (isActivelyDefusingNow && bombIsSmoked && canSeeBombGeometry && distToPlantedC4 <= 720 && hasShootingWeapon) {
@@ -8862,7 +8887,18 @@ export function updateBotAI(bot, dt) {
                 const adState = bot.tAntiDefuseState;
                 if (isCriticalTimer) adState.mode = 'COMMIT';
 
-                if (adState.mode === 'SCARE_PEEK' && !bombIsSmoked) {
+                const blindPushLatched = Boolean(
+                    c4State.isBeingDefused &&
+                    distToPlantedC4 > 75 &&
+                    world.gameTime < (bot.defuseBlindPushUntil || 0)
+                );
+
+                if (blindPushLatched) {
+                    bot.isDefuseBlindPush = true;
+                    bot.isSilentWalking = false;
+                    destinationPos = { x: c4State.plantX, y: c4State.plantY };
+                    wantsToHoldPosition = false;
+                } else if (adState.mode === 'SCARE_PEEK' && !bombIsSmoked) {
                     if (adState.tuckUntil > world.gameTime) {
                         const tuckCover = findTacticalCover(bot, c4State.plantX, c4State.plantY);
                         destinationPos = tuckCover;
@@ -8892,7 +8928,8 @@ export function updateBotAI(bot, dt) {
                             adState.scareShotDone = true;
                         }
                         if (adState.exposeTimer >= (tAntiDefuseEvo?.scareHoldSec ?? 0.34)) {
-                            adState.tuckUntil = world.gameTime + (0.95 + rnd() * 0.40);
+                            // Brief tuck (0.45-0.65s max) so sticking CTs cannot finish a 5s kit defuse behind cover
+                            adState.tuckUntil = world.gameTime + (c4State.timer <= 12.0 ? 0.20 : (0.45 + rnd() * 0.20));
                             destinationPos = findTacticalCover(bot, c4State.plantX, c4State.plantY);
                             wantsToHoldPosition = false;
                         } else {
@@ -8908,15 +8945,18 @@ export function updateBotAI(bot, dt) {
                         adState.logged = true;
                         onEvoTAntiDefuseAction(bot, 'COMMIT_CONTEST');
                     }
-                    // If bomb is still audibly being defused but no CT is visible from here (e.g. CT tucked behind a box within 75px), push onto the bomb
+                    // If bomb is still audibly being defused but no CT is visible (e.g. CT tucked behind a box within 75px), latch a continuous push onto the bomb
                     if (c4State.isBeingDefused) {
                         bot.defuseBlindHoldTimer = (bot.defuseBlindHoldTimer || 0) + dt;
                     } else {
                         bot.defuseBlindHoldTimer = 0;
                     }
 
-                    if (c4State.isBeingDefused && bot.defuseBlindHoldTimer >= 0.55 && distToPlantedC4 > 85) {
+                    if (c4State.isBeingDefused && bot.defuseBlindHoldTimer >= 0.45 && distToPlantedC4 > 75) {
+                        bot.defuseBlindPushUntil = world.gameTime + 2.2;
+                        bot._defuseCheckCache = null;
                         bot.isDefuseBlindPush = true;
+                        bot.isSilentWalking = false;
                         destinationPos = { x: c4State.plantX, y: c4State.plantY };
                         wantsToHoldPosition = false;
                     } else if (bot.getEquippedKey() === "AWP") {
@@ -8938,9 +8978,11 @@ export function updateBotAI(bot, dt) {
                     destinationPos = defuseCheckSpot || { x: c4State.plantX, y: c4State.plantY };
                 }
             } else {
+                bot.isDefuseContesting = false;
                 bot.defuseReactionTimer = 0;
                 bot.defuseSprayShots = 0;
                 bot.defuseBlindHoldTimer = 0;
+                bot.defuseBlindPushUntil = 0;
                 bot.tAntiDefuseState = null;
                 const siteKey = c4State.plantSite === "B" ? "B" : "A";
                 const tDeathZones = world.tacticalIntel?.deathZones?.T || [];
