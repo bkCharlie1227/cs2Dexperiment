@@ -163,23 +163,10 @@
 
             <!-- Bottom HUD Bar -->
             <div class="flex justify-between items-end w-full">
-                <!-- Health & Armor -->
-                <div class="cs-box-bg px-4 py-2 rounded-xl border border-amber-500/40 flex items-center gap-4">
-                    <div class="flex items-center gap-2">
-                        <svg class="w-6 h-6 text-green-400" fill="currentColor" viewBox="0 0 24 24">
-                            <path d="M19 10.5h-5.5V5c0-.83-.67-1.5-1.5-1.5s-1.5.67-1.5 1.5v5.5H5c-.83 0-1.5.67-1.5 1.5s.67 1.5 1.5 1.5h5.5V19c0 .83.67 1.5 1.5 1.5s1.5-.67 1.5-1.5v-5.5H19c.83 0 1.5-.67 1.5-1.5s-.67-1.5-1.5-1.5z"/>
-                        </svg>
-                        <span id="hud-health" class="text-3xl font-black cs-hud-green">100</span>
-                    </div>
-                    <div class="h-6 w-px bg-amber-500/30"></div>
-                    <div class="flex items-center gap-2">
-                        <svg class="w-6 h-6 text-blue-400" fill="currentColor" viewBox="0 0 24 24">
-                            <path d="M12 1L3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5l-9-4z"/>
-                        </svg>
-                        <span id="hud-armor" class="text-3xl font-black cs-hud-blue">100</span>
-                    </div>
+                <!-- Bottom-Left Stack: 天啟 Ability HUD on top of Health & Armor -->
+                <div class="flex flex-col items-start gap-1.5">
                     <!-- 天啟 Ability Status Badge -->
-                    <div id="hud-apocalypse-ability" class="hidden border-l border-amber-500/30 pl-3 flex items-center gap-2.5">
+                    <div id="hud-apocalypse-ability" class="hidden cs-box-bg px-3.5 py-2 rounded-xl border border-rose-500/50 shadow-lg flex items-center gap-3">
                         <div class="text-left leading-tight">
                             <div class="text-[9px] text-rose-300 font-black tracking-wider">[SPACE] 發動 • [F] 切換</div>
                             <div id="hud-apocalypse-ability-name" class="text-sm font-black text-amber-300">第六感</div>
@@ -188,6 +175,23 @@
                         <span id="hud-apocalypse-ability-state" class="px-2 py-0.5 rounded bg-emerald-950/90 border border-emerald-400 text-[10px] font-black text-emerald-300 whitespace-nowrap">
                             READY
                         </span>
+                    </div>
+
+                    <!-- Health & Armor -->
+                    <div class="cs-box-bg px-4 py-2 rounded-xl border border-amber-500/40 flex items-center gap-4">
+                        <div class="flex items-center gap-2">
+                            <svg class="w-6 h-6 text-green-400" fill="currentColor" viewBox="0 0 24 24">
+                                <path d="M19 10.5h-5.5V5c0-.83-.67-1.5-1.5-1.5s-1.5.67-1.5 1.5v5.5H5c-.83 0-1.5.67-1.5 1.5s.67 1.5 1.5 1.5h5.5V19c0 .83.67 1.5 1.5 1.5s1.5-.67 1.5-1.5v-5.5H19c.83 0 1.5-.67 1.5-1.5s-.67-1.5-1.5-1.5z"/>
+                            </svg>
+                            <span id="hud-health" class="text-3xl font-black cs-hud-green">100</span>
+                        </div>
+                        <div class="h-6 w-px bg-amber-500/30"></div>
+                        <div class="flex items-center gap-2">
+                            <svg class="w-6 h-6 text-blue-400" fill="currentColor" viewBox="0 0 24 24">
+                                <path d="M12 1L3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5l-9-4z"/>
+                            </svg>
+                            <span id="hud-armor" class="text-3xl font-black cs-hud-blue">100</span>
+                        </div>
                     </div>
                 </div>
 
@@ -570,7 +574,7 @@
                                 🧬 覺醒 <span class="block text-[9px] font-bold text-fuchsia-300">進化 AI</span>
                             </button>
                             <button id="btn-diff-apocalypse" data-diff="APOCALYPSE" class="col-span-2 py-2 px-2 rounded-lg border border-rose-500/40 bg-black/70 text-gray-400 font-black text-xs transition-all cursor-not-allowed">
-                                🔒 天啟 <span id="apocalypse-lock-sub" class="block text-[9px] font-bold text-rose-300/80">Gold Apex 連勝 0/5 解鎖</span>
+                                🔒 天啟 <span id="apocalypse-lock-sub" class="block text-[9px] font-bold text-rose-300/80">蛻變難度 連勝 0/5 解鎖</span>
                             </button>
                         </div>
                         <!-- EASY Briefing Box -->
