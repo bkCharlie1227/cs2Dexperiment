@@ -116,7 +116,6 @@ import {
     executeSmokeSparkContainment
 } from './bot-tactics.js';
 import {
-    MAP,
     getBotMicroGenes,
     getBotRoleGenes,
     getBotRoundRoll,
