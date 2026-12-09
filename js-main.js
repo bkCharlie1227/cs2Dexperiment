@@ -626,11 +626,12 @@ function updateGame(dt) {
                 if (player.isScoped && player.getEquippedKey() === "AWP") {
                     moveSpeed *= getAWPScopeConfig(player.scopeLevel).moveSpeedMult;
                 }
-                if ((player.adrenalineUntil || 0) > world.gameTime) {
-                    moveSpeed *= (APOCALYPSE_ABILITY_META.ADRENALINE.speedMult || 1.25); // +25% speed boost (腎上腺素)
+                const adrenalineActive = (player.adrenalineUntil || 0) > world.gameTime;
+                if (adrenalineActive) {
+                    moveSpeed *= (APOCALYPSE_ABILITY_META.ADRENALINE.speedMult || 1.50);
                 }
 
-                if (player.tagTimer > 0) {
+                if (player.tagTimer > 0 && !adrenalineActive) {
                     const recoveryFactor = 1.0 - (player.tagTimer / 1.0);
                     const currentTagMult = player.tagSlowMult + (1.0 - player.tagSlowMult) * recoveryFactor;
                     moveSpeed *= currentTagMult;
