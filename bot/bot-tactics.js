@@ -2257,7 +2257,7 @@ export function updateTCallerSystem() {
         return;
     }
 
-    // PRIORITY 3: MARK_AND_FLANK — ONLY when a marked CT is physically blocking our target bombsite entry
+    // PRIORITY 3: UNIFIED CT-CORE RESISTANCE HANDLER (STALL_AND_COLLAPSE -> PINCH_NOW on site-blocking CTs)
     const primaryMark = markedList.find(m => {
         if (!m || !m.confirmed) return false;
         if (isSectorRecentlyCleared("T", m.x, m.y, 130)) return false;
@@ -2270,96 +2270,99 @@ export function updateTCallerSystem() {
     const lockActive = world.gameTime < (prevCall.lockUntil || 0);
 
     if (primaryMark && tBots.length >= 2 && !isTSquadOccupyingSite(curTargetSite)) {
-        const markPos = { x: primaryMark.x, y: primaryMark.y };
-        const distSorted = tBots
-            .slice()
-            .sort((a, b) => Math.hypot(markPos.x - a.x, markPos.y - a.y) - Math.hypot(markPos.x - b.x, markPos.y - b.y));
+        const focusPos = { x: primaryMark.x, y: primaryMark.y };
+        const enemyCount = Math.max(1, sectors[primaryMark.sector]?.count || 1);
+        const callerArch = st.callerRef.archetype || "SUPPORT";
+        const pinchDist = callerArch === "ENTRY" ? 490 : 420;
 
-        const closeToMark = distSorted.filter(b => Math.hypot(markPos.x - b.x, markPos.y - b.y) <= 680);
-        if (closeToMark.length >= 2) {
-            const callerArch = st.callerRef.archetype || "SUPPORT";
-            const maxFlankers = (tBots.length >= 4 && callerArch !== "ANCHOR") ? 2 : 1;
+        const onContactTs = allLivingT.filter(t => Math.hypot(t.x - focusPos.x, t.y - focusPos.y) <= 440);
+        const offContactBots = tBots
+            .filter(b => !onContactTs.includes(b) && !b.hasC4)
+            .sort((a, b) => Math.hypot(focusPos.x - a.x, focusPos.y - a.y) - Math.hypot(focusPos.x - b.x, focusPos.y - b.y));
 
-            const pinPool = closeToMark.slice(0, Math.max(1, closeToMark.length - maxFlankers));
-            const pinIds = new Set(pinPool.map(b => b.id));
-            const flankPool = tBots
-                .filter(b => !pinIds.has(b.id) && !b.hasC4)
-                .sort((a, b) => {
-                    const aBravo = a.squadGroup === "BRAVO" ? -180 : 0;
-                    const bBravo = b.squadGroup === "BRAVO" ? -180 : 0;
-                    return (Math.hypot(markPos.x - a.x, markPos.y - a.y) + aBravo) -
-                        (Math.hypot(markPos.x - b.x, markPos.y - b.y) + bBravo);
-                })
-                .slice(0, maxFlankers);
-            const flankIds = new Set(flankPool.map(b => b.id));
+        const backupArrived = onContactTs.length >= 2 && onContactTs.some(t =>
+            Math.hypot(t.x - focusPos.x, t.y - focusPos.y) <= pinchDist
+        );
+        const friendlyFlashPopping = (world.teamUtilityReservations || []).some(r =>
+            r && r.team === "T" && r.type === "FLASH" &&
+            Math.hypot(r.x - focusPos.x, r.y - focusPos.y) <= 420 &&
+            world.gameTime >= ((r.detonateAt || r.expiresAt) - 0.10) &&
+            world.gameTime <= ((r.detonateAt || r.expiresAt) + 1.50)
+        );
+        const frontOutnumbered = onContactTs.length > 0 &&
+            onContactTs.length < Math.max(2, enemyCount) &&
+            offContactBots.length > 0;
 
-            const callChanged = prevCall.type !== "MARK_AND_FLANK" ||
-                !prevCall.markedPos ||
-                Math.hypot(prevCall.markedPos.x - markPos.x, prevCall.markedPos.y - markPos.y) > 160;
+        const callType = (frontOutnumbered && !friendlyFlashPopping)
+            ? "STALL_AND_COLLAPSE"
+            : ((backupArrived || friendlyFlashPopping) ? "PINCH_NOW" : "LOCAL_REINFORCE");
 
-            st.activeCall = {
-                type: "MARK_AND_FLANK",
-                targetSite: curTargetSite,
-                markedPos: markPos,
-                sector: primaryMark.sector,
-                isAWP: primaryMark.isAWP,
-                startedAt: callChanged ? world.gameTime : prevCall.startedAt,
-                lockUntil: callChanged ? (world.gameTime + 2.2) : prevCall.lockUntil
-            };
+        const callChanged = prevCall.type !== callType ||
+            !prevCall.markedPos ||
+            Math.hypot(prevCall.markedPos.x - focusPos.x, prevCall.markedPos.y - focusPos.y) > 160;
 
-            const nextDirs = {};
-            const leadPin = pinPool[0];
-            for (let i = 0; i < tBots.length; i++) {
-                const b = tBots[i];
-                if (b.hasC4) {
-                    nextDirs[b.id] = {
-                        role: "PLANT_PUSH",
-                        targetSite: curTargetSite,
-                        markedPos: markPos,
-                        sector: curTargetSite
-                    };
-                } else if (pinIds.has(b.id)) {
-                    nextDirs[b.id] = {
-                        role: "PIN_AND_FLUSH",
-                        targetSite: curTargetSite,
-                        markedPos: markPos,
-                        sector: primaryMark.sector,
-                        isAWP: primaryMark.isAWP,
-                        avoidLane: primaryMark.lane
-                    };
-                } else if (flankIds.has(b.id)) {
-                    const flankSide = (i % 2 === 0) ? 1 : -1;
-                    const flankDest = findMultiAngleSupportPosition(b, markPos.x, markPos.y, leadPin || b, flankSide);
-                    nextDirs[b.id] = {
-                        role: "FLANK_MARKED",
-                        targetSite: curTargetSite,
-                        markedPos: markPos,
-                        flankPos: flankDest,
-                        sector: primaryMark.sector,
-                        isAWP: primaryMark.isAWP,
-                        avoidLane: primaryMark.lane
-                    };
-                } else {
-                    nextDirs[b.id] = {
-                        role: "PLANT_PUSH",
-                        targetSite: curTargetSite,
-                        markedPos: markPos,
-                        sector: curTargetSite
-                    };
-                }
+        st.activeCall = {
+            type: callType,
+            targetSite: curTargetSite,
+            markedPos: focusPos,
+            focusPos,
+            sector: primaryMark.sector,
+            isAWP: primaryMark.isAWP,
+            enemyCount,
+            startedAt: callChanged ? world.gameTime : prevCall.startedAt,
+            lockUntil: callChanged ? (world.gameTime + 2.2) : prevCall.lockUntil
+        };
+
+        const nextDirs = {};
+        for (let i = 0; i < tBots.length; i++) {
+            const b = tBots[i];
+            if (b.hasC4) {
+                nextDirs[b.id] = {
+                    role: "PLANT_PUSH",
+                    targetSite: curTargetSite,
+                    focusPos,
+                    markedPos: focusPos,
+                    sector: curTargetSite
+                };
+            } else if (onContactTs.includes(b)) {
+                nextDirs[b.id] = {
+                    role: callType === "STALL_AND_COLLAPSE" ? "FALL_BACK_WAIT" : "PINCH_SWING",
+                    targetSite: curTargetSite,
+                    focusPos,
+                    markedPos: focusPos,
+                    sector: primaryMark.sector,
+                    isAWP: primaryMark.isAWP,
+                    enemyCount,
+                    avoidLane: primaryMark.lane,
+                    waitForAllies: callType === "STALL_AND_COLLAPSE"
+                };
+            } else {
+                nextDirs[b.id] = {
+                    role: callType === "PINCH_NOW" ? "PINCH_SWING" : "COLLAPSE_HELP",
+                    targetSite: curTargetSite,
+                    focusPos,
+                    markedPos: focusPos,
+                    sector: primaryMark.sector,
+                    isAWP: primaryMark.isAWP,
+                    enemyCount,
+                    avoidLane: primaryMark.lane,
+                    waitForAllies: false
+                };
             }
-            st.directives = nextDirs;
-            return;
         }
+        st.directives = nextDirs;
+        return;
     }
 
     // PRIORITY 4: Default Unified Site Execute toward the weaker bombsite
-    if (!lockActive || prevCall.type !== "MARK_AND_FLANK") {
+    const inActiveContest = prevCall.type === "STALL_AND_COLLAPSE" || prevCall.type === "PINCH_NOW";
+    if (!lockActive || !inActiveContest) {
         const executeSite = (ctAtCur >= 2 && ctAtOpp === 0 && roundElapsed >= 8.0) ? oppSite : curTargetSite;
         st.activeCall = {
             type: "PLANT_EXECUTE",
             targetSite: executeSite,
             markedPos: null,
+            focusPos: null,
             sector: executeSite,
             startedAt: prevCall.type === "PLANT_EXECUTE" ? prevCall.startedAt : world.gameTime,
             lockUntil: 0
@@ -2373,10 +2376,11 @@ export function updateTCallerSystem() {
                 role: isUtilSupporter ? "SUPPORT_UTIL" : "PLANT_PUSH",
                 targetSite: executeSite,
                 markedPos: null,
+                focusPos: null,
                 sector: executeSite
             };
         }
-       st.directives = nextDirs;
+        st.directives = nextDirs;
     }
 }
 
@@ -6527,18 +6531,19 @@ function getNodeDynamicCost(bot, nodeId, node, targetSiteKey, roundElapsed) {
         }
     }
 
-    // 8. T Caller FLANK_MARKED bias: route flankers around the front of the marked CT onto a second angle
+    // 8. Unified Caller COLLAPSE_HELP / PINCH_SWING lane bias: route closing Ts onto a second angle around the blocker
     const tCallerDir = (world.tCallerState?.round === matchState.roundNumber)
         ? world.tCallerState.directives?.[bot.id]
         : null;
-    if (tCallerDir?.role === "FLANK_MARKED" && tCallerDir.markedPos) {
-        const dMark = Math.hypot(node.x - tCallerDir.markedPos.x, node.y - tCallerDir.markedPos.y);
+    const tFocus = tCallerDir?.focusPos || tCallerDir?.markedPos;
+    if ((tCallerDir?.role === "COLLAPSE_HELP" || tCallerDir?.role === "PINCH_SWING") && tFocus) {
+        const dMark = Math.hypot(node.x - tFocus.x, node.y - tFocus.y);
         if (tCallerDir.avoidLane && node.lane === tCallerDir.avoidLane) {
-            penalty += 460;
+            penalty += 420;
         }
-        if (dMark < 185) {
-            penalty += 320;
-        } else if (dMark >= 220 && dMark <= 540 && node.lane !== tCallerDir.avoidLane) {
+        if (dMark < 175) {
+            penalty += 280;
+        } else if (dMark >= 210 && dMark <= 540 && node.lane !== tCallerDir.avoidLane) {
             penalty -= 180;
         }
     }
@@ -8629,23 +8634,23 @@ export function executeBotGunplay(bot, activeTarget, aimPoint, distToTarget, dt,
     }
 
     if (bot.reactionTimer < effectiveDelay) {
-        // Begin braking into an accurate first shot and start turning during the back half of reaction delay
+        // Begin braking and smoothly turning early in the reaction window so entering & holding duels stay symmetric
         brakeBot(bot, dt);
-        if (bot.antiFlashTimer <= 0 && bot.reactionTimer >= effectiveDelay * 0.55) {
-            bot.angle = rotateTowardsDamped(bot.angle, aimAngle, 14.0, dt, 12.0);
+        if (bot.antiFlashTimer <= 0 && bot.reactionTimer >= effectiveDelay * 0.25) {
+            bot.angle = rotateTowardsDamped(bot.angle, aimAngle, 15.0, dt, 13.0);
         }
         return;
     }
 
-    // Two-stage human flick (only on wide > 45° snaps); immediately start new fights in STOP_AND_BURST
+    // Two-stage human flick (only on genuinely wide > 65° snaps); immediately start new fights in STOP_AND_BURST
     if (!bot.flickState || bot.flickState.targetId !== activeTarget.id) {
         const initialTurnArc = Math.abs(normalizeAngle(aimAngle - bot.angle));
-        const needsTwoStageFlick = initialTurnArc > 0.78;
+        const needsTwoStageFlick = initialTurnArc > 1.15;
         bot.flickState = {
             targetId: activeTarget.id,
             stage: needsTwoStageFlick ? 1 : 0,
-            offsetAngle: needsTwoStageFlick ? ((rnd() < 0.5 ? 1 : -1) * (0.10 + rnd() * 0.08)) : 0,
-            settleTimer: needsTwoStageFlick ? (0.06 + rnd() * 0.03) : 0
+            offsetAngle: needsTwoStageFlick ? ((rnd() < 0.5 ? 1 : -1) * (0.08 + rnd() * 0.06)) : 0,
+            settleTimer: needsTwoStageFlick ? (0.045 + rnd() * 0.025) : 0
         };
         bot.combatCadenceState = "STOP_AND_BURST";
         bot.combatCadenceTimer = 0;
@@ -8670,7 +8675,7 @@ export function executeBotGunplay(bot, activeTarget, aimPoint, distToTarget, dt,
         }
     }
 
-    const isFlickSettling = bot.flickState.stage > 0 && distToTarget > 175;
+    const isFlickSettling = bot.flickState.stage > 0 && distToTarget > 280;
     const alignedDiff = Math.abs(normalizeAngle(aimAngle - bot.angle));
     const angleToBot = Math.atan2(bot.y - activeTarget.y, bot.x - activeTarget.x);
     const enemyFacingDiff = Math.abs(normalizeAngle(angleToBot - activeTarget.angle));
