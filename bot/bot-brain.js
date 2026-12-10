@@ -5842,6 +5842,18 @@ function updatePreshootPeekController(bot, dt) {
         const aimX = bot.x + Math.cos(aimAng) * targetDist;
         const aimY = bot.y + Math.sin(aimAng) * targetDist;
 
+        bot.angle = smoothRotateBotAngle(bot, aimAng, 14.0, dt, 12.5, true);
+
+        const preshootClear = hasBotMuzzleShotClearance(bot, aimX, aimY) ||
+            canBulletPenetrateTo(bot.x, bot.y, ps.targetX, ps.targetY, wep.piercingPower);
+        if (!preshootClear) {
+            const unblockAng = getMuzzleUnblockStrafeAngle(bot, ps.targetX, ps.targetY);
+            if (unblockAng !== null) {
+                moveBotWithSliding(bot, unblockAng, 175, dt, false);
+                return true;
+            }
+        }
+
         const remPeekDist = Math.hypot(ps.peekPos.x - bot.x, ps.peekPos.y - bot.y);
         if (ps.isActiveEngage && remPeekDist > 12) {
             steerBotToDestination(bot, ps.peekPos.x, ps.peekPos.y, 175, dt, { stopRadius: 8, arriveRadius: 14, autoAim: false });
@@ -5852,17 +5864,6 @@ function updatePreshootPeekController(bot, dt) {
                 moveBotWithSliding(bot, strafeAng, 165, dt, false);
             } else {
                 brakeBot(bot, dt);
-            }
-        }
-        bot.angle = smoothRotateBotAngle(bot, aimAng, 14.0, dt, 12.5, true);
-
-        const preshootClear = hasBotMuzzleShotClearance(bot, aimX, aimY) ||
-            canBulletPenetrateTo(bot.x, bot.y, ps.targetX, ps.targetY, wep.piercingPower);
-        if (!preshootClear) {
-            const unblockAng = getMuzzleUnblockStrafeAngle(bot, ps.targetX, ps.targetY);
-            if (unblockAng !== null) {
-                moveBotWithSliding(bot, unblockAng, 175, dt, false);
-                return true;
             }
         }
         if (preshootClear && (bot.equipTimer || 0) <= 0 && Math.abs(normalizeAngle(aimAng - bot.angle)) < 0.22) {
