@@ -552,6 +552,14 @@ export function isBeyondOverchaseTether(bot, targetPos) {
     const teammates = bot.team === "CT" ? world.livingCT : world.livingT;
     if (teammates.length <= 1) return false;
 
+    // Allow CTs to break the 340px anchor leash when actively chasing/pinching a confirmed AWPer
+    if (bot.team === "CT" && (!c4State.isPlanted || c4State.timer > (bot.hasDefuseKit ? 9.5 : 14.5))) {
+        const awpNest = getDeducedAWPTarget("CT", targetPos.x, targetPos.y, 1450);
+        if (awpNest && Math.hypot(awpNest.x - targetPos.x, awpNest.y - targetPos.y) <= 220) {
+            return false;
+        }
+    }
+
     let anchorX = bot.x;
     let anchorY = bot.y;
 
@@ -883,8 +891,11 @@ function assignAWPOrders(team, scheduler) {
 }
 
 function assignAntiAWPPinchOrders(team, aliveBots, scheduler) {
+    const ctCanLongHunt = team === "CT" && (!c4State.isPlanted || c4State.timer > (c4State.designatedDefuser?.hasDefuseKit ? 10.5 : 15.5));
+    const maxPinchRange = ctCanLongHunt ? 1380 : 780;
+
     const refBot = scheduler.getUnclaimed()[0] || aliveBots[0];
-    const deducedAWP = refBot ? getDeducedAWPTarget(team, refBot.x, refBot.y, 780) : null;
+    const deducedAWP = refBot ? getDeducedAWPTarget(team, refBot.x, refBot.y, maxPinchRange) : null;
     if (!deducedAWP) return;
 
     const postPlantTooFar = c4State.isPlanted && team === "T" &&
@@ -896,7 +907,7 @@ function assignAntiAWPPinchOrders(team, aliveBots, scheduler) {
             if (b.team === "T" && b.hasC4 && !c4State.isPlanted) return false;
             if (b.team === "T" && b.x < 760 && b.y > 460) return false;
             if (isTSideLaneDistraction(b, deducedAWP)) return false;
-            return Math.hypot(deducedAWP.x - b.x, deducedAWP.y - b.y) <= 780;
+            return Math.hypot(deducedAWP.x - b.x, deducedAWP.y - b.y) <= maxPinchRange;
         })
         .sort((a, b) => Math.hypot(deducedAWP.x - a.x, deducedAWP.y - a.y) - Math.hypot(deducedAWP.x - b.x, deducedAWP.y - b.y));
 
@@ -941,20 +952,26 @@ function assignAntiAWPPinchOrders(team, aliveBots, scheduler) {
         return;
     }
 
+    const isLongCTHunt = team === "CT" && Math.hypot(deducedAWP.x - utilLead.x, deducedAWP.y - utilLead.y) > 780;
     scheduler.setOrder(utilLead, {
         role: "CONTAIN_UTILITY",
         targetPos: { x: leadAdvancePos.x, y: leadAdvancePos.y },
         focusPos: { x: deducedAWP.x, y: deducedAWP.y },
         suppressFire: true,
         isAntiAWP: true,
-        expiresAt: world.gameTime + 2.5
+        expiresAt: world.gameTime + (isLongCTHunt ? 5.5 : 2.8)
     });
+
+    // On pre-plant long CT hunts, leave at least 1 CT back on bombsites (max 2 hunters total)
+    const maxFlankers = (isLongCTHunt && !c4State.isPlanted)
+        ? Math.min(1, Math.max(0, aliveBots.length - 2))
+        : 2;
 
     const flankers = scheduler.getUnclaimed()
         .filter(b => !(b.team === "T" && b.hasC4 && !c4State.isPlanted) &&
             !isTSideLaneDistraction(b, deducedAWP) &&
-            Math.hypot(deducedAWP.x - b.x, deducedAWP.y - b.y) <= 780)
-        .slice(0, 2);
+            Math.hypot(deducedAWP.x - b.x, deducedAWP.y - b.y) <= maxPinchRange)
+        .slice(0, maxFlankers);
 
     flankers.forEach((flanker, idx) => {
         const flankSide = idx === 0 ? 1 : -1;
@@ -975,7 +992,7 @@ function assignAntiAWPPinchOrders(team, aliveBots, scheduler) {
             targetPos: pinchPos,
             focusPos: { x: deducedAWP.x, y: deducedAWP.y },
             isAntiAWP: true,
-            expiresAt: world.gameTime + 2.8
+            expiresAt: world.gameTime + (isLongCTHunt ? 6.5 : 3.2)
         });
     });
 }
@@ -997,7 +1014,7 @@ function assignSuspicionOrders(team, scheduler) {
 
     for (let i = 0; i < hotzones.length; i++) {
         const hz = hotzones[i];
-        if (team === "CT" && !c4State.isPlanted && hz.x < 1380 && hz.y >= 820 && hz.y <= 1400) {
+        if (team === "CT" && !c4State.isPlanted && hz.weaponCategory !== "sniper" && hz.x < 1380 && hz.y >= 820 && hz.y <= 1400) {
             continue;
         }
         const isConfirmed = world.gameTime < (hz.confirmedUntil || 0) || (hz.kills || 0) >= 2;
@@ -1010,8 +1027,8 @@ function assignSuspicionOrders(team, scheduler) {
     }
     for (let i = 0; i < traces.length; i++) {
         const tr = traces[i];
-        // Pre-plant CTs treat gunfire traces outside CT territory (Tunnels, Mid Courtyard spam, outer A Long) as passive info, not push orders
-        if (team === "CT" && !c4State.isPlanted) {
+        // Pre-plant CTs ignore non-sniper gunfire traces outside CT lines, but still hunt confirmed sniper nests
+        if (team === "CT" && !c4State.isPlanted && tr.weaponCategory !== "sniper") {
             const outsideCTLines = tr.x < 1380 || (tr.x < 2040 && tr.y > 1420);
             if (outsideCTLines) continue;
         }
@@ -1036,7 +1053,9 @@ function assignSuspicionOrders(team, scheduler) {
 
     freeRiflers.sort((a, b) => Math.hypot(topThreat.x - a.x, topThreat.y - a.y) - Math.hypot(topThreat.x - b.x, topThreat.y - b.y));
     const closestDist = Math.hypot(topThreat.x - freeRiflers[0].x, topThreat.y - freeRiflers[0].y);
-    const maxEscalationDist = topThreat.isConfirmed ? 780 : 480;
+    const maxEscalationDist = (team === "CT" && topThreat.weaponCategory === "sniper")
+        ? 1350
+        : (topThreat.isConfirmed ? 780 : 480);
     if (closestDist > maxEscalationDist) return;
 
     if (topTier === 3) {
@@ -2497,18 +2516,29 @@ export function updateTCallerSystem() {
         return;
     }
 
-    // PRIORITY 4: Default Unified Site Execute toward the weaker bombsite
+   // PRIORITY 4: Default Unified Site Execute toward the weaker bombsite
     const inActiveContest = prevCall.type === "STALL_AND_COLLAPSE" || prevCall.type === "PINCH_NOW";
     if (!lockActive || !inActiveContest) {
         const executeSite = (ctAtCur >= 2 && ctAtOpp === 0 && roundElapsed >= 8.0) ? oppSite : curTargetSite;
+        if (executeSite !== curTargetSite &&
+            matchState.roundTimer > 26.0 &&
+            (world.gameTime - (world.lastTRotationTime || -99)) >= 6.0 &&
+            !isTSquadOccupyingSite()) {
+            triggerTDisengageRetreat(getCTPresenceCentroid(curTargetSite), curTargetSite, executeSite);
+        }
+
+        const execSiteRect = executeSite === "B" ? MAP.siteB : MAP.siteA;
+        const supportTarget = markedList.find(m => m && m.sector === executeSite) ||
+            (execSiteRect ? execSiteRect.safeSpot : null);
+
         st.activeCall = {
             type: "PLANT_EXECUTE",
             targetSite: executeSite,
-            markedPos: null,
-            focusPos: null,
+            markedPos: supportTarget ? { x: supportTarget.x, y: supportTarget.y } : null,
+            focusPos: supportTarget ? { x: supportTarget.x, y: supportTarget.y } : null,
             sector: executeSite,
             startedAt: prevCall.type === "PLANT_EXECUTE" ? prevCall.startedAt : world.gameTime,
-            lockUntil: 0
+            lockUntil: executeSite !== curTargetSite ? (world.gameTime + 2.5) : 0
         };
 
         const nextDirs = {};
@@ -2518,8 +2548,8 @@ export function updateTCallerSystem() {
             nextDirs[b.id] = {
                 role: isUtilSupporter ? "SUPPORT_UTIL" : "PLANT_PUSH",
                 targetSite: executeSite,
-                markedPos: null,
-                focusPos: null,
+                markedPos: supportTarget ? { x: supportTarget.x, y: supportTarget.y } : null,
+                focusPos: supportTarget ? { x: supportTarget.x, y: supportTarget.y } : null,
                 sector: executeSite
             };
         }
@@ -3366,8 +3396,8 @@ export function getCTMultiAngleApproachPlan(bot, targetPos, dt = 0.016) {
 export function getKnownPostPlantEnemyAWP() {
     if (!c4State.isPlanted || world.livingT.length === 0) return null;
 
-    // 1. Check deduced AWP nests, active AWP signals, and sniper bullet traces near the bombsite (<= 850 px)
-    const deduced = getDeducedAWPTarget("CT", c4State.plantX, c4State.plantY, 850);
+    // 1. Check deduced AWP nests, active AWP signals, and sniper bullet traces up to 1600px from the bombsite
+    const deduced = getDeducedAWPTarget("CT", c4State.plantX, c4State.plantY, 1600);
     if (deduced && !isSectorRecentlyCleared("CT", deduced.x, deduced.y, 150)) {
         const seenEmpty = world.livingCT.some(c =>
             c && !c.isDead &&
@@ -3397,7 +3427,7 @@ export function getKnownPostPlantEnemyAWP() {
         const hz = hotzones[i];
         if (isSpotTemporarilyCleared(hz) || hz.weaponCategory !== "sniper") continue;
         if (hz.lastKillRound !== matchState.roundNumber && world.gameTime >= (hz.confirmedUntil || 0)) continue;
-        if (Math.hypot(hz.x - c4State.plantX, hz.y - c4State.plantY) > 1250) continue;
+        if (Math.hypot(hz.x - c4State.plantX, hz.y - c4State.plantY) > 1650) continue;
 
         const seenEmpty = world.livingCT.some(c =>
             c && !c.isDead &&
@@ -8288,13 +8318,16 @@ export function evaluateMultiEnemyCombatContext(bot, primaryTarget) {
 export function getBotCombatAimPoint(bot, target, dt) {
     if (!target) return { x: 0, y: 0 };
     const stepDt = (dt && dt > 0 && dt < 0.25) ? dt : 0.016;
+    const diffCfg = getDifficultyConfig();
+    const driftMult = diffCfg.aimDriftMult || 1.0;
+    const lagMult = diffCfg.trackingLagMult || 1.0;
     const wepKey = bot.getEquippedKey();
     const wep = bot.getWeapon();
     const isSniper = wep.category === "sniper" || wepKey === "AWP";
     const multiCtx = evaluateMultiEnemyCombatContext(bot, target);
-    const isControlledMultiSpray = Boolean(multiCtx.isMultiEnemy && !isSniper);
+    const isControlledMultiSpray = Boolean(multiCtx.isMultiEnemy && !isSniper && (diffCfg.recoilCompMult ?? 1.0) >= 0.90);
 
-    // 1. Tracking Inertia ("Perceived Target" Spring): lags ~165ms behind sudden A-D counter-strafes
+    // 1. Tracking Inertia ("Perceived Target" Spring): scales with trackingLagMult on Easy/Hard so strafing breaks bot aim
     if (!bot.perceivedAim ||
         bot.perceivedAim.targetId !== target.id ||
         (world.gameTime - bot.perceivedAim.lastTime) > 0.45) {
@@ -8308,8 +8341,8 @@ export function getBotCombatAimPoint(bot, target, dt) {
             lastTime: world.gameTime
         };
     } else {
-        const posAlpha = 1 - Math.exp(-stepDt / 0.045);
-        const velAlpha = 1 - Math.exp(-stepDt / 0.095);
+        const posAlpha = 1 - Math.exp(-stepDt / (0.045 * lagMult));
+        const velAlpha = 1 - Math.exp(-stepDt / (0.095 * lagMult));
         bot.perceivedAim.x += (target.x - bot.perceivedAim.x) * posAlpha;
         bot.perceivedAim.y += (target.y - bot.perceivedAim.y) * posAlpha;
         bot.perceivedAim.vx += ((target.vx || 0) - bot.perceivedAim.vx) * velAlpha;
@@ -8319,17 +8352,18 @@ export function getBotCombatAimPoint(bot, target, dt) {
 
     const dist = Math.hypot(bot.perceivedAim.x - bot.x, bot.perceivedAim.y - bot.y);
     const bulletSpeed = (wep && wep.speed) ? wep.speed : 1600;
-    const leadTime = Math.min(0.35, dist / bulletSpeed);
+    const leadAccuracy = driftMult > 1.0 ? Math.max(0.35, 1.0 - (driftMult - 1.0) * 0.50) : 1.0;
+    const leadTime = Math.min(0.35, dist / bulletSpeed) * leadAccuracy;
 
     const predictedBaseX = bot.perceivedAim.x + bot.perceivedAim.vx * leadTime;
     const predictedBaseY = bot.perceivedAim.y + bot.perceivedAim.vy * leadTime;
 
-    const diffCfg = getDifficultyConfig();
     const recentlyFlinched = bot.lastHitBy && !bot.lastHitBy.isDead && (world.gameTime - (bot.lastHitTime || -99) < 0.18);
     const flinchJitter = recentlyFlinched ? 13.5 : 0;
 
     if (isSniper) {
-        const sniperJitter = ((bot.isMoving ? 15.0 : 2.6) + flinchJitter) * diffCfg.aimDriftMult;
+        const sniperExtraSpread = Math.max(0, (driftMult - 1.0) * 18.0);
+        const sniperJitter = ((bot.isMoving ? 15.0 : 2.6) + flinchJitter) * driftMult + sniperExtraSpread * (0.35 + rnd() * 0.65);
         bot.aimOffsetAngle = (bot.aimOffsetAngle || 0) + (rnd() - 0.5) * 0.55;
         return {
             x: predictedBaseX + Math.cos(bot.aimOffsetAngle) * sniperJitter,
@@ -8394,9 +8428,11 @@ export function getBotCombatAimPoint(bot, target, dt) {
     const sprayDrift = Math.min(11.0, shots * 1.15) * controlScale;
     const panicDrift = (bot.health || 100) < 35 ? 5.5 : 0;
 
+    // Extra pixel scatter only on difficulties with aimDriftMult > 1.0 (0px on Expert / DOOM / Apocalypse)
+    const extraDiffDrift = Math.max(0, (driftMult - 1.0) * 14.0);
     const maxDrift = ((isStationary && shots === 0 ? (HEAD_RADIUS * 0.68) : (TORSO_RADIUS * 0.55)) +
-        rangeDrift + moveDrift + sprayDrift + panicDrift + flinchJitter) * diffCfg.aimDriftMult;
-    const minDrift = ((isStationary && shots === 0) ? 0.6 : 2.2) * diffCfg.aimDriftMult;
+        rangeDrift + moveDrift + sprayDrift + panicDrift + flinchJitter) * driftMult + extraDiffDrift;
+    const minDrift = ((isStationary && shots === 0) ? 0.6 : 2.2) * driftMult + extraDiffDrift * 0.45;
 
     const desiredDivergence = minDrift + rnd() * Math.max(0.5, maxDrift - minDrift);
     bot.aimErrorDist = bot.aimErrorDist !== undefined
@@ -8631,18 +8667,22 @@ export function executeAWPTactics(bot, dt, activeTarget, aimAngle, distToTarget,
         bot.combatCadenceTimer = 0;
     }
 
+    const awpDiff = getDifficultyConfig();
+    const awpTurnMult = awpDiff.aimTurnMult || 1.0;
     bot.reactionTimer += dt;
     const isFastReactionArchetype = bot.archetype === "AWPER" || bot.archetype === "ENTRY";
-    const preAimScale = isFastReactionArchetype ? 0.55 : 0.70; // -45% delay for AWPER/ENTRY, -30% for others
-    const baseDelay = isCrosshairReady
-        ? (bot.humanReactionDelay || 0.1775) * preAimScale
-        : (bot.humanReactionDelay || 0.1775);
+    const isReducedDiffAWP = (awpDiff.reactionMult || 1.0) > 1.05;
+    const preAimScale = isReducedDiffAWP
+        ? ((awpDiff.reactionMult || 1.0) >= 1.8 ? 1.0 : 0.88)
+        : (isFastReactionArchetype ? 0.55 : 0.70);
+    const rawAWPDelay = Math.max(bot.humanReactionDelay || 0.1775, awpDiff.reactionMin || 0);
+    const baseDelay = isCrosshairReady ? rawAWPDelay * preAimScale : rawAWPDelay;
     const effectiveDelay = baseDelay + getSensoryDistraction(bot) * 0.08;
     if (bot.reactionTimer < effectiveDelay) {
         return true;
     }
 
-    bot.angle = rotateTowardsDamped(bot.angle, aimAngle, 14.0, dt);
+    bot.angle = rotateTowardsDamped(bot.angle, aimAngle, 14.0 * awpTurnMult, dt, 10.5 * awpTurnMult);
     const alignedDiff = Math.abs(normalizeAngle(aimAngle - bot.angle));
 
     const awpEvoCfg = getBotAWPScopeConfig(bot);
@@ -8919,14 +8959,18 @@ export function executeBotGunplay(bot, activeTarget, aimPoint, distToTarget, dt,
         return;
     }
 
+    const gunDiff = getDifficultyConfig();
+    const gunTurnMult = gunDiff.aimTurnMult || 1.0;
+    const isReducedDiffGun = (gunDiff.reactionMult || 1.0) > 1.05;
     bot.reactionTimer += dt;
     const preAlignedDiff = Math.abs(normalizeAngle(aimAngle - bot.angle));
     const isPreAimed = preAlignedDiff < 0.28;
     const isFastReactionArchetype = bot.archetype === "AWPER" || bot.archetype === "ENTRY";
-    const preAimScale = isFastReactionArchetype ? 0.55 : 0.70; // -45% delay for AWPER/ENTRY, -30% for others
-    const baseReaction = isPreAimed
-        ? (bot.humanReactionDelay || 0.1775) * preAimScale
-        : (bot.humanReactionDelay || 0.1775);
+    const preAimScale = isReducedDiffGun
+        ? ((gunDiff.reactionMult || 1.0) >= 1.8 ? 1.0 : 0.88)
+        : (isFastReactionArchetype ? 0.55 : 0.70);
+    const rawGunDelay = Math.max(bot.humanReactionDelay || 0.1775, gunDiff.reactionMin || 0);
+    const baseReaction = isPreAimed ? rawGunDelay * preAimScale : rawGunDelay;
     const effectiveDelay = baseReaction + getSensoryDistraction(bot) * 0.08;
 
     if (bot.isReloading) {
@@ -8972,23 +9016,29 @@ export function executeBotGunplay(bot, activeTarget, aimPoint, distToTarget, dt,
     }
 
     if (bot.reactionTimer < effectiveDelay) {
-        // Begin braking and smoothly turning early in the reaction window so entering & holding duels stay symmetric
-        brakeBot(bot, dt);
-        if (bot.antiFlashTimer <= 0 && bot.reactionTimer >= effectiveDelay * 0.25) {
-            bot.angle = rotateTowardsDamped(bot.angle, aimAngle, 15.0, dt, 13.0);
+        // Expert+ starts turning at 25% of reaction delay; Hard waits until 65%; Easy waits the full reaction window
+        if ((gunDiff.reactionMult || 1.0) < 1.8) {
+            brakeBot(bot, dt);
+        }
+        const earlyTurnGate = (gunDiff.reactionMult || 1.0) >= 1.8 ? 1.0 : (isReducedDiffGun ? 0.65 : 0.25);
+        if (bot.antiFlashTimer <= 0 && bot.reactionTimer >= effectiveDelay * earlyTurnGate) {
+            bot.angle = rotateTowardsDamped(bot.angle, aimAngle, 15.0 * gunTurnMult, dt, 13.0 * gunTurnMult);
         }
         return;
     }
 
-    // Two-stage human flick (only on genuinely wide > 65° snaps); immediately start new fights in STOP_AND_BURST
+    // Two-stage human flick (scales overshoot & settle time on Easy/Hard; unchanged on Expert+)
     if (!bot.flickState || bot.flickState.targetId !== activeTarget.id) {
         const initialTurnArc = Math.abs(normalizeAngle(aimAngle - bot.angle));
-        const needsTwoStageFlick = initialTurnArc > 1.15;
+        const flickThreshold = (gunDiff.reactionMult || 1.0) >= 1.8 ? 0.45 : (isReducedDiffGun ? 0.80 : 1.15);
+        const needsTwoStageFlick = initialTurnArc > flickThreshold;
+        const flickErrScale = gunDiff.aimDriftMult || 1.0;
+        const flickTimeScale = gunDiff.reactionMult || 1.0;
         bot.flickState = {
             targetId: activeTarget.id,
             stage: needsTwoStageFlick ? 1 : 0,
-            offsetAngle: needsTwoStageFlick ? ((rnd() < 0.5 ? 1 : -1) * (0.08 + rnd() * 0.06)) : 0,
-            settleTimer: needsTwoStageFlick ? (0.045 + rnd() * 0.025) : 0
+            offsetAngle: needsTwoStageFlick ? ((rnd() < 0.5 ? 1 : -1) * (0.08 + rnd() * 0.06) * flickErrScale) : 0,
+            settleTimer: needsTwoStageFlick ? ((0.045 + rnd() * 0.025) * flickTimeScale) : 0
         };
         bot.combatCadenceState = "STOP_AND_BURST";
         bot.combatCadenceTimer = 0;
@@ -8998,18 +9048,18 @@ export function executeBotGunplay(bot, activeTarget, aimPoint, distToTarget, dt,
     if (bot.antiFlashTimer <= 0) {
         if (bot.flickState.stage === 1) {
             const coarseAimAngle = normalizeAngle(aimAngle + bot.flickState.offsetAngle);
-            bot.angle = rotateTowardsDamped(bot.angle, coarseAimAngle, 18.0, dt, 15.5);
+            bot.angle = rotateTowardsDamped(bot.angle, coarseAimAngle, 18.0 * gunTurnMult, dt, 15.5 * gunTurnMult);
             if (Math.abs(normalizeAngle(coarseAimAngle - bot.angle)) < 0.11) {
                 bot.flickState.stage = 2;
             }
         } else if (bot.flickState.stage === 2) {
             bot.flickState.settleTimer -= dt;
-            bot.angle = rotateTowardsDamped(bot.angle, aimAngle, 15.5, dt, 14.0);
+            bot.angle = rotateTowardsDamped(bot.angle, aimAngle, 15.5 * gunTurnMult, dt, 14.0 * gunTurnMult);
             if (bot.flickState.settleTimer <= 0 || Math.abs(normalizeAngle(aimAngle - bot.angle)) < 0.11) {
                 bot.flickState.stage = 0;
             }
         } else {
-            bot.angle = rotateTowardsDamped(bot.angle, aimAngle, 16.5, dt, 14.5);
+            bot.angle = rotateTowardsDamped(bot.angle, aimAngle, 16.5 * gunTurnMult, dt, 14.5 * gunTurnMult);
         }
     }
 
@@ -9367,21 +9417,22 @@ export function executeBotGunplay(bot, activeTarget, aimPoint, distToTarget, dt,
         }
 
         if (mc.phase === "OFF_ANGLE_REPEEK") {
-            // Swing out on the off-angle with freshly reset recoil for a crisp burst
+            // Swing out on the off-angle with freshly reset recoil for a crisp burst (single move per tick)
             const distToRepeek = Math.hypot(mc.repeekPos.x - bot.x, mc.repeekPos.y - bot.y);
-            if (distToRepeek > 12) {
-                steerBotToDestination(bot, mc.repeekPos.x, mc.repeekPos.y, 195, dt, { stopRadius: 8, autoAim: false });
-            } else {
-                brakeBot(bot, dt);
-            }
-
             const hasRepeekLOS = getMapLineOfSight(bot.x, bot.y, activeTarget.x, activeTarget.y);
             const hasRepeekMuzzle = hasRepeekLOS && hasBotMuzzleShotClearance(bot, aimPoint.x, aimPoint.y);
+
             if (hasRepeekLOS && !hasRepeekMuzzle && alignedDiff < 0.35) {
                 const unblockAng = getMuzzleUnblockStrafeAngle(bot, aimPoint.x, aimPoint.y);
                 if (unblockAng !== null) {
                     moveBotWithSliding(bot, unblockAng, 180, dt, false);
+                } else {
+                    brakeBot(bot, dt);
                 }
+            } else if (distToRepeek > 12) {
+                steerBotToDestination(bot, mc.repeekPos.x, mc.repeekPos.y, 195, dt, { stopRadius: 8, autoAim: false });
+            } else {
+                brakeBot(bot, dt);
             }
             if (hasRepeekMuzzle) {
                 mc.exposedTimer = (mc.exposedTimer || 0) + dt;
@@ -9492,16 +9543,34 @@ export function executeBotGunplay(bot, activeTarget, aimPoint, distToTarget, dt,
                 performAttack(bot, aimPoint.x, aimPoint.y, false);
             }
             return;
+        } else if (bot.utilityCoverRetreat && Math.hypot(bot.utilityCoverRetreat.x - bot.x, bot.utilityCoverRetreat.y - bot.y) <= 18) {
+            bot.utilityCoverRetreat = null;
         }
-    
+
         if (!hasMuzzleClear && alignedDiff < 0.35 && getMapLineOfSight(bot.x, bot.y, activeTarget.x, activeTarget.y)) {
-            const unblockAng = getMuzzleUnblockStrafeAngle(bot, aimPoint.x, aimPoint.y);
+            const latchedUnblock = bot._muzzleUnblockLatch && world.gameTime < bot._muzzleUnblockLatch.until;
+            const unblockAng = latchedUnblock
+                ? bot._muzzleUnblockLatch.dir
+                : getMuzzleUnblockStrafeAngle(bot, aimPoint.x, aimPoint.y);
             if (unblockAng !== null) {
+                if (!latchedUnblock) {
+                    bot._muzzleUnblockLatch = { dir: unblockAng, until: world.gameTime + 0.16 };
+                }
+                // Align strafe direction & settle into STOP_AND_BURST once clear so STRAFE doesn't step straight back behind the wall
+                const sideDelta = normalizeAngle(unblockAng - aimAngle);
+                if (Math.abs(sideDelta) > 0.25 && Math.abs(sideDelta) < 2.8) {
+                    bot.counterStrafeDir = sideDelta >= 0 ? 1 : -1;
+                    bot.strafeDirLockUntil = world.gameTime + 0.35;
+                }
+                bot.combatCadenceState = "STOP_AND_BURST";
+                bot.combatCadenceTimer = 0;
                 bot.isCrouching = false;
                 bot.isSilentWalking = false;
                 moveBotWithSliding(bot, unblockAng, 180, dt, false);
                 return;
             }
+        } else if (hasMuzzleClear) {
+            bot._muzzleUnblockLatch = null;
         }
     
         if (bot.combatCadenceState === "STRAFE") {
