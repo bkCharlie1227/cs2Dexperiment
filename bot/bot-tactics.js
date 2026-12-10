@@ -75,7 +75,6 @@ import {
     getEffectiveRetakeConfig,
     getActiveCTDefuseTactic,
     onEvoCTDefuseDecision,
-    getActiveTAntiDefuseTactic,
     getEffectiveCTUtilityShift,
     getReflectionDirectives,
     getBotMicroGenes,
@@ -1575,11 +1574,6 @@ function gatherCTCollectorReports() {
 
 export function updateCTCallerSystem() {
     if (world.gameMode === "PRACTICE" || matchState.roundPhase !== "COMBAT") return;
-    const callerLevel = getDifficultyConfig().callerLevel ?? "FULL";
-    if (callerLevel === "NONE") {
-        world.ctCallerState = null;
-        return;
-    }
 
     const ctBots = (world.livingCT || []).filter(c => c && c.isBot && !c.isDead);
     if (ctBots.length === 0) {
@@ -1618,190 +1612,15 @@ export function updateCTCallerSystem() {
 
     if (!st.callerRef) return;
 
-    // Post-plant CT Caller: coordinates TEAM_SAVE, COVER_DEFUSER, FAKE_AND_BAIT, and PINCH_POST_PLANT_T
+    // Post-plant or confirmed dropped C4: hand off to retake / dropped-bomb controllers cleanly
     if (c4State.isPlanted) {
-        const plantSite = c4State.plantSite === "B" ? "B" : "A";
-        const bombPos = { x: c4State.plantX, y: c4State.plantY };
-        const aliveTs = (world.livingT || []).length;
-        const defuser = (c4State.designatedDefuser && !c4State.designatedDefuser.isDead) ? c4State.designatedDefuser : null;
-
-        const anyCTHasKit = (world.livingCT || []).some(c => c && !c.isDead && c.hasDefuseKit);
-        const activeTimeNeeded = (defuser && defuser.hasDefuseKit) ? 5.0 : (anyCTHasKit ? 5.0 : 10.0);
-        const remDefuse = c4State.isBeingDefused
-            ? (1.0 - (c4State.defuseProgress || 0)) * ((defuser && defuser.hasDefuseKit) ? 5.0 : 10.0)
-            : activeTimeNeeded;
-
-        // 1. TEAM_SAVE: unwinnable bomb timer -> pull all CTs off site together
-        if (aliveTs > 0 && c4State.timer < (remDefuse - 0.15)) {
-            st.activeCall = {
-                type: "TEAM_SAVE",
-                targetSite: plantSite,
-                focusPos: bombPos,
-                enemyCount: aliveTs,
-                c4Confirmed: true,
-                startedAt: st.activeCall.type === "TEAM_SAVE" ? st.activeCall.startedAt : world.gameTime,
-                lockUntil: 0
-            };
-            const saveDirs = {};
-            for (let i = 0; i < ctBots.length; i++) {
-                saveDirs[ctBots[i].id] = { role: "SAVE_RETREAT", targetSite: plantSite, bombPos, focusPos: null };
-            }
-            st.directives = saveDirs;
-            return;
-        }
-
-        const knownThreats = gatherCTKnownPostPlantThreats(st.callerRef, null, null);
-        const siteThreats = knownThreats
-            .filter(t => Math.hypot(t.x - bombPos.x, t.y - bombPos.y) <= 760)
-            .sort((a, b) => Math.hypot(a.x - bombPos.x, a.y - bombPos.y) - Math.hypot(b.x - bombPos.x, b.y - bombPos.y));
-        const primaryThreat = siteThreats[0] || knownThreats[0] || null;
-        const threatFocus = primaryThreat ? { x: primaryThreat.x, y: primaryThreat.y } : null;
-
-        // 2. COVER_DEFUSER: live defuse in progress -> all non-defusing CTs actively screen & intercept threats
-        const isLiveDefuse = Boolean(c4State.isBeingDefused || defuser?.isDefusing);
-        if (isLiveDefuse && aliveTs > 0 && (world.livingCT || []).length >= 2) {
-            st.activeCall = {
-                type: "COVER_DEFUSER",
-                targetSite: plantSite,
-                focusPos: threatFocus || bombPos,
-                enemyCount: aliveTs,
-                c4Confirmed: true,
-                startedAt: st.activeCall.type === "COVER_DEFUSER" ? st.activeCall.startedAt : world.gameTime,
-                lockUntil: world.gameTime + 1.0
-            };
-            const nextDirs = {};
-            for (let i = 0; i < ctBots.length; i++) {
-                const b = ctBots[i];
-                if (b === defuser) {
-                    nextDirs[b.id] = { role: "DEFUSE_STICK", targetSite: plantSite, bombPos, focusPos: threatFocus };
-                } else {
-                    nextDirs[b.id] = {
-                        role: "COVER_DEFUSER",
-                        targetSite: plantSite,
-                        bombPos,
-                        focusPos: threatFocus,
-                        isAWP: Boolean(primaryThreat?.isAWP),
-                        flankSide: (i % 2 === 0) ? 1 : -1
-                    };
-                }
-            }
-            st.directives = nextDirs;
-            return;
-        }
-
-        if (callerLevel === "BASIC") {
-            st.activeCall = {
-                type: "RETAKE_SYNC",
-                targetSite: plantSite,
-                focusPos: bombPos,
-                enemyCount: aliveTs,
-                c4Confirmed: true,
-                startedAt: st.activeCall.type === "RETAKE_SYNC" ? st.activeCall.startedAt : world.gameTime,
-                lockUntil: 0
-            };
-            st.directives = {};
-            return;
-        }
-
-        const retakeTempo = (world.ctActiveTeamCall?.round === matchState.roundNumber)
-            ? (world.ctActiveTeamCall.retakeTempo || "SYNC_PINCER")
-            : "SYNC_PINCER";
-        const defuserNearBomb = Boolean(defuser && Math.hypot(bombPos.x - defuser.x, bombPos.y - defuser.y) <= 320);
-
-        // 3. FAKE_AND_BAIT: defuser faking/holding bait (or BAIT_THEN_FLANK staging a trade trap as defuser approaches C4)
-        const defuserFaking = Boolean(
-            defuser && aliveTs > 0 && (
-                defuser.startedFakeSequence ||
-                (defuser.fakeDefuseBaitUntil && world.gameTime < defuser.fakeDefuseBaitUntil) ||
-                (retakeTempo === "BAIT_THEN_FLANK" && ctPincerState.breachInitiated && defuserNearBomb && c4State.timer > (remDefuse + 6.0))
-            )
-        );
-        if (defuserFaking && ctBots.length >= 2) {
-            const coverBots = ctBots
-                .filter(b => b !== defuser)
-                .sort((a, b) => Math.hypot(bombPos.x - a.x, bombPos.y - a.y) - Math.hypot(bombPos.x - b.x, bombPos.y - b.y));
-            const baitTraders = new Set(coverBots.slice(0, 2).map(b => b.id));
-
-            st.activeCall = {
-                type: "FAKE_AND_BAIT",
-                targetSite: plantSite,
-                focusPos: threatFocus || bombPos,
-                enemyCount: aliveTs,
-                c4Confirmed: true,
-                startedAt: st.activeCall.type === "FAKE_AND_BAIT" ? st.activeCall.startedAt : world.gameTime,
-                lockUntil: world.gameTime + 1.2
-            };
-            const nextDirs = {};
-            for (let i = 0; i < ctBots.length; i++) {
-                const b = ctBots[i];
-                if (b === defuser) {
-                    nextDirs[b.id] = { role: "BAIT_TAP", targetSite: plantSite, bombPos, focusPos: threatFocus };
-                } else {
-                    nextDirs[b.id] = {
-                        role: baitTraders.has(b.id) ? "TRADE_BAIT_PEEK" : "COVER_DEFUSER",
-                        targetSite: plantSite,
-                        bombPos,
-                        focusPos: threatFocus || bombPos,
-                        flankSide: (i % 2 === 0) ? 1 : -1
-                    };
-                }
-            }
-            st.directives = nextDirs;
-            return;
-        }
-
-        // 4. PINCH_POST_PLANT_T: tempo-scaled pinch (FAST_FLOOD commits earlier; BAIT_THEN_FLANK leaves higher margin)
-        const pinchClockMargin = retakeTempo === "FAST_FLOOD" ? 2.5 : (retakeTempo === "BAIT_THEN_FLANK" ? 6.0 : 4.5);
-        const allowPinchNow = ctPincerState.breachInitiated || (retakeTempo === "FAST_FLOOD" && ctBots.length >= 3);
-        if (allowPinchNow && primaryThreat && aliveTs > 0 && ctBots.length >= 2 &&
-            c4State.timer > (remDefuse + pinchClockMargin)) {
-            const pinchPool = ctBots
-                .filter(b => b !== defuser || (retakeTempo !== "FAST_FLOOD" && Math.hypot(bombPos.x - b.x, bombPos.y - b.y) > 220))
-                .sort((a, b) =>
-                    Math.hypot(primaryThreat.x - a.x, primaryThreat.y - a.y) -
-                    Math.hypot(primaryThreat.x - b.x, primaryThreat.y - b.y)
-                );
-            const pinchIds = new Set(pinchPool.slice(0, 2).map(b => b.id));
-
-            st.activeCall = {
-                type: "PINCH_POST_PLANT_T",
-                targetSite: plantSite,
-                focusPos: threatFocus,
-                enemyCount: aliveTs,
-                c4Confirmed: true,
-                startedAt: st.activeCall.type === "PINCH_POST_PLANT_T" ? st.activeCall.startedAt : world.gameTime,
-                lockUntil: world.gameTime + 1.8
-            };
-            const nextDirs = {};
-            for (let i = 0; i < ctBots.length; i++) {
-                const b = ctBots[i];
-                if (b === defuser && !pinchIds.has(b.id)) {
-                    nextDirs[b.id] = { role: "DEFUSE_READY", targetSite: plantSite, bombPos, focusPos: threatFocus };
-                } else if (pinchIds.has(b.id)) {
-                    nextDirs[b.id] = {
-                        role: "PINCH_T_THREAT",
-                        targetSite: plantSite,
-                        bombPos,
-                        focusPos: threatFocus,
-                        isAWP: Boolean(primaryThreat.isAWP),
-                        flankSide: (i % 2 === 0) ? 1 : -1
-                    };
-                } else {
-                    nextDirs[b.id] = { role: "COVER_DEFUSER", targetSite: plantSite, bombPos, focusPos: threatFocus };
-                }
-            }
-            st.directives = nextDirs;
-            return;
-        }
-
-        // 5. Default during STAGING / UTIL_FLUSH or blind retake -> yield to updateCTRetakeMacro
         st.activeCall = {
-            type: "RETAKE_SYNC",
-            targetSite: plantSite,
-            focusPos: bombPos,
-            enemyCount: aliveTs,
+            type: "RETAKE_EXEC",
+            targetSite: c4State.plantSite || "A",
+            focusPos: { x: c4State.plantX, y: c4State.plantY },
+            enemyCount: (world.livingT || []).length,
             c4Confirmed: true,
-            startedAt: st.activeCall.type === "RETAKE_SYNC" ? st.activeCall.startedAt : world.gameTime,
+            startedAt: st.activeCall.startedAt,
             lockUntil: 0
         };
         st.directives = {};
@@ -1817,9 +1636,6 @@ export function updateCTCallerSystem() {
     const coverTiming = (world.ctActiveTeamCall?.round === matchState.roundNumber)
         ? (world.ctActiveTeamCall.coverTiming || "CONTACT_COLLAPSE")
         : "CONTACT_COLLAPSE";
-    const coverStyle = (world.ctActiveTeamCall?.round === matchState.roundNumber)
-        ? (world.ctActiveTeamCall.coverStyle || "CHOKE_UTIL_PINCH")
-        : "CHOKE_UTIL_PINCH";
 
     // Rank reported sectors by tactical urgency
     const sectorScores = ["A", "B", "MID"].map(key => {
@@ -1905,9 +1721,7 @@ export function updateCTCallerSystem() {
     const hasIncomingHelp = offSiteBots.length > 0;
 
     let callType = "LOCAL_REINFORCE";
-    if (callerLevel === "BASIC") {
-        callType = isHeavyOrC4 ? "FULL_ROTATE" : "LOCAL_REINFORCE";
-    } else if (isHeavyOrC4) {
+    if (isHeavyOrC4) {
         if (anchorOutnumbered && hasIncomingHelp && !friendlyFlashPopping) {
             callType = "STALL_AND_COLLAPSE";
         } else if (backupArrivedNearFocus || friendlyFlashPopping) {
@@ -1976,7 +1790,7 @@ export function updateCTCallerSystem() {
         }
     }
 
-    // 2. Pulled rotators: collapse using evolved coverStyle (CHOKE_UTIL_PINCH / DEEP_CROSSFIRE / BACKSTAB_WRAP)
+    // 2. Pulled rotators: collapse immediately for numbers
     for (let i = 0; i < rotators.length; i++) {
         const rBot = rotators[i];
         if (chosenSite === "A" || chosenSite === "B") {
@@ -1986,7 +1800,6 @@ export function updateCTCallerSystem() {
             role: callType === "PINCH_NOW" ? "PINCH_SWING" : "COLLAPSE_HELP",
             targetSite: chosenSite,
             focusPos,
-            coverStyle,
             enemyCount,
             waitForAllies: false
         };
@@ -2024,7 +1837,7 @@ export function updateCTCallerSystem() {
 }
 
 export function getCTCallerDirective(bot) {
-    if (!bot || !bot.isBot || bot.team !== "CT") return null;
+    if (!bot || !bot.isBot || bot.team !== "CT" || c4State.isPlanted) return null;
     const st = world.ctCallerState;
     if (!st || st.round !== matchState.roundNumber || !st.directives) return null;
     return st.directives[bot.id] || null;
@@ -2200,11 +2013,6 @@ function gatherTCollectorReports() {
 
 export function updateTCallerSystem() {
     if (world.gameMode === "PRACTICE" || matchState.roundPhase !== "COMBAT") return;
-    const callerLevel = getDifficultyConfig().callerLevel ?? "FULL";
-    if (callerLevel === "NONE") {
-        world.tCallerState = null;
-        return;
-    }
 
     const tBots = (world.livingT || []).filter(t => t && t.isBot && !t.isDead);
     if (tBots.length === 0) {
@@ -2259,38 +2067,9 @@ export function updateTCallerSystem() {
         return;
     }
 
-    // Full Post-Plant T Caller: ANTI_DEFUSE -> TRADE_RETAKER -> FALL_BACK_TIME -> POST_PLANT_CROSSFIRE -> POST_PLANT_HOLD
+    // Post-plant: issue coordinated ANTI_DEFUSE squad call whenever a CT defuse sound/attempt is active
     if (c4State.isPlanted) {
-        const plantSite = c4State.plantSite === "B" ? "B" : "A";
-        const bombPos = { x: c4State.plantX, y: c4State.plantY };
-        const aliveCTCount = (world.livingCT || []).length;
-        const allLivingT = (world.livingT || []).filter(t => t && !t.isDead);
-
-        const anyCTHasKit = (world.livingCT || []).some(c => c && !c.isDead && c.hasDefuseKit);
-        const activeDefuser = c4State.designatedDefuser;
-        const remActiveDefuse = (c4State.isBeingDefused && activeDefuser && !activeDefuser.isDead)
-            ? (1.0 - (c4State.defuseProgress || 0)) * (activeDefuser.hasDefuseKit ? 5.0 : 10.0)
-            : (anyCTHasKit ? 5.0 : 10.0);
-        const defuseCanSucceed = aliveCTCount > 0 && c4State.timer > (remActiveDefuse - 0.35);
-        const tLeaveClock = aliveCTCount === 0 ? 9.5 : (anyCTHasKit ? 4.4 : 8.8);
-
-        // Bomb is locked / un-defusable -> yield cleanly to Priority 1 opposite-site evacuation push
-        if (!defuseCanSucceed && c4State.timer <= tLeaveClock) {
-            st.defuseCallStart = null;
-            st.activeCall = {
-                type: "POST_PLANT_EVAC",
-                targetSite: plantSite === "A" ? "B" : "A",
-                markedPos: null,
-                focusPos: null,
-                sector: plantSite,
-                startedAt: st.activeCall.type === "POST_PLANT_EVAC" ? st.activeCall.startedAt : world.gameTime,
-                lockUntil: 0
-            };
-            st.directives = {};
-            return;
-        }
-
-        // Post-Plant Priority 1: ANTI_DEFUSE (break hides/overwatch, dump denial util, swing/flank & spray smoked bomb)
+        const plantSite = c4State.plantSite || T_STRATEGIES[world.currentTStrategyKey]?.targetSite || "A";
         const lastDefuseAt = c4State.lastDefuseSoundTime ?? -99;
         const defuseHeard = Boolean(
             c4State.isBeingDefused ||
@@ -2299,19 +2078,27 @@ export function updateTCallerSystem() {
                 (world.tDefuseInfoClearedAt ?? -99) < lastDefuseAt)
         );
 
+        // Only contest while a CT can actually finish defusing (otherwise let Priority 1 opposite-site push evacuate safely)
+        const anyCTHasKit = (world.livingCT || []).some(c => c && !c.isDead && c.hasDefuseKit);
+        const activeDefuser = c4State.designatedDefuser;
+        const remActiveDefuse = (c4State.isBeingDefused && activeDefuser && !activeDefuser.isDead)
+            ? (1.0 - (c4State.defuseProgress || 0)) * (activeDefuser.hasDefuseKit ? 5.0 : 10.0)
+            : (anyCTHasKit ? 5.0 : 10.0);
+        const defuseCanSucceed = (world.livingCT || []).length > 0 && c4State.timer > (remActiveDefuse - 0.35);
+
         if (defuseHeard && defuseCanSucceed) {
             if (!st.defuseCallStart || st.activeCall.type !== "ANTI_DEFUSE") {
                 st.defuseCallStart = world.tDefuseEpisodeStart ?? world.gameTime;
             }
-            const tad = getActiveTAntiDefuseTactic();
-            const delayLimit = tad ? Math.max(0.20, Math.min(1.65, tad.peekDelaySec ?? 0.70)) : 0.70;
             const defuseElapsed = Math.max(0, world.gameTime - st.defuseCallStart);
             const bombSmoked = isInsideSmoke(c4State.plantX, c4State.plantY, 18);
-            const fullCommit = Boolean(bombSmoked || defuseElapsed >= delayLimit || c4State.timer <= 11.5);
+            const fullCommit = Boolean(bombSmoked || defuseElapsed >= 0.70 || c4State.timer <= 11.5);
+            const bombPos = { x: c4State.plantX, y: c4State.plantY };
 
             const sortedByBomb = tBots
                 .slice()
                 .sort((a, b) => Math.hypot(bombPos.x - a.x, bombPos.y - a.y) - Math.hypot(bombPos.x - b.x, bombPos.y - b.y));
+
             const utilBot = sortedByBomb.find(b =>
                 b.getEquippedKey?.() !== "AWP" &&
                 (b.hasMolotov || b.hasHE) &&
@@ -2339,10 +2126,12 @@ export function updateTCallerSystem() {
                 if (utilBot && b === utilBot) {
                     role = "DEFUSE_UTIL";
                 } else if (!fullCommit && i >= 2) {
+                    // During the first 0.7s on an unsmoked bomb, 2 nearest Ts check/pinch while far Ts close in without over-stacking
                     role = "DEFUSE_FLANK";
                 } else if (i >= 1 && sortedByBomb.length >= 2) {
                     role = (i % 2 === 1) ? "DEFUSE_FLANK" : "DEFUSE_SWING";
                 }
+
                 nextDirs[b.id] = {
                     role,
                     targetSite: plantSite,
@@ -2358,144 +2147,8 @@ export function updateTCallerSystem() {
             st.directives = nextDirs;
             return;
         }
+
         st.defuseCallStart = null;
-
-        if (callerLevel === "BASIC") {
-            st.activeCall = {
-                type: "POST_PLANT_HOLD",
-                targetSite: plantSite,
-                markedPos: markedList[0] ? { x: markedList[0].x, y: markedList[0].y } : null,
-                sector: markedList[0]?.sector || null,
-                startedAt: st.activeCall.type === "POST_PLANT_HOLD" ? st.activeCall.startedAt : world.gameTime,
-                lockUntil: 0
-            };
-            st.directives = {};
-            return;
-        }
-
-        // Evaluate live CT retake threats approaching the planted bombsite
-        const siteThreat = markedList.find(m =>
-            m &&
-            !isSectorRecentlyCleared("T", m.x, m.y, 130) &&
-            Math.hypot(m.x - bombPos.x, m.y - bombPos.y) <= 780
-        ) || null;
-
-        const tUnderFire = allLivingT.find(t =>
-            Math.hypot(t.x - bombPos.x, t.y - bombPos.y) <= 780 && (
-                (t.lastHitBy && !t.lastHitBy.isDead && (world.gameTime - (t.lastHitTime || -99)) < 2.2) ||
-                (t.targetEnemy && !t.targetEnemy.isDead)
-            )
-        ) || null;
-
-        if (siteThreat) {
-            const threatPos = { x: siteThreat.x, y: siteThreat.y };
-            const shouldPlayTime = (c4State.timer <= 18.0 && allLivingT.length <= aliveCTCount) ||
-                (allLivingT.length === 1 && c4State.timer <= 22.0);
-
-            // Post-Plant Priority 2: FALL_BACK_TIME — play the bomb clock from deep cover instead of taking dry 1v1s
-            if (shouldPlayTime && !tUnderFire) {
-                st.activeCall = {
-                    type: "FALL_BACK_TIME",
-                    targetSite: plantSite,
-                    markedPos: threatPos,
-                    focusPos: threatPos,
-                    sector: plantSite,
-                    startedAt: st.activeCall.type === "FALL_BACK_TIME" ? st.activeCall.startedAt : world.gameTime,
-                    lockUntil: world.gameTime + 1.8
-                };
-                const nextDirs = {};
-                for (let i = 0; i < tBots.length; i++) {
-                    nextDirs[tBots[i].id] = {
-                        role: "PLAY_TIME_FALLBACK",
-                        targetSite: plantSite,
-                        focusPos: threatPos,
-                        markedPos: threatPos,
-                        bombPos
-                    };
-                }
-                st.directives = nextDirs;
-                return;
-            }
-
-            // Post-Plant Priority 3: TRADE_RETAKER — teammate took live contact; trade from an off-angle while low-HP peels
-            if (tUnderFire && tBots.length >= 2) {
-                const tradeCandidates = tBots
-                    .filter(b => b !== tUnderFire && Math.hypot(threatPos.x - b.x, threatPos.y - b.y) <= 680)
-                    .sort((a, b) => Math.hypot(threatPos.x - a.x, threatPos.y - a.y) - Math.hypot(threatPos.x - b.x, threatPos.y - b.y));
-                const traderIds = new Set(tradeCandidates.slice(0, 2).map(b => b.id));
-
-                st.activeCall = {
-                    type: "TRADE_RETAKER",
-                    targetSite: plantSite,
-                    markedPos: threatPos,
-                    focusPos: threatPos,
-                    sector: plantSite,
-                    startedAt: st.activeCall.type === "TRADE_RETAKER" ? st.activeCall.startedAt : world.gameTime,
-                    lockUntil: world.gameTime + 1.8
-                };
-                const nextDirs = {};
-                for (let i = 0; i < tBots.length; i++) {
-                    const b = tBots[i];
-                    if (b === tUnderFire && ((b.health || 100) < 58 || shouldPlayTime)) {
-                        nextDirs[b.id] = { role: "PLAY_TIME_FALLBACK", targetSite: plantSite, focusPos: threatPos, markedPos: threatPos, bombPos };
-                    } else if (traderIds.has(b.id)) {
-                        nextDirs[b.id] = {
-                            role: "POST_PLANT_TRADE",
-                            targetSite: plantSite,
-                            focusPos: threatPos,
-                            markedPos: threatPos,
-                            bombPos,
-                            allyPos: { x: tUnderFire.x, y: tUnderFire.y },
-                            isAWP: Boolean(siteThreat.isAWP)
-                        };
-                    } else {
-                        nextDirs[b.id] = { role: "HOLD_SITE_DEFAULT", targetSite: plantSite, focusPos: null, markedPos: null, bombPos };
-                    }
-                }
-                st.directives = nextDirs;
-                return;
-            }
-
-            // Post-Plant Priority 4: POST_PLANT_CROSSFIRE — trap approaching CT retake lane in a 2-man crossfire
-            if (tBots.length >= 2 && siteThreat.confirmed) {
-                const trapSorted = tBots
-                    .filter(b => Math.hypot(threatPos.x - b.x, threatPos.y - b.y) <= 760)
-                    .sort((a, b) => Math.hypot(threatPos.x - a.x, threatPos.y - a.y) - Math.hypot(threatPos.x - b.x, threatPos.y - b.y));
-                const trapIds = new Set(trapSorted.slice(0, 2).map(b => b.id));
-
-                st.activeCall = {
-                    type: "POST_PLANT_CROSSFIRE",
-                    targetSite: plantSite,
-                    markedPos: threatPos,
-                    focusPos: threatPos,
-                    sector: plantSite,
-                    startedAt: st.activeCall.type === "POST_PLANT_CROSSFIRE" ? st.activeCall.startedAt : world.gameTime,
-                    lockUntil: world.gameTime + 2.0
-                };
-                const nextDirs = {};
-                const anchorMate = trapSorted[0] || null;
-                for (let i = 0; i < tBots.length; i++) {
-                    const b = tBots[i];
-                    if (trapIds.has(b.id)) {
-                        nextDirs[b.id] = {
-                            role: "POST_PLANT_CROSSFIRE",
-                            targetSite: plantSite,
-                            focusPos: threatPos,
-                            markedPos: threatPos,
-                            bombPos,
-                            allyPos: (anchorMate && anchorMate !== b) ? { x: anchorMate.x, y: anchorMate.y } : null,
-                            isAWP: Boolean(siteThreat.isAWP)
-                        };
-                    } else {
-                        nextDirs[b.id] = { role: "HOLD_SITE_DEFAULT", targetSite: plantSite, focusPos: null, markedPos: null, bombPos };
-                    }
-                }
-                st.directives = nextDirs;
-                return;
-            }
-        }
-
-        // Default: quiet POST_PLANT_HOLD -> yield cleanly to updateAreaControlZone pockets
         st.activeCall = {
             type: "POST_PLANT_HOLD",
             targetSite: plantSite,
@@ -2611,18 +2264,6 @@ export function updateTCallerSystem() {
     const ctAtOpp = sectors[oppSite]?.count || 0;
     const tsAtCur = allLivingT.filter(t => isPointInTacticalSector(t.x, t.y, curTargetSite)).length;
 
-    const teamCallT = (world.tActiveTeamCall?.round === matchState.roundNumber) ? world.tActiveTeamCall : null;
-    const buildExecuteDirective = (b, siteKey) => {
-        if (!b.hasC4 && teamCallT?.callStyle === "FAKE_AND_HIT" && b.id === teamCallT.fakeBotId && roundElapsed < 16.0) {
-            return { role: "FAKE_OPPOSITE", targetSite: teamCallT.fakeSite || oppSite, markedPos: null, focusPos: null, sector: teamCallT.fakeSite || oppSite };
-        }
-        if (!b.hasC4 && teamCallT?.callStyle === "LURK_SPLIT" && b.id === teamCallT.lurkerBotId && roundElapsed < 28.0) {
-            return { role: "LURK_CUTOFF", targetSite: siteKey, markedPos: null, focusPos: null, sector: "MID" };
-        }
-        const isUtilSupporter = !b.hasC4 && b.archetype === "SUPPORT" && (b.hasSmoke || b.hasFlash || b.hasMolotov);
-        return { role: isUtilSupporter ? "SUPPORT_UTIL" : "PLANT_PUSH", targetSite: siteKey, markedPos: null, focusPos: null, sector: siteKey };
-    };
-
     // PRIORITY 1: PLANT_EXECUTE — if the site is open/weakly defended or carrier is closing in, go straight to plant!
     const siteOpenForPlant = isTSquadOccupyingSite(curTargetSite) ||
         (ctAtCur <= 1 && (carrierDistToTarget <= 620 || tsAtCur >= 2 || (ctAtOpp >= 2 && roundElapsed >= 7.0))) ||
@@ -2633,28 +2274,28 @@ export function updateTCallerSystem() {
             type: "PLANT_EXECUTE",
             targetSite: curTargetSite,
             markedPos: null,
-            focusPos: null,
             sector: curTargetSite,
             startedAt: st.activeCall.type === "PLANT_EXECUTE" ? st.activeCall.startedAt : world.gameTime,
             lockUntil: world.gameTime + 2.0
         };
         const nextDirs = {};
         for (let i = 0; i < tBots.length; i++) {
-            nextDirs[tBots[i].id] = buildExecuteDirective(tBots[i], curTargetSite);
+            const b = tBots[i];
+            const isUtilSupporter = !b.hasC4 && b.archetype === "SUPPORT" && (b.hasSmoke || b.hasFlash || b.hasMolotov);
+            nextDirs[b.id] = {
+                role: isUtilSupporter ? "SUPPORT_UTIL" : "PLANT_PUSH",
+                targetSite: curTargetSite,
+                markedPos: null,
+                sector: curTargetSite
+            };
         }
         st.directives = nextDirs;
         return;
     }
 
-    // PRIORITY 2: RETREAT_AND_PIVOT — honors evolved stalematePivotSec & FAST_PIVOT emergent rule votes alongside resistance
+    // PRIORITY 2: RETREAT_AND_PIVOT — if any contested lane is stacked/AWPed/utility-walled, disengage to the open site
     let retreatSec = null;
     let retreatPos = null;
-    const activeMacroT = getActiveTCall();
-    const fastPivotVotes = allLivingT.filter(t => t.isBot && evaluateEmergentAction(t, 320) === "FAST_PIVOT").length;
-    const fastPivotActive = fastPivotVotes >= (allLivingT.length <= 2 ? 1 : 2);
-    const basePivotLimit = activeMacroT ? (activeMacroT.stalematePivotSec ?? 4.8) : 4.8;
-    const effPivotLimit = fastPivotActive ? Math.max(2.6, basePivotLimit - 1.3) : basePivotLimit;
-
     const canCallRetreat = roundElapsed >= 4.0 &&
         matchState.roundTimer > 26.0 &&
         !isTSquadOccupyingSite() &&
@@ -2672,11 +2313,9 @@ export function updateTCallerSystem() {
             if (ctDiedHere && rep.count < tsInSec.length) continue;
 
             const tCasualties = world.corpses.filter(c => c.team === "T" && isPointInTacticalSector(c.x, c.y, secKey)).length;
-            const secStallTime = world.tSectorStalemates?.timers?.[secKey] || 0;
-            const stalledOut = secStallTime >= (secKey === "MID" ? Math.min(3.4, effPivotLimit) : effPivotLimit);
-            const badMatchup = stalledOut || (secKey === "MID"
+            const badMatchup = secKey === "MID"
                 ? (rep.count >= 2 || (rep.count >= 1 && (rep.hasAWP || rep.utilWall || tCasualties >= 1)))
-                : (rep.count >= 3 || (rep.count >= 2 && (rep.count >= tsInSec.length || rep.utilWall || tCasualties >= 1))));
+                : (rep.count >= 3 || (rep.count >= 2 && (rep.count >= tsInSec.length || rep.utilWall || tCasualties >= 1)));
 
             if (badMatchup) {
                 retreatSec = secKey;
@@ -2733,7 +2372,7 @@ export function updateTCallerSystem() {
     const prevCall = st.activeCall;
     const lockActive = world.gameTime < (prevCall.lockUntil || 0);
 
-    if (callerLevel === "FULL" && primaryMark && tBots.length >= 2 && !isTSquadOccupyingSite(curTargetSite)) {
+    if (primaryMark && tBots.length >= 2 && !isTSquadOccupyingSite(curTargetSite)) {
         const focusPos = { x: primaryMark.x, y: primaryMark.y };
         const enemyCount = Math.max(1, sectors[primaryMark.sector]?.count || 1);
         const callerArch = st.callerRef.archetype || "SUPPORT";
@@ -2834,7 +2473,15 @@ export function updateTCallerSystem() {
 
         const nextDirs = {};
         for (let i = 0; i < tBots.length; i++) {
-            nextDirs[tBots[i].id] = buildExecuteDirective(tBots[i], executeSite);
+            const b = tBots[i];
+            const isUtilSupporter = !b.hasC4 && b.archetype === "SUPPORT" && (b.hasSmoke || b.hasFlash || b.hasMolotov);
+            nextDirs[b.id] = {
+                role: isUtilSupporter ? "SUPPORT_UTIL" : "PLANT_PUSH",
+                targetSite: executeSite,
+                markedPos: null,
+                focusPos: null,
+                sector: executeSite
+            };
         }
         st.directives = nextDirs;
     }
@@ -3351,8 +2998,8 @@ export function updateCTRetakeMacro(dt) {
     );
     const anyContactWhileStaged = stagedCount >= 1 && ctBots.some(b => Boolean(b.targetEnemy));
 
-    // Instant release valves: solo CT, Easy mode, bomb-clock floor, or live contact immediately flips to SWING
-    if (world.livingCT.length <= 1 || (getDifficultyConfig().callerLevel ?? "FULL") === "NONE" || c4State.timer <= minRequiredClock || anyBotInActiveSiteDuel || anyContactWhileStaged) {
+    // Instant release valves: solo CT, bomb-clock floor, or live contact immediately flips to simultaneous SWING
+    if (world.livingCT.length <= 1 || c4State.timer <= minRequiredClock || anyBotInActiveSiteDuel || anyContactWhileStaged) {
         ctPincerState.phase = "SWING";
         ctPincerState.breachInitiated = true;
         return;
@@ -3955,9 +3602,8 @@ export function evaluateCTDefuseTactic(bot, closestEnemy, priorityEnemy) {
 
     const isSoloCTClutch = world.livingCT.length === 1;
 
-    // 6. Fake-Defuse Quota & Reactive Cover Bait (disabled on Easy; capped on Hard)
-    const diffCfgDefuse = getDifficultyConfig();
-    if (isDefuser && aliveEnemies >= 1 && diffCfgDefuse.allowFakeBombTactics !== false) {
+    // 6. Fake-Defuse Quota & Reactive Cover Bait (tuned by CT Defuse mutation when in DOOM)
+    if (isDefuser && aliveEnemies >= 1) {
         if (bot.fakeDefuseBaitUntil && world.gameTime < bot.fakeDefuseBaitUntil) {
             return "HOLD_FAKE_BAIT";
         }
@@ -3965,7 +3611,7 @@ export function evaluateCTDefuseTactic(bot, closestEnemy, priorityEnemy) {
             bot.fakeDefusesRemaining = 1;
         }
         const rawFakes = bot.fakeDefusesRemaining !== undefined ? bot.fakeDefusesRemaining : 0;
-        let effectiveFakeCap = Math.min(diffCfgDefuse.maxFakeDefuses ?? 2, retakeCfg ? retakeCfg.fakeDefuseCap : rawFakes);
+        let effectiveFakeCap = retakeCfg ? retakeCfg.fakeDefuseCap : rawFakes;
         if (ctDefuseGenes) {
             effectiveFakeCap = Math.min(effectiveFakeCap, ctDefuseGenes.fakeCountCap ?? effectiveFakeCap);
         }
@@ -4168,8 +3814,8 @@ export function solveBotUtilityThrow(bot, wepKey, desiredX, desiredY, maxError =
         if (bestSolution && bestSolution.error <= 28) break;
     }
 
-    // Use wall-bank reflections when the target is behind cover or no direct throw landed cleanly (Expert+)
-    if ((getDifficultyConfig().allowWallBankUtil ?? true) && (!hasDirectTargetLOS || !bestSolution || bestSolution.error > 42)) {
+    // Use wall-bank reflections when the target is behind cover or no direct throw landed cleanly
+    if (!hasDirectTargetLOS || !bestSolution || bestSolution.error > 42) {
         const bankAngles = getWallBankCandidateAngles(bot, desiredX, desiredY);
         for (let b = 0; b < bankAngles.length; b++) {
             evaluateAngle(bankAngles[b], true, 24);
@@ -6370,8 +6016,7 @@ export function tryExecuteTacticalUtility(bot, dt, closestEnemy) {
     if ((bot.blindTimer || 0) > 0.65) return false;
     if (isNearSpawn(bot.x, bot.y)) return false;
     if (bot.executePhase === "PLANT_LOCK") return false;
-    const diffUtilCfg = getDifficultyConfig();
-    if (world.gameTime - (bot.lastUtilityThrowTime || -99) < (1.65 * (diffUtilCfg.utilityCooldownMult ?? 1.0))) return false;
+    if (world.gameTime - (bot.lastUtilityThrowTime || -99) < 1.65) return false;
     if (!bot.hasSmoke && !bot.hasHE && !bot.hasFlash && !bot.hasMolotov) return false;
     if (!closestEnemy && hasUrgentCloseAudioThreat(bot, 320, 0.95)) return false;
 
@@ -6395,7 +6040,7 @@ export function tryExecuteTacticalUtility(bot, dt, closestEnemy) {
         return true;
     }
 
-    const visibleSpark = (diffUtilCfg.allowSmokeSparkPunish ?? true) ? getVisibleSmokeFireSpark(bot) : null;
+    const visibleSpark = getVisibleSmokeFireSpark(bot);
     if (visibleSpark && trySmokeSparkContainmentUtility(bot, visibleSpark)) {
         return true;
     }
@@ -8910,13 +8555,6 @@ function hasNearbyCornerToHug(bot) {
 }
 
 function resolveFancyOpenFootwork(bot, aimAngle, distToTarget, activeTarget, isRunAndGunWep, isFinishable, teammatesBehindInChoke, dt) {
-    if (getDifficultyConfig().allowFancyFootwork === false) {
-        return {
-            moveAngle: normalizeAngle(aimAngle + (bot.counterStrafeDir || 1) * (Math.PI / 2)),
-            speed: 165,
-            wantsCrouchDip: false
-        };
-    }
     const now = world.gameTime;
     const pressAdvantage = isRunAndGunWep || isFinishable || bot.archetype === "ENTRY" || (activeTarget && activeTarget.health <= 48);
     const wantKite = ((bot.health || 100) < 62 || distToTarget < 215) && !teammatesBehindInChoke;
