@@ -120,7 +120,9 @@ import {
     resolveDynamicTNodePath,
     getCTCallerDirective,
     getTCallerDirective,
-    getTMarkedThreats
+    getTMarkedThreats,
+    hasBotMuzzleShotClearance,
+    getMuzzleUnblockStrafeAngle
 } from './bot-tactics.js';
 import {
     getBotMicroGenes,
@@ -3836,6 +3838,9 @@ function resolveSoundContactPoint(bot, threatX, threatY, vx = 0, vy = 0, maxCont
         return { x: threatX, y: threatY, isDirect: true, isCornerSeam: false, pathDist: directDist };
     }
 
+    // Euclidean distance is always <= walkable path length — never run full-map A* on distant AWP shots
+    if (directDist > maxContactPathDist) return null;
+
     // Fast path: enemy is tucked right around a single visible corner seam
     const seamApex = getCornerPeekPrefireTarget(bot, threatX, threatY, vx, vy);
     if (seamApex && getMapLineOfSight(bot.x, bot.y, seamApex.x, seamApex.y)) {
@@ -3854,6 +3859,14 @@ function resolveSoundContactPoint(bot, threatX, threatY, vx = 0, vy = 0, maxCont
         cache.maxDist === maxContactPathDist) {
         return cache.result;
     }
+
+    // Spread simultaneous gunshot A* lookups across frames (max 2 per tick across all bots)
+    if (world._soundAStarTick !== world.gameTime) {
+        world._soundAStarTick = world.gameTime;
+        world._soundAStarCount = 0;
+    }
+    if ((world._soundAStarCount || 0) >= 2) return null;
+    world._soundAStarCount++;
 
     const path = findGridPath(bot.x, bot.y, threatX, threatY, bot);
     if (!path || path.length === 0) {
@@ -5024,7 +5037,8 @@ function trySuperRangeClueReturnFire(bot, dt) {
 
     const alignTol = isAWP ? 0.08 : 0.14;
     const nearlyStopped = Math.hypot(bot.vx || 0, bot.vy || 0) < 45;
-    if (nearlyStopped && Math.abs(normalizeAngle(aimAng - bot.angle)) < alignTol) {
+    if (nearlyStopped && Math.abs(normalizeAngle(aimAng - bot.angle)) < alignTol &&
+        hasBotMuzzleShotClearance(bot, b.x, b.y)) {
         const clipBefore = bot.getCurrentClip();
         bot.isPrefiringProbe = true;
         performAttack(bot, b.x, b.y, false);
@@ -5455,7 +5469,7 @@ function updatePreshootPeekController(bot, dt) {
             brakeBot(bot, dt);
         }
 
-        const hasLineNow = getMapLineOfSight(bot.x, bot.y, ps.targetX, ps.targetY) ||
+        const hasLineNow = hasBotMuzzleShotClearance(bot, ps.targetX, ps.targetY) ||
             canBulletPenetrateTo(bot.x, bot.y, ps.targetX, ps.targetY, wep.piercingPower);
         if (hasLineNow || (ps.isActiveEngage && distPeek <= 26 && ps.phaseTimer >= 0.14)) {
             ps.phase = "SPRAY_SWEEP";
@@ -5490,7 +5504,16 @@ function updatePreshootPeekController(bot, dt) {
         }
         bot.angle = smoothRotateBotAngle(bot, aimAng, 14.0, dt, 12.5, true);
 
-        if ((bot.equipTimer || 0) <= 0 && Math.abs(normalizeAngle(aimAng - bot.angle)) < 0.22) {
+        const preshootClear = hasBotMuzzleShotClearance(bot, aimX, aimY) ||
+            canBulletPenetrateTo(bot.x, bot.y, ps.targetX, ps.targetY, wep.piercingPower);
+        if (!preshootClear) {
+            const unblockAng = getMuzzleUnblockStrafeAngle(bot, ps.targetX, ps.targetY);
+            if (unblockAng !== null) {
+                moveBotWithSliding(bot, unblockAng, 175, dt, false);
+                return true;
+            }
+        }
+        if (preshootClear && (bot.equipTimer || 0) <= 0 && Math.abs(normalizeAngle(aimAng - bot.angle)) < 0.22) {
             const clipBefore = bot.getCurrentClip();
             bot.isPrefiringProbe = true;
             performAttack(bot, aimX, aimY, false);
@@ -7380,7 +7403,8 @@ export function updateBotAI(bot, dt) {
                     const peelAimAng = Math.atan2(aimPoint.y - bot.y, aimPoint.x - bot.x);
                     bot.angle = rotateTowardsDamped(bot.angle, peelAimAng, 13.5, dt);
                     if (!bot.isReloading && bot.getCurrentClip() > 0 && (bot.equipTimer || 0) <= 0 &&
-                        Math.abs(normalizeAngle(peelAimAng - bot.angle)) < 0.24) {
+                        Math.abs(normalizeAngle(peelAimAng - bot.angle)) < 0.24 &&
+                        hasBotMuzzleShotClearance(bot, aimPoint.x, aimPoint.y)) {
                         performAttack(bot, aimPoint.x, aimPoint.y, false);
                     }
                     return;
@@ -7401,7 +7425,8 @@ export function updateBotAI(bot, dt) {
                 const coverAimAng = Math.atan2(aimPoint.y - bot.y, aimPoint.x - bot.x);
                 bot.angle = rotateTowardsDamped(bot.angle, coverAimAng, 13.5, dt);
                 if (!bot.isReloading && bot.getCurrentClip() > 0 && (bot.equipTimer || 0) <= 0 &&
-                    Math.abs(normalizeAngle(coverAimAng - bot.angle)) < 0.24) {
+                    Math.abs(normalizeAngle(coverAimAng - bot.angle)) < 0.24 &&
+                    hasBotMuzzleShotClearance(bot, aimPoint.x, aimPoint.y)) {
                     performAttack(bot, aimPoint.x, aimPoint.y, false);
                 }
                 return;
@@ -7410,7 +7435,9 @@ export function updateBotAI(bot, dt) {
 
         const heldPowerPos = getBotPowerPosition(bot);
         const enemyInFunnel = heldPowerPos && isEnemyInControlledZone(heldPowerPos, activeTarget);
-        const hasSightToFunnelEnemy = enemyInFunnel && getMapLineOfSight(bot.x, bot.y, activeTarget.x, activeTarget.y);
+        const hasSightToFunnelEnemy = enemyInFunnel &&
+            getMapLineOfSight(bot.x, bot.y, activeTarget.x, activeTarget.y) &&
+            hasBotMuzzleShotClearance(bot, activeTarget.x, activeTarget.y);
         const isAWPHold = bot.getEquippedKey() === "AWP";
         const powerHoldReady = !isOutnumberedCTAnchor &&
             !bot.isReloading &&
@@ -7510,7 +7537,8 @@ export function updateBotAI(bot, dt) {
             const aimAng = Math.atan2(aimPoint.y - bot.y, aimPoint.x - bot.x);
             updateBotHeadOrientation(bot, aimAng, true, true, dt);
             if (!bot.isReloading && bot.getCurrentClip() > 0 && (bot.equipTimer || 0) <= 0 &&
-                Math.abs(normalizeAngle(aimAng - bot.angle)) < 0.24 && bot.reactionTimer >= bot.humanReactionDelay) {
+                Math.abs(normalizeAngle(aimAng - bot.angle)) < 0.24 && bot.reactionTimer >= bot.humanReactionDelay &&
+                hasBotMuzzleShotClearance(bot, aimPoint.x, aimPoint.y)) {
                 performAttack(bot, aimPoint.x, aimPoint.y, false);
             }
             return;
