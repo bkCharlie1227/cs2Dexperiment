@@ -1523,11 +1523,11 @@ function updateDefensiveLineResponse(bot, watchPos, siteKey, dt) {
         }
     }
 
-    // Unified Pre-Plant Cover Counter-Swing (BOTH CT & T): once a teammate closes in to pinch or pops a flash, swing together
+    // Unified Pre-Plant Cover Counter-Swing: respect Caller FALL_BACK_WAIT until Caller flips to PINCH_SWING or a flash pops
     if (!c4State.isPlanted && st.mode === "KITE_BAIT") {
         const flashSwingNow = getFriendlyFlashWindow(bot, activeThreat.x, activeThreat.y) === "SWING_NOW";
         const myRoster = bot.team === "CT" ? world.livingCT : world.livingT;
-        const rotatorArrived = myRoster.some(m =>
+        const rotatorArrived = !callerOrderedStall && myRoster.some(m =>
             m && m !== bot && !m.isDead &&
             Math.hypot(m.x - activeThreat.x, m.y - activeThreat.y) <= 390 &&
             Math.hypot(m.x - bot.x, m.y - bot.y) <= 460
@@ -5124,17 +5124,19 @@ function handleLongRangeSightlineEvade(bot, dt) {
         return false;
     }
 
-    if (!bot._longRangeDuckCache || now >= bot._longRangeDuckCache.until ||
-        Math.hypot(bot._longRangeDuckCache.tx - threat.x, bot._longRangeDuckCache.ty - threat.y) > 160) {
+    // Only trigger a cover duck once per 2.8s window so advancing/rotating bots never bounce 1px in and out of a corner
+    const activeDuck = bot._longRangeDuckCache && now < bot._longRangeDuckCache.until;
+    if (!activeDuck && now >= (bot._longRangeDuckCooldownUntil || 0)) {
         bot._longRangeDuckCache = {
             pos: findTacticalCover(bot, threat.x, threat.y),
             tx: threat.x,
             ty: threat.y,
-            until: now + 1.2
+            until: now + 0.85
         };
+        bot._longRangeDuckCooldownUntil = now + 2.8;
     }
 
-    const coverPt = bot._longRangeDuckCache.pos;
+    const coverPt = (bot._longRangeDuckCache && now < bot._longRangeDuckCache.until) ? bot._longRangeDuckCache.pos : null;
     const distCover = coverPt ? Math.hypot(coverPt.x - bot.x, coverPt.y - bot.y) : Infinity;
     const coverBreaksLOS = Boolean(
         coverPt &&
@@ -5154,6 +5156,9 @@ function handleLongRangeSightlineEvade(bot, dt) {
         updateBotHeadOrientation(bot, Math.atan2(threat.y - bot.y, threat.x - bot.x), true, true, dt);
         return true;
     }
+    if (coverPt && distCover <= 16) {
+        bot._longRangeDuckCache = null;
+    }
 
     // No close LOS-breaking cover available: sprint across without shift-walking or crouching
     bot._longRangeSprintUntil = now + 1.2;
@@ -5166,6 +5171,10 @@ function handleLongRangeSightlineEvade(bot, dt) {
 // Fair 540-920px out-of-vision return fire using teammate mutual vision & fresh gunfire cues (no wallbang / no through-smoke)
 function trySuperRangeClueReturnFire(bot, dt) {
     if (!bot || !bot.isBot || bot.isDead) return false;
+    if (getDifficultyConfig().allowOutOfVisionFire === false) {
+        bot._superRangeBurst = null;
+        return false;
+    }
     if (isNearSpawn(bot.x, bot.y) || bot.isDefusing || bot.executePhase === "PLANT_LOCK" ||
         bot.isReloading || bot.pendingUtilityThrow || bot.postThrowHoldState ||
         (bot.blindTimer || 0) > 0.5 || (bot.equipTimer || 0) > 0 || isInsideSmoke(bot.x, bot.y, 12)) {
@@ -7043,13 +7052,13 @@ export function updateBotAI(bot, dt) {
         bot.isWallHuggingHold = false;
         bot.isADPeeking = false;
         bot.isScoped = false;
-        bot.areaControlState = null;
-        bot.tSiteGuardSlot = null;
         bot.isolatedRearCheckRemaining = 0;
         bot.nearbySoundFocusUntil = world.gameTime + 0.85;
 
-        // Only apply the human reaction delay ONCE per alert episode — never reset on consecutive footsteps
+        // Only clear pocket holds & apply reaction delay ONCE per alert episode (prevents 60Hz pocket re-rolling)
         if (isNewAlertEpisode) {
+            bot.areaControlState = null;
+            bot.tSiteGuardSlot = null;
             bot.lastReactedNearbySoundTime = urgentNearbySound.time;
             bot.nearbySoundReactionTimer = 0.12 + rnd() * 0.08;
         }
@@ -7574,8 +7583,9 @@ export function updateBotAI(bot, dt) {
                     bot.reactionTimer = (immediateThreat || alreadyEngaged)
                         ? ((bot.humanReactionDelay || 0.1775) * switchHeadStart)
                         : 0;
-                    // Reward deliberate spot-peek pre-aim only when enemy appears inside the peeked angle cone (<= 32°)
-                    if (bot.spotPeekPreAimUntil && world.gameTime <= bot.spotPeekPreAimUntil) {
+                    // Reward deliberate spot-peek pre-aim on Expert+ only (so Easy/Hard keep their full reaction window)
+                    const preAimDiffCfg = getDifficultyConfig();
+                    if ((preAimDiffCfg.reactionMult || 1.0) <= 1.05 && bot.spotPeekPreAimUntil && world.gameTime <= bot.spotPeekPreAimUntil) {
                         const aimAtEnemy = Math.atan2(bestApproachableEnemy.y - bot.y, bestApproachableEnemy.x - bot.x);
                         if (Math.abs(normalizeAngle(aimAtEnemy - bot.angle)) <= 0.56) {
                             bot.angle = rotateTowardsDamped(bot.angle, aimAtEnemy, 15.0, dt, 12.0);
@@ -7691,12 +7701,18 @@ export function updateBotAI(bot, dt) {
                     bot.isCrouching = false;
                     bot.forwardProgressAngle = Math.atan2(peelDest.y - bot.y, peelDest.x - bot.x);
                     steerBotToDestination(bot, peelDest.x, peelDest.y, 200, dt, { stopRadius: 12, autoAim: false });
+                    const peelDiff = getDifficultyConfig();
+                    const peelDelay = Math.max(bot.humanReactionDelay || 0.1775, peelDiff.reactionMin || 0);
+                    bot.reactionTimer += dt;
+                    steerBotToDestination(bot, peelDest.x, peelDest.y, 200, dt, { stopRadius: 12, autoAim: false });
                     const peelAimAng = Math.atan2(aimPoint.y - bot.y, aimPoint.x - bot.x);
-                    bot.angle = rotateTowardsDamped(bot.angle, peelAimAng, 13.5, dt);
-                    if (!bot.isReloading && bot.getCurrentClip() > 0 && (bot.equipTimer || 0) <= 0 &&
-                        Math.abs(normalizeAngle(peelAimAng - bot.angle)) < 0.24 &&
-                        hasBotMuzzleShotClearance(bot, aimPoint.x, aimPoint.y)) {
-                        performAttack(bot, aimPoint.x, aimPoint.y, false);
+                    if (bot.reactionTimer >= peelDelay) {
+                        bot.angle = rotateTowardsDamped(bot.angle, peelAimAng, 13.5 * (peelDiff.aimTurnMult || 1.0), dt);
+                        if (!bot.isReloading && bot.getCurrentClip() > 0 && (bot.equipTimer || 0) <= 0 &&
+                            Math.abs(normalizeAngle(peelAimAng - bot.angle)) < 0.24 &&
+                            hasBotMuzzleShotClearance(bot, aimPoint.x, aimPoint.y)) {
+                            performAttack(bot, aimPoint.x, aimPoint.y, false);
+                        }
                     }
                     return;
                 }
@@ -7709,16 +7725,21 @@ export function updateBotAI(bot, dt) {
                 findKiteBackCoverSpot(bot, activeTarget, bot.assignedSite || "A") ||
                 findTacticalCover(bot, activeTarget.x, activeTarget.y);
             if (retreatPt && Math.hypot(retreatPt.x - bot.x, retreatPt.y - bot.y) > 22 && !checkWallCollision(retreatPt.x, retreatPt.y, bot.radius)) {
+                const disDiff = getDifficultyConfig();
+                const disDelay = Math.max(bot.humanReactionDelay || 0.1775, disDiff.reactionMin || 0);
+                bot.reactionTimer += dt;
                 bot.isSilentWalking = false;
                 bot.isCrouching = false;
                 bot.forwardProgressAngle = Math.atan2(retreatPt.y - bot.y, retreatPt.x - bot.x);
                 steerBotToDestination(bot, retreatPt.x, retreatPt.y, 200, dt, { stopRadius: 12, autoAim: false });
                 const coverAimAng = Math.atan2(aimPoint.y - bot.y, aimPoint.x - bot.x);
-                bot.angle = rotateTowardsDamped(bot.angle, coverAimAng, 13.5, dt);
-                if (!bot.isReloading && bot.getCurrentClip() > 0 && (bot.equipTimer || 0) <= 0 &&
-                    Math.abs(normalizeAngle(coverAimAng - bot.angle)) < 0.24 &&
-                    hasBotMuzzleShotClearance(bot, aimPoint.x, aimPoint.y)) {
-                    performAttack(bot, aimPoint.x, aimPoint.y, false);
+                if (bot.reactionTimer >= disDelay) {
+                    bot.angle = rotateTowardsDamped(bot.angle, coverAimAng, 13.5 * (disDiff.aimTurnMult || 1.0), dt);
+                    if (!bot.isReloading && bot.getCurrentClip() > 0 && (bot.equipTimer || 0) <= 0 &&
+                        Math.abs(normalizeAngle(coverAimAng - bot.angle)) < 0.24 &&
+                        hasBotMuzzleShotClearance(bot, aimPoint.x, aimPoint.y)) {
+                        performAttack(bot, aimPoint.x, aimPoint.y, false);
+                    }
                 }
                 return;
             }
@@ -7748,19 +7769,26 @@ export function updateBotAI(bot, dt) {
             }
             bot.reactionTimer += dt;
 
+            const powerDiff = getDifficultyConfig();
+            const powerTurnMult = powerDiff.aimTurnMult || 1.0;
             const aimAngle = Math.atan2(aimPoint.y - bot.y, aimPoint.x - bot.x);
             const powerPreAligned = Math.abs(normalizeAngle(aimAngle - bot.angle)) < 0.28;
-            const powerScale = (bot.archetype === "AWPER" || bot.archetype === "ENTRY") ? 0.55 : 0.70;
-            const powerReactDelay = (bot.humanReactionDelay || 0.1775) * (powerPreAligned ? powerScale : 1.0);
+            const isReducedDiff = (powerDiff.reactionMult || 1.0) > 1.05;
+            const powerScale = isReducedDiff
+                ? ((powerDiff.reactionMult || 1.0) >= 1.8 ? 1.0 : 0.88)
+                : ((bot.archetype === "AWPER" || bot.archetype === "ENTRY") ? 0.55 : 0.70);
+            const basePowerDelay = Math.max(bot.humanReactionDelay || 0.1775, powerDiff.reactionMin || 0);
+            const powerReactDelay = basePowerDelay * (powerPreAligned ? powerScale : 1.0);
+            const earlyTurnFrac = (powerDiff.reactionMult || 1.0) >= 1.8 ? 1.0 : (isReducedDiff ? 0.65 : 0.25);
             if (bot.reactionTimer < powerReactDelay) {
                 brakeBot(bot, dt);
-                if (bot.antiFlashTimer <= 0 && bot.reactionTimer >= powerReactDelay * 0.25) {
-                    bot.angle = rotateTowardsDamped(bot.angle, aimAngle, 15.0, dt, 13.0);
+                if (bot.antiFlashTimer <= 0 && bot.reactionTimer >= powerReactDelay * earlyTurnFrac) {
+                    bot.angle = rotateTowardsDamped(bot.angle, aimAngle, 15.0 * powerTurnMult, dt, 13.0 * powerTurnMult);
                 }
                 return;
             }
 
-            bot.angle = rotateTowardsDamped(bot.angle, aimAngle, 16.5, dt);
+            bot.angle = rotateTowardsDamped(bot.angle, aimAngle, 16.5 * powerTurnMult, dt);
 
             const distToAnchor = Math.hypot(heldPowerPos.anchorX - bot.x, heldPowerPos.anchorY - bot.y);
             if (distToAnchor > 35) {
@@ -8415,17 +8443,22 @@ export function updateBotAI(bot, dt) {
             steerBotToDestination(bot, bot._hitCoverCache.pos.x, bot._hitCoverCache.pos.y, 185, dt, { stopRadius: 12, autoAim: false });
         }
 
-        if (timeSinceHit >= 0.16 && !isUnarmedC4Carrier) {
+        const hitDiff = getDifficultyConfig();
+        const hitTurnMult = hitDiff.aimTurnMult || 1.0;
+        const hitRetaliateDelay = Math.max(0.16 * (hitDiff.reactionMult || 1.0), (hitDiff.reactionMin || 0) * 0.85);
+        if (timeSinceHit >= hitRetaliateDelay && !isUnarmedC4Carrier) {
             bot.isPatrolling = false;
-            bot.angle = rotateTowardsDamped(bot.angle, threatAngle, 14.5, dt, 11.5);
-            const alignedDiff = Math.abs(normalizeAngle(threatAngle - bot.angle));
+            const retAim = getBotCombatAimPoint(bot, bot.lastHitBy, dt);
+            const retAng = Math.atan2(retAim.y - bot.y, retAim.x - bot.x);
+            bot.angle = rotateTowardsDamped(bot.angle, retAng, 14.5 * hitTurnMult, dt, 11.5 * hitTurnMult);
+            const alignedDiff = Math.abs(normalizeAngle(retAng - bot.angle));
             const wep = bot.getWeapon();
             const canWallbang = canBulletPenetrateTo(bot.x, bot.y, threatX, threatY, wep.piercingPower);
             const hasDirectSight = getMapLineOfSight(bot.x, bot.y, threatX, threatY);
 
             if ((bot.equipTimer || 0) <= 0 && wep.category !== "sniper" && wep.category !== "knife" && wep.category !== "grenade" && bot.getCurrentClip() > 0) {
                 if (alignedDiff < 0.26 && (hasDirectSight || canWallbang)) {
-                    performAttack(bot, threatX, threatY, false);
+                    performAttack(bot, retAim.x, retAim.y, false);
                 }
             }
         }
@@ -9540,7 +9573,7 @@ export function updateBotAI(bot, dt) {
                     }
                 } else {
                     const postPlantAWP = world.livingCT.length >= 2
-                        ? getDeducedAWPTarget("CT", c4State.plantX, c4State.plantY, 850)
+                        ? getDeducedAWPTarget("CT", c4State.plantX, c4State.plantY, 1600)
                         : null;
                     if (postPlantAWP) {
                         bot.isPatrolling = false;
@@ -10247,9 +10280,18 @@ const blindPushLatched = Boolean(
             const inSitePerimeter = isInsideExpandedSite(bot.x, bot.y, siteRect) || distToCarrier <= 520;
 
             if (!inSitePerimeter) {
-                // Collapse rapidly onto the carrier's bombsite via dynamic node graph
+                // Collapse rapidly onto the carrier's bombsite via dynamic node graph (advance nodes as reached)
                 const collapseRoute = resolveDynamicTNodePath(bot, siteKey);
-                const nextPt = (collapseRoute && collapseRoute.length > 0) ? collapseRoute[0] : siteRect.safeSpot;
+                let nextPt = siteRect.safeSpot;
+                if (collapseRoute && collapseRoute.length > 0) {
+                    let idx = Math.min(collapseRoute.length - 1, Math.max(0, bot.planIndex || 0));
+                    while (idx < collapseRoute.length - 1 && Math.hypot(collapseRoute[idx].x - bot.x, collapseRoute[idx].y - bot.y) < 75) {
+                        idx++;
+                    }
+                    bot.planIndex = idx;
+                    bot.maxPlanIndex = Math.max(bot.maxPlanIndex || 0, idx);
+                    nextPt = collapseRoute[idx];
+                }
                 bot.isFollowingPlanRoute = true;
                 bot.isSilentWalking = false;
                 destinationPos = { x: nextPt.x, y: nextPt.y };
@@ -10311,8 +10353,10 @@ const blindPushLatched = Boolean(
     bot.isFastCrossingAWP = Boolean(bot._longRangeSprintUntil && world.gameTime < bot._longRangeSprintUntil);
     world.awpSwarmSignals = world.awpSwarmSignals.filter(s => world.gameTime - s.time < 14.0 && !s.awper.isDead);
     const awpThreat = !destinationPos ? getDeducedAWPTarget(bot.team, bot.x, bot.y, 2400) : null;
+    const ctCanChaseLongAWP = bot.team === "CT" && (!c4State.isPlanted || c4State.timer > (bot.hasDefuseKit ? 10.5 : 15.5));
+    const maxAWPPinchRange = ctCanChaseLongAWP ? 1380 : 780;
 
-    if (awpThreat && awpThreat.dist > 780) {
+    if (awpThreat && awpThreat.dist > maxAWPPinchRange) {
         bot.isFastCrossingAWP = true;
         bot.isSilentWalking = false;
         bot.isCrouching = false;
@@ -10325,7 +10369,7 @@ const blindPushLatched = Boolean(
             bot.isPatrolling = false;
             destinationPos = { x: c4State.plantX, y: c4State.plantY };
         }
-    } else if (awpThreat && awpThreat.dist <= 780 && !isUnarmedC4Carrier && !isSoloTClutch && !isTClockUnder20s &&
+    } else if (awpThreat && awpThreat.dist <= maxAWPPinchRange && !isUnarmedC4Carrier && !isSoloTClutch && !isTClockUnder20s &&
         (!isTPlantPriority || (tTargetSiteRect && Math.hypot(awpThreat.x - tTargetSiteRect.safeSpot.x, awpThreat.y - tTargetSiteRect.safeSpot.y) <= 480)) &&
         !isTSideLaneDistraction(bot, awpThreat)) {
         const teammates = bot.team === "CT" ? world.livingCT : world.livingT;
@@ -10381,7 +10425,7 @@ const blindPushLatched = Boolean(
                         if (!m || m.isDead || m.executePhase === "PLANT_LOCK") return false;
                         if (m.getEquippedKey && m.getEquippedKey() === "AWP") return false;
                         if (m.team === "T" && m.x < 760 && m.y > 460) return false;
-                        return Math.hypot(awpThreat.x - m.x, awpThreat.y - m.y) <= 780;
+                        return Math.hypot(awpThreat.x - m.x, awpThreat.y - m.y) <= maxAWPPinchRange;
                     })
                     .sort((a, b) => Math.hypot(awpThreat.x - a.x, awpThreat.y - a.y) - Math.hypot(awpThreat.x - b.x, awpThreat.y - b.y));
 
@@ -10391,7 +10435,10 @@ const blindPushLatched = Boolean(
                     world.gameTime < bot.tacticalOrder.expiresAt
                 );
                 const responderRank = eligibleResponders.indexOf(bot);
-                const maxResponders = teammates.length >= 3 ? 3 : teammates.length;
+                const isLongCTHunt = bot.team === "CT" && !c4State.isPlanted && awpThreat.dist > 780;
+                const maxResponders = isLongCTHunt
+                    ? Math.min(2, Math.max(1, teammates.length - 1))
+                    : (teammates.length >= 3 ? 3 : teammates.length);
 
                 // Yield cleanly to Priority 6E when assignAntiAWPPinchOrders already assigned CONTAIN_UTILITY / FLANK_PINCH
                 if (!hasCoordinatedAWPOrder && responderRank !== -1 && responderRank < maxResponders &&
@@ -10424,17 +10471,23 @@ const blindPushLatched = Boolean(
                             bot.radius + 4
                         );
 
-                        const crossFallback = responderRank === 0
+                        const corridorWrap = (bot.team === "CT" && awpThreat.dist > 420)
+                            ? getCTMultiAngleApproachPlan(bot, { x: awpThreat.x, y: awpThreat.y }, dt)
+                            : null;
+                        const crossFallback = (!corridorWrap && responderRank === 0)
                             ? findCrossfireSupportAngle(bot, { x: awpThreat.x, y: awpThreat.y }, null)
                             : null;
-                        const pinchDest = crossFallback
-                            ? { x: crossFallback.x, y: crossFallback.y }
-                            : (getMapLineOfSight(rawPinch.x, rawPinch.y, awpThreat.x, awpThreat.y)
-                                ? rawPinch
-                                : findMultiAngleSupportPosition(bot, awpThreat.x, awpThreat.y, eligibleResponders[0], responderRank === 2 ? -1 : 1));
+                        const pinchDest = corridorWrap
+                            ? corridorWrap.dest
+                            : (crossFallback
+                                ? { x: crossFallback.x, y: crossFallback.y }
+                                : (getMapLineOfSight(rawPinch.x, rawPinch.y, awpThreat.x, awpThreat.y)
+                                    ? rawPinch
+                                    : findMultiAngleSupportPosition(bot, awpThreat.x, awpThreat.y, eligibleResponders[0], responderRank === 2 ? -1 : 1)));
 
-                        const reachedPinch = pinchDest && Math.hypot(pinchDest.x - bot.x, pinchDest.y - bot.y) <= 32;
-                        if (reachedPinch || bot.antiAWPPinchTimer >= 2.4) {
+                        const maxPinchSec = (bot.team === "CT" && awpThreat.dist > 520) ? 6.5 : 2.8;
+                        const reachedPinch = !corridorWrap && pinchDest && Math.hypot(pinchDest.x - bot.x, pinchDest.y - bot.y) <= 32;
+                        if (reachedPinch || bot.antiAWPPinchTimer >= maxPinchSec) {
                             recordClearedSector(bot.team, awpThreat.x, awpThreat.y, 7.0);
                             bot.antiAWPPinchTimer = 0;
                             bot.antiAWPPinchCooldown = world.gameTime + 6.0;
@@ -10443,7 +10496,10 @@ const blindPushLatched = Boolean(
                             bot.isPatrolling = false;
                             bot.isSilentWalking = false;
                             destinationPos = pinchDest;
-                            desiredLookAngle = Math.atan2(awpThreat.y - bot.y, awpThreat.x - bot.x);
+                            wantsToHoldPosition = Boolean(corridorWrap?.hold);
+                            desiredLookAngle = corridorWrap
+                                ? corridorWrap.lookAngle
+                                : (getForwardCornerPreAimAngle(bot, pinchDest.x, pinchDest.y) ?? Math.atan2(awpThreat.y - bot.y, awpThreat.x - bot.x));
                         }
                     }
                 } else {
@@ -11091,11 +11147,15 @@ const blindPushLatched = Boolean(
         }
     }
 
-    if (!destinationPos && !isPassiveDefender && !isUnarmedC4Carrier && !isTDisengaging && !isTPlantPriority && !isSoloTClutch && !isTClockUnder20s &&
+    const vulnIsAWP = Boolean(
+        bot.vulnerableTarget?.target && !bot.vulnerableTarget.target.isDead &&
+        (bot.vulnerableTarget.target.primaryKey === "AWP" || bot.vulnerableTarget.target.getEquippedKey?.() === "AWP")
+    );
+    if (!destinationPos && (!isPassiveDefender || (bot.team === "CT" && vulnIsAWP)) && !isUnarmedC4Carrier && !isTDisengaging && !isTPlantPriority && !isSoloTClutch && !isTClockUnder20s &&
         bot.vulnerableTarget && !bot.vulnerableTarget.target.isDead) {
         const vTarget = bot.vulnerableTarget.target;
         const vDist = Math.hypot(vTarget.x - bot.x, vTarget.y - bot.y);
-        if (vDist < 550 &&
+        if (vDist < (vulnIsAWP ? 850 : 550) &&
             !isTSideLaneDistraction(bot, { x: vTarget.x, y: vTarget.y }) &&
             !isMoreApproachableLocalShot({ x: vTarget.x, y: vTarget.y }) &&
             !isBeyondOverchaseTether(bot, { x: vTarget.x, y: vTarget.y })) {
@@ -11107,7 +11167,17 @@ const blindPushLatched = Boolean(
         }
     }
 
-    // 6E. Dynamic Squad Coordinator Orders (Pre-Fires, Pinches & AWP Overwatch)
+    // 6E. Dynamic Squad Coordinator Orders (yield passive/static orders to active Caller directives in 6F-0 / 6F-0T)
+    const activeCallerRoleFor6E = !c4State.isPlanted
+        ? (bot.team === "CT" ? getCTCallerDirective(bot)?.role : getTCallerDirective(bot)?.role)
+        : null;
+    const callerOverridesPassiveOrder = Boolean(
+        bot.tacticalOrder &&
+        ["FALL_BACK_WAIT", "COLLAPSE_HELP", "PINCH_SWING", "RETREAT_DISENGAGE", "ROTATE_OPEN_SITE"].includes(activeCallerRoleFor6E) &&
+        (activeCallerRoleFor6E === "RETREAT_DISENGAGE" ||
+            activeCallerRoleFor6E === "ROTATE_OPEN_SITE" ||
+            ["AWP_OVERWATCH", "PREDICTED_CUTOFF", "PROBE_PREFIRE", "SUPPRESS_COVER"].includes(bot.tacticalOrder.role))
+    );
     const skipOffSiteOrderForPlant = Boolean(
         isTPlantPriority &&
         bot.tacticalOrder &&
@@ -11115,7 +11185,7 @@ const blindPushLatched = Boolean(
         (!bot.tacticalOrder.focusPos || !tTargetSiteRect ||
             Math.hypot(bot.tacticalOrder.focusPos.x - tTargetSiteRect.safeSpot.x, bot.tacticalOrder.focusPos.y - tTargetSiteRect.safeSpot.y) > 460)
     );
-    if (!destinationPos && !isUnarmedC4Carrier && !skipOffSiteOrderForPlant && bot.tacticalOrder && world.gameTime < bot.tacticalOrder.expiresAt) {
+    if (!destinationPos && !isUnarmedC4Carrier && !skipOffSiteOrderForPlant && !callerOverridesPassiveOrder && bot.tacticalOrder && world.gameTime < bot.tacticalOrder.expiresAt) {
         const order = bot.tacticalOrder;
 
         if (order.role === "SITE_PLANT_ESCORT") {
@@ -11461,7 +11531,12 @@ const blindPushLatched = Boolean(
             if (tDir.role === "RETREAT_DISENGAGE" || tDir.role === "ROTATE_OPEN_SITE") {
                 const escapeRoute = resolveDynamicTNodePath(bot, tDir.targetSite || bot.assignedSite || "A");
                 if (escapeRoute && escapeRoute.length > 0) {
-                    const stepIdx = Math.min(escapeRoute.length - 1, Math.max(0, bot.planIndex || 0));
+                    let stepIdx = Math.min(escapeRoute.length - 1, Math.max(0, bot.planIndex || 0));
+                    while (stepIdx < escapeRoute.length - 1 && Math.hypot(escapeRoute[stepIdx].x - bot.x, escapeRoute[stepIdx].y - bot.y) < 75) {
+                        stepIdx++;
+                    }
+                    bot.planIndex = stepIdx;
+                    bot.maxPlanIndex = Math.max(bot.maxPlanIndex || 0, stepIdx);
                     goalPriority = 72;
                     bot.isPatrolling = false;
                     bot.isFollowingPlanRoute = true;
@@ -11469,7 +11544,7 @@ const blindPushLatched = Boolean(
                     desiredLookAngle = getForwardCornerPreAimAngle(bot, destinationPos.x, destinationPos.y) ??
                         Math.atan2(destinationPos.y - bot.y, destinationPos.x - bot.x);
                 }
-            } else if (tDir.role === "FALL_BACK_WAIT" && focus) {
+            }else if (tDir.role === "FALL_BACK_WAIT" && focus) {
                 goalPriority = 70;
                 bot.isPatrolling = false;
                 bot.isFollowingPlanRoute = false;
@@ -11970,12 +12045,13 @@ const blindPushLatched = Boolean(
                             m && !m.isDead && Math.hypot(1450 - m.x, 1080 - m.y) <= 680
                         );
                         const deducedMidAWP = getDeducedAWPTarget("CT", 1290, 1080, 950);
+                        const hasAntiAWPUtil = bot.hasSmoke || bot.hasFlash || nearbyMidCTs.some(m => m.hasSmoke || m.hasFlash);
                         const canPinchCourtyard = world.livingCT.length >= world.livingT.length &&
                             nearbyMidCTs.length >= 2 &&
                             roundElapsed >= 10.0 &&
                             (bot.health || 100) >= 65 &&
                             bot.getEquippedKey() !== "AWP" &&
-                            !deducedMidAWP &&
+                            (!deducedMidAWP || hasAntiAWPUtil) &&
                             world.gameTime >= (bot.ctCourtyardPinchCooldown || 0);
 
                         if (canPinchCourtyard) {
@@ -13322,7 +13398,9 @@ const canPushThroughSmoke = (isPrePlantTSmokeEval || (isCTPrePlantDefender && !i
     smokeClusterForControl &&
     isPointInSmokeCluster(bot.x, bot.y, smokeClusterForControl, 44)
     );
+    const hasActiveBackoutHold = Boolean(bot.smokeBackoutHold && world.gameTime < bot.smokeBackoutHold.until);
     const applySmokeHold = Boolean(
+    !hasActiveBackoutHold &&
     smokeHoldPlan && (
        destInsideBlockingSmoke ||
        huggingSmokeRim ||
@@ -13446,9 +13524,12 @@ const canPushThroughSmoke = (isPrePlantTSmokeEval || (isCTPrePlantDefender && !i
             if (crossedY) {
                 bot.ctWallBypass = null;
             } else {
-                destinationPos = Math.abs(bot.x - bp.cornerX) > 28
-                    ? { x: bp.cornerX, y: bp.entryY }
-                    : { x: bp.cornerX, y: bp.exitY };
+                if (Math.abs(bot.x - bp.cornerX) <= 32) {
+                    bp.reachedCornerX = true;
+                }
+                destinationPos = bp.reachedCornerX
+                    ? { x: bp.cornerX, y: bp.exitY }
+                    : { x: bp.cornerX, y: bp.entryY };
             }
         }
         if (!bot.ctWallBypass) {
@@ -13668,20 +13749,25 @@ const canPushThroughSmoke = (isPrePlantTSmokeEval || (isCTPrePlantDefender && !i
         if (!isBombImminent) wantsToHoldPosition = false;
 
         if (enclosingCluster && !isActivelyDefusingOrPlanting) {
-            if (smokeDecision?.action === "BACK_OUT_SAFE" && smokeDecision.dest) {
+           if (smokeDecision?.action === "BACK_OUT_SAFE" && smokeDecision.dest) {
                 bot.smokePushCommitted = false;
                 bot.areaControlState = null;
-                destinationPos = smokeDecision.dest;
                 bot.isExitingSmoke = true;
-                bot.smokeBackoutHold = {
-                    dest: smokeDecision.dest,
-                    clusterX: enclosingCluster.x,
-                    clusterY: enclosingCluster.y,
-                    clusterRadius: enclosingCluster.radius,
-                    watchAngle: Math.atan2(enclosingCluster.y - smokeDecision.dest.y, enclosingCluster.x - smokeDecision.dest.x),
-                    forceHold: true,
-                    until: world.gameTime + (isCTPrePlantDefender ? 3.2 : 1.5)
-                };
+                const keepExistingBackout = bot.smokeBackoutHold &&
+                    world.gameTime < bot.smokeBackoutHold.until &&
+                    Math.hypot(bot.smokeBackoutHold.clusterX - enclosingCluster.x, bot.smokeBackoutHold.clusterY - enclosingCluster.y) < 95;
+                if (!keepExistingBackout) {
+                    bot.smokeBackoutHold = {
+                        dest: smokeDecision.dest,
+                        clusterX: enclosingCluster.x,
+                        clusterY: enclosingCluster.y,
+                        clusterRadius: enclosingCluster.radius,
+                        watchAngle: Math.atan2(enclosingCluster.y - smokeDecision.dest.y, enclosingCluster.x - smokeDecision.dest.x),
+                        forceHold: true,
+                        until: world.gameTime + (isCTPrePlantDefender ? 3.2 : 1.5)
+                    };
+                }
+                destinationPos = bot.smokeBackoutHold.dest;
             } else {
                 // Commit smoothly all the way across the smoke cloud; pre-plant Ts fan out ±33° to break CT crosshairs
                 bot.smokePushCommitted = true;
