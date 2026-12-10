@@ -1279,15 +1279,17 @@ function renderPlantedC4SmokeBeepLight(ctx, activeFocus, viewerTeam, player, scr
     ctx.restore();
 }
 
-function renderObjectivesAndItems(ctx, viewerTeam, player) {
+function renderC4Objective(ctx, viewerTeam, player) {
     const isSpectator = Boolean(player && player.isDead);
 
-    // C4 Objective
     if (c4State.isDropped && (isPointVisibleToTeam(c4State.dropX, c4State.dropY, viewerTeam) || isSpectator)) {
+        ctx.save();
         ctx.fillStyle = "#dc2626";
         ctx.fillRect(c4State.dropX - 10, c4State.dropY - 10, 20, 20);
         ctx.strokeStyle = "#ffffff";
+        ctx.lineWidth = 2;
         ctx.strokeRect(c4State.dropX - 10, c4State.dropY - 10, 20, 20);
+        ctx.restore();
     } else if (c4State.isPlanted && (isPointVisibleToTeam(c4State.plantX, c4State.plantY, viewerTeam) || isSpectator)) {
         drawPlantedC4BrownBag(ctx, c4State.plantX, c4State.plantY);
 
@@ -1305,6 +1307,10 @@ function renderObjectivesAndItems(ctx, viewerTeam, player) {
             ctx.restore();
         }
     }
+}
+
+function renderObjectivesAndItems(ctx, viewerTeam, player) {
+    const isSpectator = Boolean(player && player.isDead);
 
     // Dropped Weapons & Grenades (Top-Down Pixel Art on Ground)
     for (const item of world.droppedWeapons) {
@@ -2281,6 +2287,7 @@ export function renderGame(ctx, radarCtx, screenWidth, screenHeight) {
         renderUtilityLayer(ctx, activeFocus, viewerTeam, player);
         renderObjectivesAndItems(ctx, viewerTeam, player);
         renderEntitiesLayer(ctx, activeFocus, viewerTeam, player);
+        renderC4Objective(ctx, viewerTeam, player);
 
         ctx.globalAlpha = 1.0;
         renderUtilityLandingPreview(ctx);
