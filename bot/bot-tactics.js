@@ -152,8 +152,13 @@ const SITE_RETAKE_PORTALS = {
         },
         {
             name: "A_MID_DOOR_SHORT",
-            doorGroup: "A_SHORT",
-            viaPos: { x: 1290, y: 1080 }, // Through Mid Doors -> T-side A Short
+            doorGroup: "A_MID_SHORT_WRAP",
+            viaPos: { x: 1290, y: 1080 },
+            viaPoints: [
+                { x: 1290, y: 1080 }, // Mid Doors
+                { x: 870, y: 880 },   // T West Courtyard
+                { x: 1350, y: 545 }   // T-side A Short entry (commits east, no U-turn)
+            ],
             entryPos: { x: 2038, y: 465 },
             preferredStagePos: { x: 1715, y: 542 },
             watchPos: { x: 2050, y: 220 },
@@ -173,7 +178,12 @@ const SITE_RETAKE_PORTALS = {
         {
             name: "A_LONG_RAMP",
             doorGroup: "A_LONG",
-            viaPos: { x: 1290, y: 1080 }, // Through Mid Doors -> A Long wrap
+            viaPos: { x: 1290, y: 1080 },
+            viaPoints: [
+                { x: 1290, y: 1080 }, // Mid Doors
+                { x: 870, y: 880 },   // T West Courtyard
+                { x: 910, y: 200 }    // A Long Corner (commits straight down A Long)
+            ],
             entryPos: { x: 1860, y: 180 },
             preferredStagePos: { x: 1620, y: 180 },
             watchPos: { x: 2050, y: 220 },
@@ -222,8 +232,13 @@ const SITE_RETAKE_PORTALS = {
         },
         {
             name: "B_TUNNEL_MAZE_MID",
-            doorGroup: "MAZE_MID",
-            viaPos: { x: 1350, y: 1715 }, // Through Upper Tunnel -> Mid Maze
+            doorGroup: "B_TUNNEL_MID_WRAP",
+            viaPos: { x: 1290, y: 1080 },
+            viaPoints: [
+                { x: 1290, y: 1080 }, // Mid Doors
+                { x: 900, y: 1715 },  // West Maze Plaza (via Upper Tunnel)
+                { x: 1350, y: 1715 }  // Mid Maze west mouth
+            ],
             entryPos: { x: 2050, y: 1712 },
             preferredStagePos: { x: 1880, y: 1712 },
             watchPos: { x: 2280, y: 1780 },
@@ -233,8 +248,13 @@ const SITE_RETAKE_PORTALS = {
         },
         {
             name: "B_TUNNEL_MAZE_BOT",
-            doorGroup: "MAZE_BOT",
-            viaPos: { x: 1350, y: 1885 }, // Through Upper Tunnel -> Bottom Maze
+            doorGroup: "B_TUNNEL_BOT_WRAP",
+            viaPos: { x: 1290, y: 1080 },
+            viaPoints: [
+                { x: 1290, y: 1080 }, // Mid Doors
+                { x: 900, y: 1715 },  // West Maze Plaza (via Upper Tunnel)
+                { x: 1350, y: 1885 }  // Bottom Maze west mouth
+            ],
             entryPos: { x: 2050, y: 1877 },
             preferredStagePos: { x: 1880, y: 1877 },
             watchPos: { x: 2340, y: 1820 },
@@ -2684,16 +2704,22 @@ function computeRetakeStagingData(bot, portal, siteRect) {
         const inFire = world.firePatches.some(f => f.life > 0.5 && isPointInFire(anchor.x, anchor.y, f, 24));
         if (!inFire && !checkWallCollision(anchor.x, anchor.y, bot.radius + 4)) {
             let distToAnchor = 0;
-            const useVia = Boolean(
-                portal.viaPos &&
-                !bot.retakeViaReached &&
-                Math.hypot(anchor.x - bot.x, anchor.y - bot.y) > Math.hypot(anchor.x - portal.viaPos.x, anchor.y - portal.viaPos.y) + 60
-            );
-            if (useVia) {
-                const p1 = findGridPath(bot.x, bot.y, portal.viaPos.x, portal.viaPos.y, bot);
-                const p2 = findGridPath(portal.viaPos.x, portal.viaPos.y, anchor.x, anchor.y, bot);
-                distToAnchor = computePolylineDistance([{ x: bot.x, y: bot.y }, ...p1, portal.viaPos]) +
-                    computePolylineDistance([portal.viaPos, ...p2, anchor]);
+            const rawVias = Array.isArray(portal.viaPoints) && portal.viaPoints.length > 0
+                ? portal.viaPoints
+                : (portal.viaPos ? [portal.viaPos] : []);
+            const isSamePortal = bot.retakeAssignment?.name === portal.name;
+            const startIdx = isSamePortal ? (bot.retakeViaIndex || 0) : 0;
+            const remVias = (!isSamePortal || !bot.retakeViaReached) ? rawVias.slice(startIdx) : [];
+
+            if (remVias.length > 0) {
+                const firstVia = remVias[0];
+                const p1 = findGridPath(bot.x, bot.y, firstVia.x, firstVia.y, bot);
+                distToAnchor = computePolylineDistance([{ x: bot.x, y: bot.y }, ...p1, firstVia]);
+                for (let k = 0; k < remVias.length - 1; k++) {
+                    distToAnchor += Math.hypot(remVias[k + 1].x - remVias[k].x, remVias[k + 1].y - remVias[k].y) * 1.12;
+                }
+                const lastVia = remVias[remVias.length - 1];
+                distToAnchor += Math.hypot(anchor.x - lastVia.x, anchor.y - lastVia.y) * 1.12;
             } else {
                 const pathToAnchor = findGridPath(bot.x, bot.y, anchor.x, anchor.y, bot);
                 distToAnchor = computePolylineDistance([{ x: bot.x, y: bot.y }, ...pathToAnchor, anchor]);
@@ -2796,40 +2822,48 @@ function isRetakePortalBlockedByFire(bot, portal) {
 function scoreRetakePortal(bot, portal, stagingData, claimedPortals) {
     const defuser = c4State.designatedDefuser;
     const defuseTime = (defuser && defuser.hasDefuseKit) ? 5.0 : 10.0;
-    const isLowTimeRetake = c4State.timer <= (defuseTime + 16.0);
+    const isLowTimeRetake = c4State.timer <= (defuseTime + 8.5);
     const isDefuser = bot === defuser;
     const isSoloCT = world.livingCT.length <= 1;
     const pathDist = stagingData.pathDist;
 
     const claimedDeepFlanks = claimedPortals.filter(p => p.isDeepFlank).length;
     const maxDeepFlanks = world.livingCT.length >= 4 ? 2 : 1;
-    const flankTravelSec = pathDist / 195;
-    const deepFlankTimeOk = c4State.timer > (defuseTime + flankTravelSec + 5.2);
+    const flankTravelSec = pathDist / 205;
+    const alreadyOnThisDeepFlank = Boolean(
+        portal.isDeepFlank &&
+        bot.retakeAssignment?.name === portal.name &&
+        ((bot.retakeViaIndex || 0) >= 1 || bot.x < 1350)
+    );
+    const deepFlankTimeOk = alreadyOnThisDeepFlank
+        ? (c4State.timer > flankTravelSec + 1.5)
+        : (c4State.timer > Math.max(defuseTime + 5.5, flankTravelSec + 3.0));
 
-    // Allow 1-2 CTs to wrap through Mid Doors (A Short/Long) or Upper Tunnel (Maze) when bomb clock & numbers support it
-    if (portal.isDeepFlank && (isSoloCT || isDefuser || world.livingCT.length <= 2 || !deepFlankTimeOk || claimedDeepFlanks >= maxDeepFlanks || pathDist > 1650)) {
+    // Allow 1-2 non-defuser CTs (even in 2vX) to run a full Mid Doors wrap when bomb clock supports it
+    if (portal.isDeepFlank && (isSoloCT || isDefuser || !deepFlankTimeOk || claimedDeepFlanks >= maxDeepFlanks || pathDist > 3400)) {
         return -9999;
     }
 
     const distWeight = (!isLowTimeRetake && !isDefuser && !isSoloCT && portal.isFlankRoute)
-        ? (portal.isDeepFlank ? 0.24 : 0.30)
+        ? (portal.isDeepFlank ? 0.11 : 0.30)
         : 0.45;
     let score = -pathDist * distWeight;
 
     if (!isLowTimeRetake && !isDefuser && !isSoloCT && portal.isFlankRoute) {
         if (portal.isDeepFlank) {
-            const wellPositionedForWrap = bot.x <= 1860 ||
-                (portal.name.startsWith("A_") && bot.y >= 780) ||
-                (portal.name.startsWith("B_") && bot.y <= 1220);
-            score += wellPositionedForWrap ? 235 : 95;
+            const wellPositionedForWrap = bot.x <= 2050 ||
+                (portal.name.startsWith("A_") && bot.y >= 720) ||
+                (portal.name.startsWith("B_") && bot.y <= 1280);
+            const firstWrapBonus = claimedDeepFlanks === 0 ? 190 : 40;
+            score += (wellPositionedForWrap ? 290 : 165) + firstWrapBonus;
         } else {
             score += 125;
         }
     }
 
-    // Strong hysteresis prevents mid-route portal switching along the Maze-North / B-Doors divider wall
+    // Strong hysteresis prevents mid-route portal switching (especially once committed to a Mid Doors wrap)
     if (bot.retakeAssignment && bot.retakeAssignment.name === portal.name) {
-        score += ctPincerState.breachInitiated ? 520 : 300;
+        score += portal.isDeepFlank ? 650 : (ctPincerState.breachInitiated ? 520 : 300);
     }
 
     // Designated defuser favors the shortest entry path directly onto the planted C4
@@ -2966,6 +3000,7 @@ export function updateCTRetakeMacro(dt) {
             const prev = bot.retakeAssignment;
             if (!prev || prev.name !== bestPortal.name) {
                 bot.retakeViaReached = false;
+                bot.retakeViaIndex = 0;
             }
             const stageInFire = prev?.stagePos && world.firePatches.some(f =>
                 f.life > 0.5 && isPointInFire(prev.stagePos.x, prev.stagePos.y, f, 24)
@@ -2978,16 +3013,31 @@ export function updateCTRetakeMacro(dt) {
             bot.retakeAssignment = {
                 ...bestPortal,
                 stagePos: chosenStagePos,
-                eta: Math.max(remDist, bestStaging.pathDist) / 195
+                eta: Math.max(remDist, bestStaging.pathDist) / 200
             };
         });
     } else {
-        // Update live remaining arrival ETA each tick
+        // Update live remaining arrival ETA each tick (accounting for unreached Mid Doors viaPoints)
         for (let i = 0; i < ctBots.length; i++) {
             const b = ctBots[i];
-            if (b.retakeAssignment?.stagePos) {
-                const remDist = Math.hypot(b.retakeAssignment.stagePos.x - b.x, b.retakeAssignment.stagePos.y - b.y);
-                b.retakeAssignment.eta = remDist / 195;
+            const assign = b.retakeAssignment;
+            if (assign?.stagePos) {
+                const rawVias = Array.isArray(assign.viaPoints) && assign.viaPoints.length > 0
+                    ? assign.viaPoints
+                    : (assign.viaPos ? [assign.viaPos] : []);
+                const remVias = !b.retakeViaReached ? rawVias.slice(b.retakeViaIndex || 0) : [];
+                let remDist = 0;
+                if (remVias.length > 0) {
+                    remDist = Math.hypot(remVias[0].x - b.x, remVias[0].y - b.y);
+                    for (let k = 0; k < remVias.length - 1; k++) {
+                        remDist += Math.hypot(remVias[k + 1].x - remVias[k].x, remVias[k + 1].y - remVias[k].y);
+                    }
+                    const lastV = remVias[remVias.length - 1];
+                    remDist += Math.hypot(assign.stagePos.x - lastV.x, assign.stagePos.y - lastV.y);
+                } else {
+                    remDist = Math.hypot(assign.stagePos.x - b.x, assign.stagePos.y - b.y);
+                }
+                assign.eta = remDist / 200;
             }
         }
     }
