@@ -1433,6 +1433,7 @@ function applyDoomCTOpeningAllocation() {
         bot.role = targetStrat.name;
         bot.planIndex = 0;
         bot.hasReachedAssignedSite = false;
+        bot.assignedDefenseSpot = null;
         bot.areaControlState = null;
         bot.dynamicDefensePos = null;
         bot.isHoldingCrossfire = false;
@@ -4511,8 +4512,8 @@ function tryFlushSuspiciousSpot(bot) {
  onEvoSpotCounterplayStart(bot, spot.x, spot.y, chosenMode, { x: bot.x, y: bot.y });
 
  if (cp && cp.isLearned && (cp.mode === 'PREAIM_OFFANGLE' || cp.mode === 'PRESHOOT_SWING') && cp.fitness >= 0.58) {
-     return true;
- }
+    return false;
+}
  const preferSmoke = chosenMode === 'SMOKE_SCREEN';
  bot._pendingCounterplayMeta = { x: spot.x, y: spot.y, mode: preferSmoke ? 'SMOKE_SCREEN' : 'UTIL_FLUSH' };
  const threw = tryAreaEffectUtilityOnSpot(bot, spot, preferSmoke);
@@ -6049,13 +6050,23 @@ export function tryExecuteTacticalUtility(bot, dt, closestEnemy) {
         return true;
     }
 
-    // Variance-aware counter-engage pre-throw (works for both CT vs T early rushes and T vs CT early pushes)
-    if (!closestEnemy && tryEvoCounterEngageUtility(bot, roundElapsed)) {
+    const activeRoleNow = bot.team === "CT" ? getCTCallerDirective(bot)?.role : getTCallerDirective(bot)?.role;
+    const inUrgentCallerSwing = Boolean(
+        activeRoleNow === "PINCH_SWING" ||
+        activeRoleNow === "COLLAPSE_HELP" ||
+        activeRoleNow === "PROTECT_CARRIER" ||
+        activeRoleNow === "COVER_DEFUSER" ||
+        activeRoleNow === "POST_PLANT_TRADE" ||
+        activeRoleNow?.startsWith("DEFUSE_")
+    );
+
+    // Variance-aware counter-engage pre-throw (yields when Caller is running a live collapse/pinch/cover swing)
+    if (!closestEnemy && !inUrgentCallerSwing && tryEvoCounterEngageUtility(bot, roundElapsed)) {
         return true;
     }
 
-    // Consequence-verified player utility lineups (re-graded by real bot combat outcomes)
-    if (!closestEnemy && tryLearnedUtilityLineup(bot, roundElapsed)) {
+    // Consequence-verified player utility lineups (yields during urgent Caller swings)
+    if (!closestEnemy && !inUrgentCallerSwing && tryLearnedUtilityLineup(bot, roundElapsed)) {
         return true;
     }
 
@@ -6861,7 +6872,7 @@ export function updateTDefaultHoldState() {
             round: matchState.roundNumber,
             active: shouldDefault,
             released: !shouldDefault,
-            holdUntilElapsed: 16.0 + rnd() * 10.0, // Hold map control & anti-flank traps for 16-26s unless released earlier
+            holdUntilElapsed: 11.0 + rnd() * 6.0, // Hold map control & anti-flank traps for 11-17s unless released earlier
             assignments: {}
         };
     }
@@ -6869,11 +6880,11 @@ export function updateTDefaultHoldState() {
     const st = world.tDefaultState;
     if (!st.active) return;
 
-    // Release triggers: bomb planted/dropped, low alive count, clock threshold, opening CT pick, or heavy CT stack spotted
-    const openingPickScored = world.livingCT.length < 5;
+    // Release triggers: bomb planted/dropped, low alive count, clock threshold, opening CT pick, live T casualty, or heavy CT stack
+    const openingPickScored = world.livingCT.length < 5 || world.livingT.length < 5;
     const ctAtA = countDistinctCTPresence("A");
     const ctAtB = countDistinctCTPresence("B");
-    const spottedHeavyStack = (ctAtA >= 2 && ctAtB === 0 && roundElapsed >= 9.0) || (ctAtB >= 2 && ctAtA === 0 && roundElapsed >= 9.0);
+    const spottedHeavyStack = (ctAtA >= 2 && ctAtB === 0 && roundElapsed >= 7.5) || (ctAtB >= 2 && ctAtA === 0 && roundElapsed >= 7.5);
 
     if (c4State.isPlanted || c4State.isDropped || world.livingT.length <= 2 ||
         matchState.roundTimer <= 46.0 || roundElapsed >= st.holdUntilElapsed ||
@@ -7873,7 +7884,12 @@ export function findCrossfireSupportAngle(bot, enemyPos, allyPos) {
  if (cp && cp.counterPos && !world.firePatches.some(f => f.life > 0.5 && Math.hypot(f.x - cp.counterPos.x, f.y - cp.counterPos.y) < f.radius + 40)) {
      const dBot = Math.hypot(cp.counterPos.x - bot.x, cp.counterPos.y - bot.y);
      const dEnemy = Math.hypot(cp.counterPos.x - enemyPos.x, cp.counterPos.y - enemyPos.y);
-     const allyStacked = allyPos && Math.hypot(cp.counterPos.x - allyPos.x, cp.counterPos.y - allyPos.y) < 130;
+     const allyStacked = (allyPos && Math.hypot(cp.counterPos.x - allyPos.x, cp.counterPos.y - allyPos.y) < 145) ||
+         teammates.some(m => m !== bot && (
+             Math.hypot(cp.counterPos.x - m.x, cp.counterPos.y - m.y) < 135 ||
+             (m.cachedCrossfirePlan && world.gameTime < m.cachedCrossfirePlan.until &&
+                 Math.hypot(cp.counterPos.x - m.cachedCrossfirePlan.x, cp.counterPos.y - m.cachedCrossfirePlan.y) < 155)
+         ));
      if (!allyStacked && dBot <= 520 && dEnemy >= minEngagementDist && dEnemy <= maxEngagementDist &&
          getMapLineOfSight(cp.counterPos.x, cp.counterPos.y, enemyPos.x, enemyPos.y)) {
          onEvoSpotCounterplayStart(bot, enemyPos.x, enemyPos.y, cp.mode, cp.counterPos);
