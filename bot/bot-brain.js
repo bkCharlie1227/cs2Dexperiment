@@ -7870,6 +7870,22 @@ export function updateBotAI(bot, dt) {
     if (bot.targetLockTimer <= 0) bot.targetEnemy = null;
     bot.reactionTimer = 0;
 
+    // Active Caller directive snapshot so Priority 5 & 6 subsystems never hijack coordinated squad calls
+    const activeCallerDir = (bot.team === "CT" && !c4State.isPlanted)
+        ? getCTCallerDirective(bot)
+        : (bot.team === "T" ? getTCallerDirective(bot) : null);
+    const activeCallerRole = activeCallerDir?.role || null;
+    const inUrgentCallerDirective = Boolean(
+        activeCallerRole === "PROTECT_CARRIER" ||
+        activeCallerRole === "FALL_BACK_WAIT" ||
+        activeCallerRole === "COLLAPSE_HELP" ||
+        activeCallerRole === "PINCH_SWING" ||
+        activeCallerRole === "RETREAT_DISENGAGE" ||
+        activeCallerRole === "ROTATE_OPEN_SITE" ||
+        activeCallerRole?.startsWith("DEFUSE_")
+    );
+    const tDefuseContestNow = bot.team === "T" && c4State.isPlanted && hasActiveDefuseInfoForT(bot);
+
     // =====================================================================
     // PRIORITY 5: SMOKE BURST (LOWEST PRIORITY), RETALIATION & UTILITY
     // =====================================================================
@@ -8212,7 +8228,9 @@ export function updateBotAI(bot, dt) {
         world.gameTime < (bot._smokeHitFollowupUntil || 0) &&
         !isUnarmedC4Carrier &&
         !isBombImminent &&
-        !bot.isDefusing
+        !bot.isDefusing &&
+        !tDefuseContestNow &&
+        !inUrgentCallerDirective
     );
     if (smokeHitSprayActive) {
         const wep = bot.getWeapon?.();
@@ -8270,6 +8288,7 @@ export function updateBotAI(bot, dt) {
     // bots inside smoke receive visibleSmokeSpark === null and remain completely blind
     const activeSmokeSpark = visibleSmokeSpark || (!isInsideSmoke(bot.x, bot.y, 10) ? getVisibleSmokeFireSpark(bot) : null);
     if (activeSmokeSpark && !isUnarmedC4Carrier && !isBombImminent && !bot.isDefusing && !isTClockUnder20s && !isNearSpawn(bot.x, bot.y) &&
+        !tDefuseContestNow && !inUrgentCallerDirective &&
         !isTSideLaneDistraction(bot, { x: activeSmokeSpark.x, y: activeSmokeSpark.y }) &&
         executeSmokeSparkContainment(bot, activeSmokeSpark, dt)) {
         return;
@@ -8280,6 +8299,8 @@ export function updateBotAI(bot, dt) {
         (bot.lastHeardSound.type === "firing_trace" || bot.lastHeardSound.type === "smoke_spark")
     );
     const hasActiveSmokeCue = !smokeCueBehindApproach &&
+        !tDefuseContestNow &&
+        !inUrgentCallerDirective &&
         smokeEnemyTarget &&
         smokeSoundIsFresh &&
         (isSmokeGunfireCue ||
@@ -8784,7 +8805,7 @@ export function updateBotAI(bot, dt) {
         holdPosForCommit &&
         evaluateGunLinePressure(bot, holdPosForCommit).isOutnumbered
     );
-    if (commitIsSideLane || commitOutnumbered || urgentDefuseContest) {
+    if (commitIsSideLane || commitOutnumbered || urgentDefuseContest || inUrgentCallerDirective) {
         bot.combatCommitmentTimer = 0;
         bot.lastCombatTarget = null;
     }
@@ -8846,7 +8867,7 @@ export function updateBotAI(bot, dt) {
         if (!mem.enemy || mem.enemy.isDead || lostSightAge > 6.0) {
             bot.cornerDuelMemory = null;
         } else if (getDifficultyConfig().allowPrefire &&
-            !awpNeedsCoverNow && !urgentDefuseContest && !isUnarmedC4Carrier && !fastExecuteMode && !isTClockUnder20s &&
+            !awpNeedsCoverNow && !urgentDefuseContest && !inUrgentCallerDirective && !isUnarmedC4Carrier && !fastExecuteMode && !isTClockUnder20s &&
             !isTSideLaneDistraction(bot, { x: mem.lastX, y: mem.lastY }) &&
             !(isDefenseHoldPhase && evaluateGunLinePressure(bot, { x: mem.lastX, y: mem.lastY }).isOutnumbered) &&
             !isBombImminent && !bot.isDefusing && (!bot.isSilentWalking || bot.isADPeeking)) {
@@ -8948,11 +8969,16 @@ export function updateBotAI(bot, dt) {
         ctTactic === "STICK_DEFUSE" ||
         (bot === c4State.designatedDefuser && c4State.timer <= (bot.hasDefuseKit ? 9.5 : 14.5))
     );
-    if (!awpNeedsCoverNow && !urgentNearbySound && !isBombImminent && !isUnarmedC4Carrier && !urgentDefuseContest && !skipPreshootForDefuse && !isTDisengaging &&
+    const blockPreshootForCaller = activeCallerRole === "FALL_BACK_WAIT" ||
+        activeCallerRole === "PROTECT_CARRIER" ||
+        activeCallerRole === "COLLAPSE_HELP" ||
+        activeCallerRole === "RETREAT_DISENGAGE" ||
+        activeCallerRole === "ROTATE_OPEN_SITE";
+    if (!awpNeedsCoverNow && !urgentNearbySound && !isBombImminent && !isUnarmedC4Carrier && !urgentDefuseContest && !skipPreshootForDefuse && !isTDisengaging && !blockPreshootForCaller &&
         updatePreshootPeekController(bot, dt)) {
         return;
     }
-    if (!awpNeedsCoverNow && !urgentNearbySound && !isBombImminent && !isUnarmedC4Carrier && !urgentDefuseContest && !skipPreshootForDefuse && !isTClockUnder20s &&
+    if (!awpNeedsCoverNow && !urgentNearbySound && !isBombImminent && !isUnarmedC4Carrier && !urgentDefuseContest && !skipPreshootForDefuse && !isTClockUnder20s && !inUrgentCallerDirective &&
         trySuperRangeClueReturnFire(bot, dt)) {
         return;
     }
@@ -9143,6 +9169,7 @@ export function updateBotAI(bot, dt) {
     // Honor a short anti-stacking relocation (ALT_HOLD) before 6A/6C/6E can pull the bot back onto its teammate
     const urgentBombAction = bot.isDefusing ||
         bot.executePhase === "PLANT_LOCK" ||
+        inUrgentCallerDirective ||
         (bot.team === "T" && c4State.isPlanted && hasActiveDefuseInfoForT(bot)) ||
         (bot.team === "CT" && c4State.isPlanted && (ctTactic === "DEFUSE_BOMB" || ctTactic === "STICK_DEFUSE" || ctTactic === "FAKE_DEFUSE"));
     if (!destinationPos && !urgentBombAction && bot.macroGoal?.type === "ALT_HOLD" && world.gameTime < bot.macroGoal.until) {
@@ -10369,7 +10396,7 @@ const blindPushLatched = Boolean(
             bot.isPatrolling = false;
             destinationPos = { x: c4State.plantX, y: c4State.plantY };
         }
-    } else if (awpThreat && awpThreat.dist <= maxAWPPinchRange && !isUnarmedC4Carrier && !isSoloTClutch && !isTClockUnder20s &&
+    } else if (awpThreat && awpThreat.dist <= maxAWPPinchRange && !inUrgentCallerDirective && !isTDisengaging && !isUnarmedC4Carrier && !isSoloTClutch && !isTClockUnder20s &&
         (!isTPlantPriority || (tTargetSiteRect && Math.hypot(awpThreat.x - tTargetSiteRect.safeSpot.x, awpThreat.y - tTargetSiteRect.safeSpot.y) <= 480)) &&
         !isTSideLaneDistraction(bot, awpThreat)) {
         const teammates = bot.team === "CT" ? world.livingCT : world.livingT;
@@ -10991,8 +11018,12 @@ const blindPushLatched = Boolean(
     const tradeRoleGene = getBotRoleGenes(bot);
     const tradeDisc = (tradeRoleGene && Number.isFinite(tradeRoleGene.tradeDiscipline)) ? tradeRoleGene.tradeDiscipline : 0.72;
     const passiveTradeRange = Math.round(255 + tradeDisc * 95);
-    const allowTradeSwing = !isPassiveDefender ||
-        ((c4State.isPlanted && bot.team === "T") ? isTPostPlantInSiteTrade : tradeDist <= passiveTradeRange);
+    const callerBlocksTrade = activeCallerRole === "FALL_BACK_WAIT" ||
+        activeCallerRole === "RETREAT_DISENGAGE" ||
+        activeCallerRole === "ROTATE_OPEN_SITE" ||
+        (activeCallerRole === "COLLAPSE_HELP" && tradeDist > 280);
+    const allowTradeSwing = !callerBlocksTrade && (!isPassiveDefender ||
+        ((c4State.isPlanted && bot.team === "T") ? isTPostPlantInSiteTrade : tradeDist <= passiveTradeRange));
 
     if (!destinationPos && !isUnarmedC4Carrier && !isSoloTClutch && !isTClockUnder20s &&
         allowTradeSwing &&
@@ -11151,7 +11182,7 @@ const blindPushLatched = Boolean(
         bot.vulnerableTarget?.target && !bot.vulnerableTarget.target.isDead &&
         (bot.vulnerableTarget.target.primaryKey === "AWP" || bot.vulnerableTarget.target.getEquippedKey?.() === "AWP")
     );
-    if (!destinationPos && (!isPassiveDefender || (bot.team === "CT" && vulnIsAWP)) && !isUnarmedC4Carrier && !isTDisengaging && !isTPlantPriority && !isSoloTClutch && !isTClockUnder20s &&
+    if (!destinationPos && !inUrgentCallerDirective && (!isPassiveDefender || (bot.team === "CT" && vulnIsAWP)) && !isUnarmedC4Carrier && !isTDisengaging && !isTPlantPriority && !isSoloTClutch && !isTClockUnder20s &&
         bot.vulnerableTarget && !bot.vulnerableTarget.target.isDead) {
         const vTarget = bot.vulnerableTarget.target;
         const vDist = Math.hypot(vTarget.x - bot.x, vTarget.y - bot.y);
@@ -11168,16 +11199,7 @@ const blindPushLatched = Boolean(
     }
 
     // 6E. Dynamic Squad Coordinator Orders (yield passive/static orders to active Caller directives in 6F-0 / 6F-0T)
-    const activeCallerRoleFor6E = !c4State.isPlanted
-        ? (bot.team === "CT" ? getCTCallerDirective(bot)?.role : getTCallerDirective(bot)?.role)
-        : null;
-    const callerOverridesPassiveOrder = Boolean(
-        bot.tacticalOrder &&
-        ["FALL_BACK_WAIT", "COLLAPSE_HELP", "PINCH_SWING", "RETREAT_DISENGAGE", "ROTATE_OPEN_SITE"].includes(activeCallerRoleFor6E) &&
-        (activeCallerRoleFor6E === "RETREAT_DISENGAGE" ||
-            activeCallerRoleFor6E === "ROTATE_OPEN_SITE" ||
-            ["AWP_OVERWATCH", "PREDICTED_CUTOFF", "PROBE_PREFIRE", "SUPPRESS_COVER"].includes(bot.tacticalOrder.role))
-    );
+    const callerOverridesPassiveOrder = Boolean(bot.tacticalOrder && inUrgentCallerDirective);
     const skipOffSiteOrderForPlant = Boolean(
         isTPlantPriority &&
         bot.tacticalOrder &&
@@ -11652,7 +11674,14 @@ const blindPushLatched = Boolean(
             isMoreApproachableLocalShot({ x: bot.macroGoal.x, y: bot.macroGoal.y })
         );
 
-        if (bot.macroGoal && !isUnarmedC4Carrier && !closerShotOverridesMacro && world.gameTime < bot.macroGoal.until && macroGoalDist > 45) {
+        const ctCallerLockedAnchor = Boolean(
+            bot.team === "CT" && !c4State.isPlanted &&
+            world.ctCallerState?.round === matchState.roundNumber &&
+            world.ctCallerState.activeCall?.type !== "HOLD_DEFAULT" &&
+            activeCallerRole === "ANCHOR_HOLD"
+        );
+
+        if (bot.macroGoal && !isUnarmedC4Carrier && !isTPlantPriority && !isTDisengaging && !ctCallerLockedAnchor && !closerShotOverridesMacro && world.gameTime < bot.macroGoal.until && macroGoalDist > 45) {
             destinationPos = { x: bot.macroGoal.x, y: bot.macroGoal.y };
             desiredLookAngle = bot.macroGoal.lookAngle !== undefined ? bot.macroGoal.lookAngle : null;
         } else {
@@ -11666,7 +11695,13 @@ const blindPushLatched = Boolean(
                 (matchState.roundTimer <= 45.0 || world.livingT.length <= 3 || isTInGarden);
             const validSignals = world.squadHelpSignals.filter(s => {
                 if (s.team !== bot.team) return false;
-                if (bot.team === "CT") return shouldCTBotSupport(bot, s);
+                if (bot.team === "CT") {
+                    // Honor CT Caller's anti-fake ANCHOR_HOLD: only react to distress on our own assigned site
+                    if (ctCallerLockedAnchor && s.engagementSite && s.engagementSite !== (bot.assignedCTStrat?.site || "A")) {
+                        return false;
+                    }
+                    return shouldCTBotSupport(bot, s);
+                }
                 if (s.victim === bot || isUnarmedC4Carrier || isTDisengaging) return false;
                 const sigPos = s.approxPos || s.enemyPos;
                 if (isTPlantPriority && tTargetSiteRect &&
@@ -11853,11 +11888,13 @@ const blindPushLatched = Boolean(
 
                 const ctRotMode = getActiveCTCall()?.rotateDiscipline || 'STANDARD';
                 const hasC4Intel = Boolean(primaryIntel.hasC4 || primaryIntel.enemy?.hasC4);
-                const shouldRotateSupport = ctRotMode === 'ANCHOR_LOCK'
-                    ? (freshCTIntel.length >= 2 || hasC4Intel || mySite === "MID" || distToSpotted <= 480)
-                    : (ctRotMode === 'FAST_ROTATE'
-                        ? (freshCTIntel.length >= 1 || hasC4Intel || mySite === "MID" || distToSpotted <= 940)
-                        : (freshCTIntel.length >= 2 || hasC4Intel || mySite === "MID" || distToSpotted <= 720));
+                const shouldRotateSupport = ctCallerLockedAnchor
+                    ? false
+                    : (ctRotMode === 'ANCHOR_LOCK'
+                        ? (freshCTIntel.length >= 2 || hasC4Intel || mySite === "MID" || distToSpotted <= 480)
+                        : (ctRotMode === 'FAST_ROTATE'
+                            ? (freshCTIntel.length >= 1 || hasC4Intel || mySite === "MID" || distToSpotted <= 940)
+                            : (freshCTIntel.length >= 2 || hasC4Intel || mySite === "MID" || distToSpotted <= 720)));
                 if (shouldRotateSupport && !isSameSiteAnchor && mySite !== "MID" && roundElapsed <= 24.0) {
                     recordEnemyMacroObservation('T', 'FAST_ROTATE', targetSiteKey);
                 }
@@ -13312,10 +13349,13 @@ const blindPushLatched = Boolean(
     );
     const isCTPrePlantDefender = bot.team === "CT" && !c4State.isPlanted;
 const isCTRotatingAcrossMap = Boolean(
-  isCTPrePlantDefender &&
-  bot.committedRotateSite &&
-  world.gameTime < (bot.committedRotateUntil || 0) &&
-  !bot.hasReachedAssignedSite
+  isCTPrePlantDefender && (
+      activeCallerRole === "COLLAPSE_HELP" ||
+      activeCallerRole === "PINCH_SWING" ||
+      (bot.committedRotateSite &&
+          world.gameTime < (bot.committedRotateUntil || 0) &&
+          !bot.hasReachedAssignedSite)
+  )
 );
 const rawCanPushSmoke = (!isCTPrePlantDefender && hasManAdvantage) ||
   hasFlashThroughSmoke ||
