@@ -2097,12 +2097,13 @@ export function updateTCallerSystem() {
                 (world.tDefuseInfoClearedAt ?? -99) < lastDefuseAt)
         );
 
-        // Only contest while a CT can actually finish defusing (otherwise let Priority 1 opposite-site push evacuate safely)
+        // Only contest while a CT can actually finish defusing (assume fastest kit defuser if any living CT has a kit)
         const anyCTHasKit = (world.livingCT || []).some(c => c && !c.isDead && c.hasDefuseKit);
         const activeDefuser = c4State.designatedDefuser;
-        const remActiveDefuse = (c4State.isBeingDefused && activeDefuser && !activeDefuser.isDead)
-            ? (1.0 - (c4State.defuseProgress || 0)) * (activeDefuser.hasDefuseKit ? 5.0 : 10.0)
-            : (anyCTHasKit ? 5.0 : 10.0);
+        const effDefuseDur = anyCTHasKit ? 5.0 : ((activeDefuser && !activeDefuser.isDead && activeDefuser.hasDefuseKit) ? 5.0 : 10.0);
+        const remActiveDefuse = c4State.isBeingDefused
+            ? (1.0 - (c4State.defuseProgress || 0)) * effDefuseDur
+            : effDefuseDur;
         const defuseCanSucceed = (world.livingCT || []).length > 0 && c4State.timer > (remActiveDefuse - 0.35);
 
         if (defuseHeard && defuseCanSucceed) {
@@ -2110,7 +2111,7 @@ export function updateTCallerSystem() {
                 st.defuseCallStart = world.tDefuseEpisodeStart ?? world.gameTime;
             }
             const defuseElapsed = Math.max(0, world.gameTime - st.defuseCallStart);
-            const bombSmoked = isInsideSmoke(c4State.plantX, c4State.plantY, 18);
+            const bombSmoked = isInsideSmoke(c4State.plantX, c4State.plantY, C4_DEFUSE_RANGE);
             const fullCommit = Boolean(bombSmoked || defuseElapsed >= 0.70 || c4State.timer <= 11.5);
             const bombPos = { x: c4State.plantX, y: c4State.plantY };
 
