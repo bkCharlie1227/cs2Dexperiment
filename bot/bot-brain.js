@@ -9133,16 +9133,29 @@ export function updateBotAI(bot, dt) {
             const lane = bot.retakeAssignment;
             const retakeSiteRect = c4State.plantSite === "B" ? MAP.siteB : MAP.siteA;
             const isOutsideRetakeSite = retakeSiteRect && !isInsideExpandedSite(bot.x, bot.y, retakeSiteRect);
-            if (lane?.viaPos && !bot.retakeViaReached &&
-                Math.hypot(lane.viaPos.x - bot.x, lane.viaPos.y - bot.y) <= 85) {
-                bot.retakeViaReached = true;
+            const laneViaList = Array.isArray(lane?.viaPoints) && lane.viaPoints.length > 0
+                ? lane.viaPoints
+                : (lane?.viaPos ? [lane.viaPos] : []);
+            if (laneViaList.length > 0 && !bot.retakeViaReached) {
+                let vIdx = bot.retakeViaIndex || 0;
+                while (vIdx < laneViaList.length && Math.hypot(laneViaList[vIdx].x - bot.x, laneViaList[vIdx].y - bot.y) <= 95) {
+                    vIdx++;
+                }
+                bot.retakeViaIndex = vIdx;
+                if (vIdx >= laneViaList.length) {
+                    bot.retakeViaReached = true;
+                }
             }
+            const activeViaPt = (!bot.retakeViaReached && laneViaList.length > 0)
+                ? laneViaList[Math.min(bot.retakeViaIndex || 0, laneViaList.length - 1)]
+                : null;
+            const alreadyPastMidDoors = Boolean(lane?.isDeepFlank && ((bot.retakeViaIndex || 0) >= 1 || bot.x < 1340));
             const deepFlankForbidden = Boolean(
                 lane?.isDeepFlank && (
                     allTerroristsDead ||
-                    world.livingCT.length <= 2 ||
-                    c4State.timer <= (defuseDuration + 9.0) ||
-                    bot === c4State.designatedDefuser
+                    world.livingCT.length <= 1 ||
+                    bot === c4State.designatedDefuser ||
+                    (!alreadyPastMidDoors && c4State.timer <= (defuseDuration + 5.0))
                 )
             );
             const approachingEntryPortal = Boolean(
@@ -9171,17 +9184,12 @@ export function updateBotAI(bot, dt) {
 
             if (canStageRetake) {
                 const stageAnchor = snapToWalkablePos(lane.stagePos.x, lane.stagePos.y, bot.radius);
-                const needsStageVia = Boolean(
-                    !deepFlankForbidden &&
-                    lane.viaPos &&
-                    !bot.retakeViaReached &&
-                    Math.hypot(stageAnchor.x - bot.x, stageAnchor.y - bot.y) > Math.hypot(stageAnchor.x - lane.viaPos.x, stageAnchor.y - lane.viaPos.y) + 60
-                );
+                const needsStageVia = Boolean(!deepFlankForbidden && activeViaPt);
                 bot.isPatrolling = false;
                 bot.isCrouching = false;
 
                 if (needsStageVia) {
-                    destinationPos = snapToWalkablePos(lane.viaPos.x, lane.viaPos.y, bot.radius + 4);
+                    destinationPos = snapToWalkablePos(activeViaPt.x, activeViaPt.y, bot.radius + 4);
                     desiredLookAngle = getForwardCornerPreAimAngle(bot, destinationPos.x, destinationPos.y) ??
                         Math.atan2(destinationPos.y - bot.y, destinationPos.x - bot.x);
                 } else {
@@ -9459,16 +9467,16 @@ export function updateBotAI(bot, dt) {
                 const defuserTimeNeeded = (c4State.designatedDefuser && c4State.designatedDefuser.hasDefuseKit) ? 5.0 : 10.0;
                 const huntAWPActive = Boolean(knownPostPlantAWP && c4State.timer > (defuserTimeNeeded + 4.8));
 
-                if (lane?.viaPos && !bot.retakeViaReached && Math.hypot(lane.viaPos.x - bot.x, lane.viaPos.y - bot.y) <= 75) {
-                    bot.retakeViaReached = true;
-                }
+                const threatRightOnFlanker = Boolean(
+                    liveRetakeThreat &&
+                    Math.hypot(liveRetakeThreat.x - bot.x, liveRetakeThreat.y - bot.y) <= 420
+                );
                 const needsViaCheckpoint = Boolean(
                     !deepFlankForbidden &&
-                    !liveRetakeThreat &&
-                    lane?.viaPos &&
-                    !bot.retakeViaReached &&
+                    !threatRightOnFlanker &&
+                    activeViaPt &&
                     isOutsideRetakeSite &&
-                    c4State.timer > 22.0
+                    (alreadyPastMidDoors || c4State.timer > (defuseDuration + 5.0))
                 );
 
                 if (huntAWPActive) {
@@ -9495,7 +9503,7 @@ export function updateBotAI(bot, dt) {
                         : Math.atan2(knownPostPlantAWP.y - bot.y, knownPostPlantAWP.x - bot.x);
                 } else if (needsViaCheckpoint || approachingEntryPortal) {
                     bot.isPatrolling = false;
-                    const portalStep = needsViaCheckpoint ? lane.viaPos : lane.entryPos;
+                    const portalStep = needsViaCheckpoint ? activeViaPt : lane.entryPos;
                     const watchTarget = lane?.watchPos || { x: c4State.plantX, y: c4State.plantY };
                     const entryFlashWindow = !needsViaCheckpoint
                         ? getFriendlyFlashWindow(bot, watchTarget.x, watchTarget.y)
