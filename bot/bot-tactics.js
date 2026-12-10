@@ -8412,35 +8412,51 @@ function snapCoverPointToWall(x, y, radius, threatX, threatY, hugGap = 1.8) {
 
 export function findTacticalCover(bot, threatX, threatY) {
     const rad = bot.radius || TORSO_RADIUS;
+    const teammates = (bot.team === "CT" ? world.livingCT : world.livingT).filter(m => m && m !== bot && !m.isDead);
     let bestCover = null;
-    let minDist = Infinity;
+    let bestScore = -Infinity;
 
-    // 1. Pick the closest hidden tactical corner first (skip wall-hugging until we pick the winner)
+    const scoreCoverCandidate = (cx, cy, dist, cornerBonus = 0) => {
+        let score = cornerBonus - dist;
+        for (let i = 0; i < teammates.length; i++) {
+            const mate = teammates[i];
+            const dBody = Math.hypot(cx - mate.x, cy - mate.y);
+            if (dBody < 120) score -= (120 - dBody) * 4.5;
+            const claim = mate.kiteBaitState?.anchor || mate._claimedMoveDest;
+            if (claim) {
+                const dClaim = Math.hypot(cx - claim.x, cy - claim.y);
+                if (dClaim < 135) score -= (135 - dClaim) * 4.5;
+            }
+        }
+        if (score > bestScore) {
+            bestScore = score;
+            bestCover = { x: cx, y: cy };
+        }
+    };
+
+    // 1. Score all hidden tactical corners within 340 px (penalizing corners already claimed by teammates)
     for (let i = 0; i < TACTICAL_CORNERS.length; i++) {
         const c = TACTICAL_CORNERS[i];
         const d = Math.hypot(c.x - bot.x, c.y - bot.y);
-        if (d >= 340 || d >= minDist) continue;
+        if (d >= 340) continue;
         if (!hasBodyClearance(bot.x, bot.y, c.x, c.y, rad)) continue;
         if (getLineOfSight(c.x, c.y, threatX, threatY)) continue;
 
-        minDist = d;
-        bestCover = { x: c.x, y: c.y };
+        scoreCoverCandidate(c.x, c.y, d, 24);
     }
 
-    // 2. Scan local walls/pillars within 240 px only for closer cover
+    // 2. Scan local walls/pillars within 240 px for uncrowded cover
     for (let a = 0; a < Math.PI * 2; a += Math.PI / 8) {
         const ca = Math.cos(a);
         const sa = Math.sin(a);
         for (let step = 45; step <= 240; step += 45) {
-            if (step >= minDist) break;
             const sx = Math.max(60, Math.min(MAP.width - 60, bot.x + ca * step));
             const sy = Math.max(60, Math.min(MAP.height - 60, bot.y + sa * step));
             if (checkWallCollision(sx, sy, rad + 2)) break;
             if (!hasBodyClearance(bot.x, bot.y, sx, sy, rad)) break;
             if (getLineOfSight(sx, sy, threatX, threatY)) continue;
 
-            minDist = step;
-            bestCover = { x: sx, y: sy };
+            scoreCoverCandidate(sx, sy, step, 0);
             break;
         }
     }
@@ -8469,7 +8485,19 @@ export function findCrossfireSupportAngle(bot, enemyPos, allyPos) {
     }
 
     const teammates = (bot.team === "CT" ? world.livingCT : world.livingT).filter(m => m && !m.isDead);
-    const allyRef = allyPos || bot;
+    let effectiveAllyPos = allyPos;
+    if (!effectiveAllyPos) {
+        const nearestEngagingMate = teammates
+            .filter(m => m !== bot)
+            .map(m => {
+                const pos = m._claimedMoveDest || m.cachedCrossfirePlan || m;
+                return { pos, d: Math.hypot(enemyPos.x - pos.x, enemyPos.y - pos.y) };
+            })
+            .filter(item => item.d <= 760)
+            .sort((a, b) => a.d - b.d)[0];
+        if (nearestEngagingMate) effectiveAllyPos = nearestEngagingMate.pos;
+    }
+    const allyRef = effectiveAllyPos || bot;
     const allyToEnemyAng = Math.atan2(enemyPos.y - allyRef.y, enemyPos.x - allyRef.x);
     const enemyToAllyAng = Math.atan2(allyRef.y - enemyPos.y, allyRef.x - enemyPos.x);
     const isAWP = hasUsableAWP(bot);
@@ -8518,15 +8546,14 @@ export function findCrossfireSupportAngle(bot, enemyPos, allyPos) {
         // Must have direct line-of-sight to the deduced enemy shooter
         if (!getMapLineOfSight(cand.x, cand.y, enemyPos.x, enemyPos.y)) return;
 
-        // Never run onto the ally's position
+        // Never run onto the ally's position or claimed destination
         const distToAlly = Math.hypot(cand.x - allyRef.x, cand.y - allyRef.y);
-        if (allyPos && distToAlly < 145) return;
+        if (effectiveAllyPos && distToAlly < 145) return;
 
         // Crossfire angular separation relative to the enemy (reward 35°-125° pinch spread)
         const enemyToCandAng = Math.atan2(cand.y - enemyPos.y, cand.x - enemyPos.x);
         const crossfireArc = Math.abs(normalizeAngle(enemyToCandAng - enemyToAllyAng));
-        if (allyPos && crossfireArc < (28 * Math.PI / 180)) return;
-
+        if (effectiveAllyPos && crossfireArc < (28 * Math.PI / 180)) return;
         let score = baseBonus;
         score += Math.min(130, crossfireArc * 95);
         score -= Math.hypot(cand.x - bot.x, cand.y - bot.y) * 0.22;
@@ -8540,16 +8567,21 @@ export function findCrossfireSupportAngle(bot, enemyPos, allyPos) {
             }
         }
 
-        // Penalize stacking near any other teammate or their already-claimed crossfire angle
+        // Penalize stacking near any other teammate, their crossfire plan, or their active movement destination
         for (let i = 0; i < teammates.length; i++) {
             const mate = teammates[i];
             if (mate === bot) continue;
             const dMate = Math.hypot(cand.x - mate.x, cand.y - mate.y);
-            if (dMate < 135) score -= (135 - dMate) * 3.2;
+            if (dMate < 145) score -= (145 - dMate) * 3.5;
             const matePlan = mate.cachedCrossfirePlan;
             if (matePlan && world.gameTime < matePlan.until) {
                 const dPlan = Math.hypot(cand.x - matePlan.x, cand.y - matePlan.y);
-                if (dPlan < 155) score -= 280;
+                if (dPlan < 165) score -= 340;
+            }
+            const mateClaim = mate._claimedMoveDest;
+            if (mateClaim) {
+                const dClaim = Math.hypot(cand.x - mateClaim.x, cand.y - mateClaim.y);
+                if (dClaim < 165) score -= 340;
             }
         }
 
