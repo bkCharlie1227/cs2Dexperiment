@@ -1211,6 +1211,7 @@ function tryKiteDelayUtility(bot, threatPos) {
 // Unified CT & T gun-line 拉扯 (delay utility + fallback for teammates) & Caller FALL_BACK_WAIT / PINCH_SWING orders
 function updateDefensiveLineResponse(bot, watchPos, siteKey, dt) {
     if (!bot || !watchPos || bot.isDefusing || bot.executePhase === "PLANT_LOCK") return null;
+    if (getDifficultyConfig().allowOutnumberedKite === false) return null;
 
     const squadDir = !c4State.isPlanted
         ? (bot.team === "CT" ? getCTCallerDirective(bot) : getTCallerDirective(bot))
@@ -4589,6 +4590,9 @@ function evaluateAntiFlashReflex(bot, dt) {
         return;
     }
 
+    const diffFlashCfg = getDifficultyConfig();
+    if (diffFlashCfg.allowAntiFlash === false) return;
+
     // Cannot visually spot incoming flashbangs if already flashed or vision is blocked by smoke
     if ((bot.blindTimer || 0) > 0.35 || isInsideSmoke(bot.x, bot.y, 8)) return;
 
@@ -4603,7 +4607,8 @@ function evaluateAntiFlashReflex(bot, dt) {
 
     const angleToFlash = Math.atan2(incomingFlash.y - bot.y, incomingFlash.x - bot.x);
     const flashDiff = Math.abs(normalizeAngle(angleToFlash - bot.angle));
-    const reflexChance = (bot.archetype === "ENTRY" || bot.archetype === "AWPER" || bot.archetype === "SUPPORT") ? 0.85 : 0.68;
+    const baseReflex = (bot.archetype === "ENTRY" || bot.archetype === "AWPER" || bot.archetype === "SUPPORT") ? 0.85 : 0.68;
+    const reflexChance = baseReflex * (diffFlashCfg.antiFlashScale ?? 1.0);
     if (flashDiff < Math.PI * 0.55 && rnd() < reflexChance) {
         bot.antiFlashAngle = normalizeAngle(angleToFlash + Math.PI);
         bot.antiFlashTimer = 0.42;
@@ -4863,7 +4868,11 @@ function tryEvolvedSuspicionPrefire(bot, desiredLookAngle) {
 
 // Fair 540-920px out-of-vision return fire using teammate mutual vision & fresh gunfire cues (no wallbang / no through-smoke)
 function trySuperRangeClueReturnFire(bot, dt) {
-    if (!bot || !bot.isBot || bot.isDead) return false;
+    const diffRangeCfg = getDifficultyConfig();
+    if (!bot || !bot.isBot || bot.isDead || diffRangeCfg.allowSuperRangeFire === false || diffRangeCfg.allowOutOfVisionFire === false) {
+        if (bot) bot._superRangeBurst = null;
+        return false;
+    }
     if (isNearSpawn(bot.x, bot.y) || bot.isDefusing || bot.executePhase === "PLANT_LOCK" ||
         bot.isReloading || bot.pendingUtilityThrow || bot.postThrowHoldState ||
         (bot.blindTimer || 0) > 0.5 || (bot.equipTimer || 0) > 0 || isInsideSmoke(bot.x, bot.y, 12)) {
@@ -6250,7 +6259,7 @@ function getPostPlantLostAngleGlance(bot, baseLookAngle, dt) {
 // Universal pre-angle walk-out (both CT & T): pre-aims any upcoming 90°/sharp corner while still behind cover,
 // then walks/strafes smoothly past the edge with the crosshair already locked down the new lane
 function resolvePreAngleCornerWalkOut(bot, destinationPos, wantsToHoldPosition, dt) {
-    if (!bot || !destinationPos || wantsToHoldPosition || matchState.roundPhase !== "COMBAT") {
+    if ((getDifficultyConfig().callerLevel ?? "FULL") === "NONE" || !bot || !destinationPos || wantsToHoldPosition || matchState.roundPhase !== "COMBAT") {
         bot._cornerPreAngleLatch = null;
         bot._cornerPreAlignTimer = 0;
         return null;
@@ -7077,7 +7086,7 @@ export function updateBotAI(bot, dt) {
             }
 
             if (readyToLockPlant) {
-                if (bot.executePhase !== "PLANT_LOCK" && tPlantEvo && !isUrgentPlantClock &&
+                if (bot.executePhase !== "PLANT_LOCK" && tPlantEvo && getDifficultyConfig().allowFakeBombTactics !== false && !isUrgentPlantClock &&
                     !carrierInActiveSmoke && !bot.fakePlantUsedThisRound &&
                     world.livingCT.length > 0 && matchState.roundTimer > 11.5 &&
                     bot.fakePlantRollCheckedSite !== activePlantSiteKey) {
@@ -7264,8 +7273,8 @@ export function updateBotAI(bot, dt) {
                     bot.reactionTimer = (immediateThreat || alreadyEngaged)
                         ? ((bot.humanReactionDelay || 0.1775) * switchHeadStart)
                         : 0;
-                    // Reward deliberate spot-peek pre-aim only when enemy appears inside the peeked angle cone (<= 32°)
-                    if (bot.spotPeekPreAimUntil && world.gameTime <= bot.spotPeekPreAimUntil) {
+                    // Reward deliberate spot-peek pre-aim only on Hard/Expert+ when enemy appears inside the peeked angle cone (<= 32°)
+                    if ((getDifficultyConfig().callerLevel ?? "FULL") !== "NONE" && bot.spotPeekPreAimUntil && world.gameTime <= bot.spotPeekPreAimUntil) {
                         const aimAtEnemy = Math.atan2(bestApproachableEnemy.y - bot.y, bestApproachableEnemy.x - bot.x);
                         if (Math.abs(normalizeAngle(aimAtEnemy - bot.angle)) <= 0.56) {
                             bot.angle = rotateTowardsDamped(bot.angle, aimAtEnemy, 15.0, dt, 12.0);
@@ -7339,12 +7348,13 @@ export function updateBotAI(bot, dt) {
             bot.selectSlot(bot.primaryKey ? 1 : (bot.secondaryKey ? 2 : 3));
         }
 
-        // Unified Pre-Plant Outnumbered 拉扯 (BOTH CT & T): call for backup, drop delay util, and peel to cover instead of dry-dying
+        // Unified Pre-Plant Outnumbered 拉扯 (Expert+ only): call for backup, drop delay util, and peel to cover instead of dry-dying
+        const allowKitePeel = getDifficultyConfig().allowOutnumberedKite !== false;
         const exemptCarrierInSite = bot.team === "T" && bot.hasC4 && inAnySiteBox;
-        const squadPressure = (!c4State.isPlanted && !isBombImminent && !exemptCarrierInSite)
+        const squadPressure = (allowKitePeel && !c4State.isPlanted && !isBombImminent && !exemptCarrierInSite)
             ? evaluateGunLinePressure(bot, activeTarget)
             : null;
-        const squadCallerDirCombat = (!c4State.isPlanted && !isBombImminent && !exemptCarrierInSite)
+        const squadCallerDirCombat = (allowKitePeel && !c4State.isPlanted && !isBombImminent && !exemptCarrierInSite)
             ? (bot.team === "CT" ? getCTCallerDirective(bot) : getTCallerDirective(bot))
             : null;
         const isOutnumberedCTAnchor = Boolean(
@@ -7924,7 +7934,9 @@ export function updateBotAI(bot, dt) {
 
     // Expert+ Asymmetric Smoke-Spark Punish: outside bots see firing sparks and contain/kill the shooter;
     // bots inside smoke receive visibleSmokeSpark === null and remain completely blind
-    const activeSmokeSpark = visibleSmokeSpark || (!isInsideSmoke(bot.x, bot.y, 10) ? getVisibleSmokeFireSpark(bot) : null);
+    const activeSmokeSpark = (getDifficultyConfig().allowSmokeSparkPunish ?? true)
+        ? (visibleSmokeSpark || (!isInsideSmoke(bot.x, bot.y, 10) ? getVisibleSmokeFireSpark(bot) : null))
+        : null;
     if (activeSmokeSpark && !isUnarmedC4Carrier && !isBombImminent && !bot.isDefusing && !isTClockUnder20s && !isNearSpawn(bot.x, bot.y) &&
         !isTSideLaneDistraction(bot, { x: activeSmokeSpark.x, y: activeSmokeSpark.y }) &&
         executeSmokeSparkContainment(bot, activeSmokeSpark, dt)) {
