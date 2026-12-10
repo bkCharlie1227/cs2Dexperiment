@@ -1062,7 +1062,6 @@ function getDefenseADStrafeDest(bot, anchorPos, watchAngle, dt, strafeRadius = 3
     const rightY = Math.sin(watchAngle + Math.PI / 2);
 
     const allies = (bot.team === "CT" ? world.livingCT : world.livingT).filter(m => m && m !== bot && !m.isDead);
-    const allies = (bot.team === "CT" ? world.livingCT : world.livingT).filter(m => m && m !== bot && !m.isDead);
     const activeFightNearby = Boolean(
         bot.targetEnemy ||
         (bot.lastHeardSound && (world.gameTime - bot.lastHeardSound.time < 2.0) && Math.hypot(bot.lastHeardSound.x - bot.x, bot.lastHeardSound.y - bot.y) <= 460)
