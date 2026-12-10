@@ -443,7 +443,7 @@ function findNearestDefuseCheckSpot(bot) {
 
     const bombX = c4State.plantX;
     const bombY = c4State.plantY;
-    const bombSmoked = isInsideSmoke(bombX, bombY, 18);
+    const bombSmoked = isInsideSmoke(bombX, bombY, C4_DEFUSE_RANGE);
     const isAWP = bot.getEquippedKey?.() === "AWP";
     const maxCheckDist = isAWP ? 720 : 435;
 
@@ -549,6 +549,148 @@ function findNearestDefuseCheckSpot(bot) {
     return resolved;
 }
 
+// Fair deductive corner-sweeper: finds every valid CT defuse pocket within C4_DEFUSE_RANGE hidden behind a wall/box,
+// picks the shortest wrap-around vantage point to open LOS onto it, and aims straight into the hiding corner.
+function findHiddenDefusePocketPlan(bot) {
+    if (!bot || !c4State.isPlanted) return null;
+
+    const bombX = c4State.plantX;
+    const bombY = c4State.plantY;
+    const now = world.gameTime;
+    const epKey = `${matchState.roundNumber}_${Math.round((world.tDefuseEpisodeStart ?? (c4State.lastDefuseSoundTime || 0)) * 2)}`;
+
+    if (bot._defuseSweepEp !== epKey) {
+        bot._defuseSweepEp = epKey;
+        bot._defuseClearedPockets = [];
+        bot._defuseSweepPlan = null;
+    }
+
+    // Prune cleared pocket timestamps after 1.8s (in case CT repositions)
+    bot._defuseClearedPockets = bot._defuseClearedPockets.filter(p => now < p.until);
+    const markPocketCleared = (x, y) => {
+        const existing = bot._defuseClearedPockets.find(p => Math.hypot(p.x - x, p.y - y) < 34);
+        if (existing) existing.until = now + 1.8;
+        else bot._defuseClearedPockets.push({ x, y, until: now + 1.8 });
+    };
+
+    const isPocketVisibleEmpty = (px, py) =>
+        Math.hypot(px - bot.x, py - bot.y) <= 420 &&
+        !isInsideSmoke(bot.x, bot.y, 14) &&
+        !isInsideSmoke(px, py, 14) &&
+        !isSegmentObscuredBySmoke(bot.x, bot.y, px, py) &&
+        isPointVisibleToBot(bot, px, py);
+
+    // 1. Keep current latched sweep plan until the target pocket is visually confirmed empty (or reached / timed out)
+    const cur = bot._defuseSweepPlan;
+    if (cur && now < cur.until) {
+        const pocketCleared = isPocketVisibleEmpty(cur.pocket.x, cur.pocket.y);
+        const reachedPocket = Math.hypot(cur.pocket.x - bot.x, cur.pocket.y - bot.y) <= 28;
+        if (pocketCleared || reachedPocket) {
+            markPocketCleared(cur.pocket.x, cur.pocket.y);
+            bot._defuseSweepPlan = null;
+        } else {
+            return { dest: cur.dest, aimTarget: cur.pocket };
+        }
+    }
+
+    // 2. Build all physically valid CT defuse pockets inside C4_DEFUSE_RANGE (including tight behind-box / wall-corner spots)
+    const validPockets = [];
+    for (const r of [34, 54, 72]) {
+        for (let i = 0; i < 16; i++) {
+            const ang = (i * Math.PI) / 8;
+            const px = bombX + Math.cos(ang) * r;
+            const py = bombY + Math.sin(ang) * r;
+            if (checkWallCollision(px, py, 14)) continue;
+            if (!getMapLineOfSight(px, py, bombX, bombY)) continue;
+            if (world.firePatches.some(f => f.life > 0.45 && Math.hypot(f.x - px, f.y - py) < f.radius + 18)) continue;
+            if (!validPockets.some(p => Math.hypot(p.x - px, p.y - py) < 26)) {
+                validPockets.push({ x: px, y: py });
+            }
+        }
+    }
+
+    // Mark any pocket currently inside the bot's vision cone as confirmed empty (Priority 4 already saw no enemy)
+    for (let i = 0; i < validPockets.length; i++) {
+        if (isPocketVisibleEmpty(validPockets[i].x, validPockets[i].y)) {
+            markPocketCleared(validPockets[i].x, validPockets[i].y);
+        }
+    }
+
+    const teammates = (world.livingT || []).filter(t => t && t !== bot && !t.isDead);
+    const pickBestPocket = (ignoreCleared = false) => {
+        let best = null;
+        let bestScore = -Infinity;
+        for (let i = 0; i < validPockets.length; i++) {
+            const p = validPockets[i];
+            if (!ignoreCleared && bot._defuseClearedPockets.some(c => Math.hypot(c.x - p.x, c.y - p.y) < 34)) continue;
+
+            const occludedByWall = !getMapLineOfSight(bot.x, bot.y, p.x, p.y);
+            const occludedBySmoke = isSegmentObscuredBySmoke(bot.x, bot.y, p.x, p.y);
+            const dBot = Math.hypot(p.x - bot.x, p.y - bot.y);
+
+            let score = -dBot * 0.45;
+            if (occludedByWall) score += 320;      // Highest priority: spots behind a box/wall corner that can still touch C4
+            else if (occludedBySmoke) score += 180;
+            if (hasWallCoverNearby(p.x, p.y, 34)) score += 75; // Reward wall/box-hugging defuse corners
+
+            // Split multiple Ts so they wrap opposite sides of a box/pillar instead of checking the same side
+            for (let t = 0; t < teammates.length; t++) {
+                const matePocket = teammates[t]._defuseSweepPlan?.pocket;
+                if (matePocket && Math.hypot(matePocket.x - p.x, matePocket.y - p.y) < 55) {
+                    score -= 240;
+                }
+            }
+
+            if (score > bestScore) {
+                bestScore = score;
+                best = p;
+            }
+        }
+        return best;
+    };
+
+    let chosenPocket = pickBestPocket(false);
+    if (!chosenPocket) {
+        bot._defuseClearedPockets = [];
+        chosenPocket = pickBestPocket(true);
+    }
+    if (!chosenPocket) {
+        return { dest: { x: bombX, y: bombY }, aimTarget: { x: bombX, y: bombY } };
+    }
+
+    // 3. Find the shortest clean wrap-around vantage point that opens direct LOS onto chosenPocket
+    const rad = (bot.radius || TORSO_RADIUS) + 3;
+    const pocketDest = snapToWalkablePos(chosenPocket.x, chosenPocket.y, rad);
+    let bestVantage = pocketDest;
+    let bestVantageScore = Math.hypot(pocketDest.x - bot.x, pocketDest.y - bot.y) * 1.15;
+
+    const toPocketAng = Math.atan2(chosenPocket.y - bot.y, chosenPocket.x - bot.x);
+    for (const vDist of [58, 105, 160]) {
+        for (let i = 0; i < 12; i++) {
+            const ang = normalizeAngle(toPocketAng + Math.PI + (i * Math.PI) / 6);
+            const cand = snapToWalkablePos(chosenPocket.x + Math.cos(ang) * vDist, chosenPocket.y + Math.sin(ang) * vDist, rad);
+            if (checkWallCollision(cand.x, cand.y, rad)) continue;
+            if (isInsideSmoke(cand.x, cand.y, 18) || isSegmentObscuredBySmoke(cand.x, cand.y, chosenPocket.x, chosenPocket.y)) continue;
+            if (!getMapLineOfSight(cand.x, cand.y, chosenPocket.x, chosenPocket.y)) continue;
+            if (world.firePatches.some(f => f.life > 0.45 && Math.hypot(f.x - cand.x, f.y - cand.y) < f.radius + 24)) continue;
+
+            const dBot = Math.hypot(cand.x - bot.x, cand.y - bot.y);
+            const clearDirect = hasBodyClearance(bot.x, bot.y, cand.x, cand.y, bot.radius + 1);
+            const score = dBot * (clearDirect ? 0.92 : 1.22);
+            if (score + 18 < bestVantageScore) {
+                bestVantageScore = score;
+                bestVantage = cand;
+            }
+        }
+    }
+
+    bot._defuseSweepPlan = {
+        pocket: chosenPocket,
+        dest: bestVantage,
+        until: now + 1.65
+    };
+    return { dest: bestVantage, aimTarget: chosenPocket };
+}
 // Returns true if the T can silently shift-walk to checkSpot before a worst-case 5.0s kit defuse finishes
 function canTShiftWalkToCheckDefuse(bot, checkSpot) {
     if (!bot || bot.team !== "T" || !hasActiveDefuseInfoForT(bot)) return false;
@@ -4059,7 +4201,7 @@ function getActiveGazeHoldAngle(bot) {
         }
     }
 
-    if (bot.team === "T" && hasActiveDefuseInfoForT(bot)) {
+    if (bot.team === "T" && hasActiveDefuseInfoForT(bot) && !bot.isDefuseCornerSweeping) {
         const distToBomb = Math.hypot(c4State.plantX - bot.x, c4State.plantY - bot.y);
         if (distToBomb <= 1050) {
             const defuseAge = c4State.isBeingDefused
@@ -4067,14 +4209,25 @@ function getActiveGazeHoldAngle(bot) {
                 : Math.max(0, world.gameTime - (c4State.lastDefuseSoundTime ?? -99));
             const bombScore = 260 - defuseAge * 25 - distToBomb * 0.08;
             if (bombScore > bestClearScore) {
-                bestClearScore = bombScore;
                 const hasBombLOS = getMapLineOfSight(bot.x, bot.y, c4State.plantX, c4State.plantY);
                 const bombApex = !hasBombLOS
                     ? getCornerPeekPrefireTarget(bot, c4State.plantX, c4State.plantY, 0, 0)
                     : null;
-                bestClearCue = bombApex
-                    ? { x: bombApex.x, y: bombApex.y, age: defuseAge, dist: distToBomb, isGunfire: true, isCornerSeam: true, isDefuseCue: true }
-                    : { x: c4State.plantX, y: c4State.plantY, age: defuseAge, dist: distToBomb, isGunfire: true, isDefuseCue: true };
+                const bombContact = (!hasBombLOS && !bombApex)
+                    ? resolveSoundContactPoint(bot, c4State.plantX, c4State.plantY, 0, 0, 1050)
+                    : null;
+
+                // Only override head angle with a real visible line/corner seam — never stare into a solid wall
+                if (hasBombLOS) {
+                    bestClearScore = bombScore;
+                    bestClearCue = { x: c4State.plantX, y: c4State.plantY, age: defuseAge, dist: distToBomb, isGunfire: true, isDefuseCue: true };
+                } else if (bombApex) {
+                    bestClearScore = bombScore;
+                    bestClearCue = { x: bombApex.x, y: bombApex.y, age: defuseAge, dist: distToBomb, isGunfire: true, isCornerSeam: true, isDefuseCue: true };
+                } else if (bombContact) {
+                    bestClearScore = bombScore;
+                    bestClearCue = { x: bombContact.x, y: bombContact.y, age: defuseAge, dist: distToBomb, isGunfire: true, isCornerSeam: true, isDefuseCue: true };
+                }
             }
         }
     }
@@ -7082,8 +7235,9 @@ export function updateBotAI(bot, dt) {
     // Check whether any living CT can still start or finish a defuse before detonation
     const anyCTHasKit = world.livingCT.some(c => c && !c.isDead && c.hasDefuseKit);
     const activeDefuser = c4State.designatedDefuser;
-    const remActiveDefuse = (c4State.isBeingDefused && activeDefuser && !activeDefuser.isDead)
-        ? (1.0 - (c4State.defuseProgress || 0)) * (activeDefuser.hasDefuseKit ? 5.0 : 10.0)
+    const effDefuseDur = anyCTHasKit ? 5.0 : ((activeDefuser && !activeDefuser.isDead && activeDefuser.hasDefuseKit) ? 5.0 : 10.0);
+    const remActiveDefuse = c4State.isBeingDefused
+        ? (1.0 - (c4State.defuseProgress || 0)) * effDefuseDur
         : Infinity;
     const activeDefuseViable = c4State.isBeingDefused && (c4State.timer > remActiveDefuse + 0.15);
     const tLeaveClock = world.livingCT.length === 0 ? 9.5 : (anyCTHasKit ? 4.4 : 8.8);
@@ -8305,11 +8459,11 @@ export function updateBotAI(bot, dt) {
 
     const urgentDefuseContest = bot.team === "T" && c4State.isPlanted && hasActiveDefuseInfoForT(bot) && distToPlantedC4 <= 1050;
 
-    // 5A. T Caller ANTI_DEFUSE Squad Call: break post-plant hiding, throw denial util, swing/pinch & spray smoked defuses
+    // 5A. T Caller ANTI_DEFUSE Squad Call: break post-plant hiding, throw denial util, push through smoke & sweep C4_DEFUSE_RANGE
     if (bot.team === "T" && c4State.isPlanted && !isBombImminent && hasActiveDefuseInfoForT(bot)) {
         const antiDefuseDir = getTCallerDirective(bot);
         if (antiDefuseDir && antiDefuseDir.role?.startsWith("DEFUSE_")) {
-            // Clear passive hiding / overwatch states so no T stays tucked in a corner while CT defuses
+            // Clear passive hiding / smoke-hold states and commit to crossing smoke cleanly
             bot.isPatrolling = false;
             bot.isHoldingCrossfire = false;
             bot.isWallHuggingHold = false;
@@ -8322,20 +8476,23 @@ export function updateBotAI(bot, dt) {
             bot._smokeHitReact = null;
             bot.tacticalOrder = null;
             bot.combatCommitmentTimer = 0;
+            bot.smokePushCommitted = true;
+            bot.smokePushCommitUntil = Math.max(bot.smokePushCommitUntil || 0, world.gameTime + 2.5);
 
             const bombPos = { x: c4State.plantX, y: c4State.plantY };
             const bombAng = Math.atan2(bombPos.y - bot.y, bombPos.x - bot.x);
             const botInSmoke = isInsideSmoke(bot.x, bot.y, 24);
-            const lineToBombSmoked = botInSmoke || isSegmentObscuredBySmoke(bot.x, bot.y, bombPos.x, bombPos.y);
-            const bombSmoked = Boolean(antiDefuseDir.bombSmoked || isInsideSmoke(bombPos.x, bombPos.y, 18));
+            const bombAreaSmoked = Boolean(antiDefuseDir.bombSmoked || isInsideSmoke(bombPos.x, bombPos.y, C4_DEFUSE_RANGE));
+            const lineToBombSmoked = botInSmoke || bombAreaSmoked || isSegmentObscuredBySmoke(bot.x, bot.y, bombPos.x, bombPos.y);
 
-            // Draw weapon immediately if holding knife/grenade; pistol-switch if AWP is dry/bolting up close
+            // Draw weapon immediately; switch AWP to pistol inside/near smoke or when dry/bolting
             const secClip = bot.secondaryKey ? (bot.clips?.[bot.secondaryKey] || 0) : 0;
             if (bot.activeSlot === 3 || bot.activeSlot === 6) {
                 bot.selectSlot(bot.primaryKey ? 1 : (bot.secondaryKey ? 2 : 3));
                 bot.knifeLockTimer = 0;
-            } else if (bot.getEquippedKey() === "AWP" && ((bot.awpBoltTimer || 0) > 0 || bot.getCurrentClip() <= 0) &&
-                secClip > 0 && distToPlantedC4 <= 420) {
+            } else if (bot.getEquippedKey() === "AWP" &&
+                (lineToBombSmoked || (bot.awpBoltTimer || 0) > 0 || bot.getCurrentClip() <= 0) &&
+                secClip > 0 && distToPlantedC4 <= 460) {
                 bot.isScoped = false;
                 bot.selectSlot(2);
             } else if (!bot.isReloading && bot.getCurrentClip() <= 0) {
@@ -8347,7 +8504,7 @@ export function updateBotAI(bot, dt) {
             }
 
             // 1. Throw Molotov / HE onto the bomb first if available and in range
-            if ((antiDefuseDir.role === "DEFUSE_UTIL" || bombSmoked || antiDefuseDir.fullCommit) &&
+            if ((antiDefuseDir.role === "DEFUSE_UTIL" || bombAreaSmoked || antiDefuseDir.fullCommit) &&
                 bot.getEquippedKey() !== "AWP" && tryPostPlantDenial(bot)) {
                 onEvoTAntiDefuseAction(bot, "UTIL_DENY");
                 brakeBot(bot, dt);
@@ -8355,46 +8512,98 @@ export function updateBotAI(bot, dt) {
                 return;
             }
 
-            // 2. Choose check/pinch destination: smoked bomb -> push in & spray; unsmoked -> clear spot outside smoke
+            // 2. Choose destination: smoked bomb/sightline -> push & spray; unsmoked -> clear LOS spot, then wrap hidden corners
             let moveDest = null;
-            if (bombSmoked || (c4State.isBeingDefused && world.gameTime < (bot.defuseBlindPushUntil || 0))) {
-                moveDest = bombPos;
-            } else if (antiDefuseDir.role === "DEFUSE_FLANK") {
-                const flankCorridor = getCTMultiAngleApproachPlan(bot, bombPos, dt);
-                if (flankCorridor && !isInsideSmoke(flankCorridor.dest.x, flankCorridor.dest.y, 24)) {
-                    moveDest = flankCorridor.dest;
+            let pushingBombDirectly = false;
+            let sweepAimTarget = null;
+            bot.isDefuseCornerSweeping = false;
+
+            const hasDirectBombLOS = getMapLineOfSight(bot.x, bot.y, bombPos.x, bombPos.y);
+
+            if (bombAreaSmoked || lineToBombSmoked) {
+                pushingBombDirectly = true;
+                // Fan trailing Ts ±36px laterally around the bomb so they don't collide single-file or block each other's fire
+                const aliveTs = (world.livingT || []).filter(t => t && !t.isDead).sort((a, b) => (a.id || 0) - (b.id || 0));
+                const spreadRank = Math.max(0, aliveTs.indexOf(bot));
+                const spreadSlots = [0, 38, -38, 64, -64];
+                const latOff = spreadSlots[spreadRank % spreadSlots.length];
+                if (latOff !== 0 && distToPlantedC4 > 85) {
+                    const perpAng = bombAng + Math.PI / 2;
+                    const cand = snapToWalkablePos(
+                        bombPos.x + Math.cos(perpAng) * latOff,
+                        bombPos.y + Math.sin(perpAng) * latOff,
+                        bot.radius + 3
+                    );
+                    moveDest = (!checkWallCollision(cand.x, cand.y, bot.radius + 3) && getMapLineOfSight(cand.x, cand.y, bombPos.x, bombPos.y))
+                        ? cand
+                        : bombPos;
                 } else {
-                    const leadBot = (world.livingT || []).find(t => t && t.id === antiDefuseDir.leadId && !t.isDead) || bot;
-                    const flankSpot = findMultiAngleSupportPosition(bot, bombPos.x, bombPos.y, leadBot, antiDefuseDir.flankSide || 1);
-                    moveDest = (flankSpot && !isInsideSmoke(flankSpot.x, flankSpot.y, 24))
-                        ? flankSpot
-                        : findNearestDefuseCheckSpot(bot);
+                    moveDest = bombPos;
                 }
+            } else if (antiDefuseDir.role === "DEFUSE_FLANK") {
+                const leadBot = (world.livingT || []).find(t => t && t.id === antiDefuseDir.leadId && !t.isDead) || bot;
+                const flankSpot = findMultiAngleSupportPosition(bot, bombPos.x, bombPos.y, leadBot, antiDefuseDir.flankSide || 1);
+                const flankClear = flankSpot &&
+                    !isInsideSmoke(flankSpot.x, flankSpot.y, 24) &&
+                    !isSegmentObscuredBySmoke(flankSpot.x, flankSpot.y, bombPos.x, bombPos.y);
+                moveDest = flankClear ? flankSpot : findNearestDefuseCheckSpot(bot);
             } else {
                 moveDest = findNearestDefuseCheckSpot(bot);
             }
 
-            if (!moveDest || (!bombSmoked && isInsideSmoke(moveDest.x, moveDest.y, 24))) {
+            if (!moveDest || (!bombAreaSmoked && isInsideSmoke(moveDest.x, moveDest.y, 24))) {
                 moveDest = bombPos;
+                pushingBombDirectly = true;
+            }
+            if (Math.hypot(moveDest.x - bombPos.x, moveDest.y - bombPos.y) <= 20) {
+                pushingBombDirectly = true;
             }
 
-            // Never freeze blind at a check spot while C4 is still being defused (e.g. CT behind a box or clipped by smoke)
-            if (c4State.isBeingDefused && moveDest !== bombPos && Math.hypot(moveDest.x - bot.x, moveDest.y - bot.y) <= 22 && distToPlantedC4 > 65) {
+            // Deductive corner-hide detection: if the bomb is audibly being defused and we see the empty bomb (or reached our check spot) with NO visible CT,
+            // the CT MUST be tucked behind a wall/box corner within C4_DEFUSE_RANGE -> immediately wrap around cover to clear hidden pockets!
+            const visionCap = bot.getEquippedKey() === "AWP" ? 720 : 450;
+            const watchingEmptyBomb = c4State.isBeingDefused && !lineToBombSmoked && (
+                (hasDirectBombLOS && distToPlantedC4 <= visionCap) ||
+                (!pushingBombDirectly && Math.hypot(moveDest.x - bot.x, moveDest.y - bot.y) <= 28)
+            );
+            if (watchingEmptyBomb) {
                 bot.defuseBlindHoldTimer = (bot.defuseBlindHoldTimer || 0) + dt;
-                if (botInSmoke || bot.defuseBlindHoldTimer >= 0.35) {
-                    bot.defuseBlindPushUntil = world.gameTime + 2.2;
-                    moveDest = bombPos;
+                if (bot.defuseBlindHoldTimer >= 0.15) {
+                    bot.defuseBlindPushUntil = world.gameTime + 3.0;
                 }
-            } else {
+            } else if (!c4State.isBeingDefused) {
                 bot.defuseBlindHoldTimer = 0;
+            }
+
+            const sweepingHiddenCorner = Boolean(
+                c4State.isBeingDefused &&
+                !lineToBombSmoked &&
+                world.gameTime < (bot.defuseBlindPushUntil || 0)
+            );
+            if (sweepingHiddenCorner) {
+                const sweepPlan = findHiddenDefusePocketPlan(bot);
+                if (sweepPlan) {
+                    bot.isDefuseCornerSweeping = true;
+                    moveDest = sweepPlan.dest;
+                    sweepAimTarget = sweepPlan.aimTarget;
+                    pushingBombDirectly = false;
+                    // Unscope / quick-switch to pistol when wrapping tight cover with an AWP
+                    if (bot.getEquippedKey() === "AWP") {
+                        bot.isScoped = false;
+                        if (secClip > 0 && distToPlantedC4 <= 380) {
+                            bot.selectSlot(2);
+                        }
+                    }
+                }
             }
 
             const distToDest = Math.hypot(moveDest.x - bot.x, moveDest.y - bot.y);
 
-            // Shift-walk only if cleanly outside smoke, early in the defuse, and fast enough to beat a 5s kit defuse
-            const useSilentCheck = !bombSmoked &&
+            // Shift-walk only if completely unsmoked, not sweeping a hidden corner, early in defuse, and fast enough to beat a 5s kit
+            const useSilentCheck = !bombAreaSmoked &&
                 !botInSmoke &&
                 !lineToBombSmoked &&
+                !sweepingHiddenCorner &&
                 !antiDefuseDir.fullCommit &&
                 distToDest <= 260 &&
                 canTShiftWalkToCheckDefuse(bot, moveDest);
@@ -8402,49 +8611,124 @@ export function updateBotAI(bot, dt) {
             bot.isCrouching = false;
             bot.spotPeekPreAimUntil = world.gameTime + 0.55;
 
-            const pushingBombDirectly = moveDest === bombPos;
-            const stopDist = pushingBombDirectly ? 58 : 16;
-            const hasDirectBombLOS = getMapLineOfSight(bot.x, bot.y, bombPos.x, bombPos.y);
-            const seamToBomb = !hasDirectBombLOS ? getCornerPeekPrefireTarget(bot, bombPos.x, bombPos.y, 0, 0) : null;
-            const lookAng = hasDirectBombLOS
-                ? bombAng
-                : (seamToBomb
-                    ? Math.atan2(seamToBomb.y - bot.y, seamToBomb.x - bot.x)
-                    : (getForwardCornerPreAimAngle(bot, moveDest.x, moveDest.y) ?? bombAng));
+            const stopDist = pushingBombDirectly ? 30 : 14;
 
             if (distToDest > stopDist) {
-                bot.forwardProgressAngle = Math.atan2(moveDest.y - bot.y, moveDest.x - bot.x);
-                const moveSpd = useSilentCheck ? 115 : 200;
-                steerBotToDestination(bot, moveDest.x, moveDest.y, moveSpd, dt, { stopRadius: Math.min(14, stopDist), autoAim: false });
+                const moveAng = Math.atan2(moveDest.y - bot.y, moveDest.x - bot.x);
+                bot.forwardProgressAngle = moveAng;
+                const moveSpd = useSilentCheck ? 115 : 205;
+
+                // Mini stuck-recovery for Priority 5A (which returns before Priority 6's stuck tracker)
+                bot._p5aStuckTimer = (bot._p5aStuckTimer || 0) + dt;
+                if (bot._p5aStuckX === undefined) {
+                    bot._p5aStuckX = bot.x;
+                    bot._p5aStuckY = bot.y;
+                }
+                let slidOffWall = false;
+                if (bot._p5aStuckTimer >= 0.45) {
+                    if (Math.hypot(bot.x - bot._p5aStuckX, bot.y - bot._p5aStuckY) < 10) {
+                        bot.currentPath = [];
+                        bot.pathRecalcTimer = 0;
+                        if (checkWallCollision(bot.x, bot.y, bot.radius)) ejectFromWall(bot);
+                        const colN = getCollisionNormal(bot.x, bot.y, bot.radius + 6);
+                        if (colN.nx !== 0 || colN.ny !== 0) {
+                            const dot = (-colN.ny * Math.cos(moveAng)) + (colN.nx * Math.sin(moveAng));
+                            const tanAng = Math.atan2(colN.nx * (dot >= 0 ? 1 : -1), -colN.ny * (dot >= 0 ? 1 : -1));
+                            moveBotWithSliding(bot, tanAng, 190, dt, false);
+                            slidOffWall = true;
+                        }
+                    }
+                    bot._p5aStuckTimer = 0;
+                    bot._p5aStuckX = bot.x;
+                    bot._p5aStuckY = bot.y;
+                }
+
+                if (!slidOffWall) {
+                    // When pushing through smoke with unobstructed wall clearance, drive directly so A* smoke costs never stall the bot at the rim
+                    if (pushingBombDirectly && lineToBombSmoked && hasBodyClearance(bot.x, bot.y, moveDest.x, moveDest.y, bot.radius + 2)) {
+                        bot.currentPath = [];
+                        moveBotWithSliding(bot, moveAng, moveSpd, dt, false);
+                    } else {
+                        steerBotToDestination(bot, moveDest.x, moveDest.y, moveSpd, dt, { stopRadius: Math.min(10, stopDist), autoAim: false });
+                    }
+                }
+            } else if (c4State.isBeingDefused) {
+                bot._p5aStuckTimer = 0;
+                // Keep orbiting around the bomb / corner instead of stopping blind while defuse continues
+                const orbitAng = normalizeAngle(bombAng + ((bot.id % 2 === 0 ? 1 : -1) * (Math.PI * 0.55)));
+                if (!checkWallCollision(bot.x + Math.cos(orbitAng) * 26, bot.y + Math.sin(orbitAng) * 26, bot.radius + 2)) {
+                    moveBotWithSliding(bot, orbitAng, 180, dt, false);
+                } else {
+                    brakeBot(bot, dt);
+                }
             } else {
+                bot._p5aStuckTimer = 0;
                 brakeBot(bot, dt);
             }
 
-            // 3. Smoked defuse counter: spray onto the planted C4 while pushing through/out of smoke
-            if ((bombSmoked || lineToBombSmoked) && hasDirectBombLOS && distToPlantedC4 <= 480 && !bot.isReloading && (bot.equipTimer || 0) <= 0) {
+            // Aim at the hidden corner seam / pocket while wrapping cover, or along the actual path — never into a solid wall
+            const nextStepPt = (bot.currentPath && bot.currentPath.length > 0) ? bot.currentPath[0] : moveDest;
+            const pathMoveAng = Math.hypot(nextStepPt.x - bot.x, nextStepPt.y - bot.y) > 12
+                ? Math.atan2(nextStepPt.y - bot.y, nextStepPt.x - bot.x)
+                : bombAng;
+            let lookAng;
+            if (sweepAimTarget) {
+                const seesPocket = getMapLineOfSight(bot.x, bot.y, sweepAimTarget.x, sweepAimTarget.y);
+                const pocketSeam = !seesPocket ? getCornerPeekPrefireTarget(bot, sweepAimTarget.x, sweepAimTarget.y, 0, 0) : null;
+                lookAng = seesPocket
+                    ? Math.atan2(sweepAimTarget.y - bot.y, sweepAimTarget.x - bot.x)
+                    : (pocketSeam
+                        ? Math.atan2(pocketSeam.y - bot.y, pocketSeam.x - bot.x)
+                        : (getForwardCornerPreAimAngle(bot, moveDest.x, moveDest.y) ?? pathMoveAng));
+            } else {
+                const seamToBomb = !hasDirectBombLOS ? getCornerPeekPrefireTarget(bot, bombPos.x, bombPos.y, 0, 0) : null;
+                lookAng = hasDirectBombLOS
+                    ? bombAng
+                    : (seamToBomb
+                        ? Math.atan2(seamToBomb.y - bot.y, seamToBomb.x - bot.x)
+                        : (getForwardCornerPreAimAngle(bot, moveDest.x, moveDest.y) ?? pathMoveAng));
+            }
+
+            // 3. Smoked defuse counter: sweep the full 75px C4_DEFUSE_RANGE circle while closing in through smoke
+            if (lineToBombSmoked && hasDirectBombLOS && distToPlantedC4 <= 720 && !bot.isReloading && (bot.equipTimer || 0) <= 0) {
                 const wep = bot.getWeapon?.();
                 const isAWP = bot.getEquippedKey() === "AWP";
                 const canSprayBomb = wep && wep.category !== "knife" && wep.category !== "grenade" && wep.category !== "c4" &&
-                    (!isAWP || bombSmoked) &&
-                    bot.getCurrentClip() > (isAWP ? 0 : 2);
+                    bot.getCurrentClip() > 0;
                 const allyInLine = (world.livingT || []).some(m => {
                     if (!m || m === bot || m.isDead) return false;
                     const dMate = Math.hypot(m.x - bot.x, m.y - bot.y);
-                    return dMate < distToPlantedC4 && Math.abs(normalizeAngle(Math.atan2(m.y - bot.y, m.x - bot.x) - bombAng)) < 0.22;
+                    return dMate < distToPlantedC4 && Math.abs(normalizeAngle(Math.atan2(m.y - bot.y, m.x - bot.x) - bombAng)) < 0.13;
                 });
 
                 if (canSprayBomb && !allyInLine) {
-                    const sweepRad = isAWP ? 0 : Math.sin(world.gameTime * 6.5 + (bot.id || 1)) * 0.085;
-                    const sprayAng = normalizeAngle(bombAng + sweepRad);
-                    const aimX = bot.x + Math.cos(sprayAng) * distToPlantedC4;
-                    const aimY = bot.y + Math.sin(sprayAng) * distToPlantedC4;
-                    bot.angle = smoothRotateBotAngle(bot, sprayAng, 14.5, dt, 13.0, true);
-                    if (isAWP) {
+                    const sweepPhase = world.gameTime * 6.2 + (bot.id || 1) * 1.7;
+                    const perpAng = bombAng + Math.PI / 2;
+                    const latOff = Math.sin(sweepPhase) * (isAWP ? 42 : 66);
+                    const depthOff = Math.cos(sweepPhase * 0.73) * (isAWP ? 18 : 26);
+                    let rawAimX = bombPos.x + Math.cos(perpAng) * latOff + Math.cos(bombAng) * depthOff;
+                    let rawAimY = bombPos.y + Math.sin(perpAng) * latOff + Math.sin(bombAng) * depthOff;
+                    const offBombDist = Math.hypot(rawAimX - bombPos.x, rawAimY - bombPos.y);
+                    if (offBombDist > C4_DEFUSE_RANGE) {
+                        const sc = C4_DEFUSE_RANGE / offBombDist;
+                        rawAimX = bombPos.x + (rawAimX - bombPos.x) * sc;
+                        rawAimY = bombPos.y + (rawAimY - bombPos.y) * sc;
+                    }
+                    const aimX = (!checkWallCollision(rawAimX, rawAimY, 4) && getMapLineOfSight(bot.x, bot.y, rawAimX, rawAimY))
+                        ? rawAimX
+                        : bombPos.x;
+                    const aimY = (!checkWallCollision(rawAimX, rawAimY, 4) && getMapLineOfSight(bot.x, bot.y, rawAimX, rawAimY))
+                        ? rawAimY
+                        : bombPos.y;
+                    const sprayAng = Math.atan2(aimY - bot.y, aimX - bot.x);
+
+                    bot.angle = smoothRotateBotAngle(bot, sprayAng, 15.0, dt, 14.0, true);
+                    if (isAWP && distToPlantedC4 > 220) {
                         bot.isScoped = true;
                         bot.scopeLevel = 1;
                         brakeBot(bot, dt);
                     }
-                    if (Math.abs(normalizeAngle(sprayAng - bot.angle)) < (isAWP ? 0.10 : 0.22)) {
+                    if (Math.abs(normalizeAngle(sprayAng - bot.angle)) < (isAWP ? 0.12 : 0.28)) {
                         bot.isPrefiringProbe = true;
                         performAttack(bot, aimX, aimY, false);
                         bot.isPrefiringProbe = false;
@@ -8712,6 +8996,7 @@ export function updateBotAI(bot, dt) {
     bot.isPostPlantSupportSwing = false;
     bot.isKitingRetreat = false;
     bot.isDefuseBlindPush = false;
+    bot.isDefuseCornerSweeping = false;
     bot.isTDefaultHolding = false;
 
     // Detect fresh kill -> trigger immediate 48px Anti-Trade off-angle sidestep while pre-aiming the kill angle
@@ -9527,17 +9812,26 @@ export function updateBotAI(bot, dt) {
                 }
                 const adState = bot.tAntiDefuseState;
                 if (isCriticalTimer) adState.mode = 'COMMIT';
-
-                const blindPushLatched = Boolean(
+const blindPushLatched = Boolean(
                     c4State.isBeingDefused &&
-                    distToPlantedC4 > 75 &&
                     world.gameTime < (bot.defuseBlindPushUntil || 0)
                 );
 
                 if (blindPushLatched) {
+                    const sweepPlan = findHiddenDefusePocketPlan(bot);
                     bot.isDefuseBlindPush = true;
+                    bot.isDefuseCornerSweeping = true;
                     bot.isSilentWalking = false;
-                    destinationPos = { x: c4State.plantX, y: c4State.plantY };
+                    destinationPos = sweepPlan?.dest || { x: c4State.plantX, y: c4State.plantY };
+                    if (sweepPlan?.aimTarget) {
+                        const seesPkt = getMapLineOfSight(bot.x, bot.y, sweepPlan.aimTarget.x, sweepPlan.aimTarget.y);
+                        const pktSeam = !seesPkt ? getCornerPeekPrefireTarget(bot, sweepPlan.aimTarget.x, sweepPlan.aimTarget.y, 0, 0) : null;
+                        desiredLookAngle = seesPkt
+                            ? Math.atan2(sweepPlan.aimTarget.y - bot.y, sweepPlan.aimTarget.x - bot.x)
+                            : (pktSeam
+                                ? Math.atan2(pktSeam.y - bot.y, pktSeam.x - bot.x)
+                                : (getForwardCornerPreAimAngle(bot, destinationPos.x, destinationPos.y) ?? desiredLookAngle));
+                    }
                     wantsToHoldPosition = false;
                 } else if (adState.mode === 'SCARE_PEEK' && !bombIsSmoked) {
                     if (adState.tuckUntil > world.gameTime) {
@@ -9593,12 +9887,14 @@ export function updateBotAI(bot, dt) {
                         bot.defuseBlindHoldTimer = 0;
                     }
 
-                    if (c4State.isBeingDefused && bot.defuseBlindHoldTimer >= 0.45 && distToPlantedC4 > 75) {
-                        bot.defuseBlindPushUntil = world.gameTime + 2.2;
+                    if (c4State.isBeingDefused && bot.defuseBlindHoldTimer >= 0.15) {
+                        const sweepPlan = findHiddenDefusePocketPlan(bot);
+                        bot.defuseBlindPushUntil = world.gameTime + 3.0;
                         bot._defuseCheckCache = null;
                         bot.isDefuseBlindPush = true;
+                        bot.isDefuseCornerSweeping = true;
                         bot.isSilentWalking = false;
-                        destinationPos = { x: c4State.plantX, y: c4State.plantY };
+                        destinationPos = sweepPlan?.dest || { x: c4State.plantX, y: c4State.plantY };
                         wantsToHoldPosition = false;
                     } else if (bot.getEquippedKey() === "AWP") {
                         destinationPos = { x: bot.x, y: bot.y };
@@ -13050,7 +13346,7 @@ const canPushThroughSmoke = (isPrePlantTSmokeEval || (isCTPrePlantDefender && !i
      const bhSmokeAlive = world.smokeClouds.some(c =>
          c.life > 0.45 && Math.hypot(c.x - bh.clusterX, c.y - bh.clusterY) <= (bh.clusterRadius + 75)
      );
-     if (!bhSmokeAlive || world.gameTime >= bh.until || (!bh.forceHold && canPushThroughSmoke) || isActivelyDefusingOrPlanting || isBombImminent) {
+     if (!bhSmokeAlive || world.gameTime >= bh.until || (!bh.forceHold && canPushThroughSmoke) || isActivelyDefusingOrPlanting || tContestingActiveDefuse || isBombImminent) {
         if (bh.forceHold && world.gameTime >= bh.until) {
             if (isCTPrePlantDefender || (bot.team === "T" && c4State.isPlanted && !tContestingActiveDefuse)) {
                 // Passive defenders stay out of the smoke and re-pick a clean dry pocket
