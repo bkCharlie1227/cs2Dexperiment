@@ -1575,6 +1575,11 @@ function gatherCTCollectorReports() {
 
 export function updateCTCallerSystem() {
     if (world.gameMode === "PRACTICE" || matchState.roundPhase !== "COMBAT") return;
+    const callerLevel = getDifficultyConfig().callerLevel ?? "FULL";
+    if (callerLevel === "NONE") {
+        world.ctCallerState = null;
+        return;
+    }
 
     const ctBots = (world.livingCT || []).filter(c => c && c.isBot && !c.isDead);
     if (ctBots.length === 0) {
@@ -1681,6 +1686,20 @@ export function updateCTCallerSystem() {
                 }
             }
             st.directives = nextDirs;
+            return;
+        }
+
+        if (callerLevel === "BASIC") {
+            st.activeCall = {
+                type: "RETAKE_SYNC",
+                targetSite: plantSite,
+                focusPos: bombPos,
+                enemyCount: aliveTs,
+                c4Confirmed: true,
+                startedAt: st.activeCall.type === "RETAKE_SYNC" ? st.activeCall.startedAt : world.gameTime,
+                lockUntil: 0
+            };
+            st.directives = {};
             return;
         }
 
@@ -1886,7 +1905,9 @@ export function updateCTCallerSystem() {
     const hasIncomingHelp = offSiteBots.length > 0;
 
     let callType = "LOCAL_REINFORCE";
-    if (isHeavyOrC4) {
+    if (callerLevel === "BASIC") {
+        callType = isHeavyOrC4 ? "FULL_ROTATE" : "LOCAL_REINFORCE";
+    } else if (isHeavyOrC4) {
         if (anchorOutnumbered && hasIncomingHelp && !friendlyFlashPopping) {
             callType = "STALL_AND_COLLAPSE";
         } else if (backupArrivedNearFocus || friendlyFlashPopping) {
@@ -2179,6 +2200,11 @@ function gatherTCollectorReports() {
 
 export function updateTCallerSystem() {
     if (world.gameMode === "PRACTICE" || matchState.roundPhase !== "COMBAT") return;
+    const callerLevel = getDifficultyConfig().callerLevel ?? "FULL";
+    if (callerLevel === "NONE") {
+        world.tCallerState = null;
+        return;
+    }
 
     const tBots = (world.livingT || []).filter(t => t && t.isBot && !t.isDead);
     if (tBots.length === 0) {
@@ -2333,6 +2359,19 @@ export function updateTCallerSystem() {
             return;
         }
         st.defuseCallStart = null;
+
+        if (callerLevel === "BASIC") {
+            st.activeCall = {
+                type: "POST_PLANT_HOLD",
+                targetSite: plantSite,
+                markedPos: markedList[0] ? { x: markedList[0].x, y: markedList[0].y } : null,
+                sector: markedList[0]?.sector || null,
+                startedAt: st.activeCall.type === "POST_PLANT_HOLD" ? st.activeCall.startedAt : world.gameTime,
+                lockUntil: 0
+            };
+            st.directives = {};
+            return;
+        }
 
         // Evaluate live CT retake threats approaching the planted bombsite
         const siteThreat = markedList.find(m =>
@@ -2694,7 +2733,7 @@ export function updateTCallerSystem() {
     const prevCall = st.activeCall;
     const lockActive = world.gameTime < (prevCall.lockUntil || 0);
 
-    if (primaryMark && tBots.length >= 2 && !isTSquadOccupyingSite(curTargetSite)) {
+    if (callerLevel === "FULL" && primaryMark && tBots.length >= 2 && !isTSquadOccupyingSite(curTargetSite)) {
         const focusPos = { x: primaryMark.x, y: primaryMark.y };
         const enemyCount = Math.max(1, sectors[primaryMark.sector]?.count || 1);
         const callerArch = st.callerRef.archetype || "SUPPORT";
@@ -3312,8 +3351,8 @@ export function updateCTRetakeMacro(dt) {
     );
     const anyContactWhileStaged = stagedCount >= 1 && ctBots.some(b => Boolean(b.targetEnemy));
 
-    // Instant release valves: solo CT, bomb-clock floor, or live contact immediately flips to simultaneous SWING
-    if (world.livingCT.length <= 1 || c4State.timer <= minRequiredClock || anyBotInActiveSiteDuel || anyContactWhileStaged) {
+    // Instant release valves: solo CT, Easy mode, bomb-clock floor, or live contact immediately flips to SWING
+    if (world.livingCT.length <= 1 || (getDifficultyConfig().callerLevel ?? "FULL") === "NONE" || c4State.timer <= minRequiredClock || anyBotInActiveSiteDuel || anyContactWhileStaged) {
         ctPincerState.phase = "SWING";
         ctPincerState.breachInitiated = true;
         return;
@@ -3916,8 +3955,9 @@ export function evaluateCTDefuseTactic(bot, closestEnemy, priorityEnemy) {
 
     const isSoloCTClutch = world.livingCT.length === 1;
 
-    // 6. Fake-Defuse Quota & Reactive Cover Bait (tuned by CT Defuse mutation when in DOOM)
-    if (isDefuser && aliveEnemies >= 1) {
+    // 6. Fake-Defuse Quota & Reactive Cover Bait (disabled on Easy; capped on Hard)
+    const diffCfgDefuse = getDifficultyConfig();
+    if (isDefuser && aliveEnemies >= 1 && diffCfgDefuse.allowFakeBombTactics !== false) {
         if (bot.fakeDefuseBaitUntil && world.gameTime < bot.fakeDefuseBaitUntil) {
             return "HOLD_FAKE_BAIT";
         }
@@ -3925,7 +3965,7 @@ export function evaluateCTDefuseTactic(bot, closestEnemy, priorityEnemy) {
             bot.fakeDefusesRemaining = 1;
         }
         const rawFakes = bot.fakeDefusesRemaining !== undefined ? bot.fakeDefusesRemaining : 0;
-        let effectiveFakeCap = retakeCfg ? retakeCfg.fakeDefuseCap : rawFakes;
+        let effectiveFakeCap = Math.min(diffCfgDefuse.maxFakeDefuses ?? 2, retakeCfg ? retakeCfg.fakeDefuseCap : rawFakes);
         if (ctDefuseGenes) {
             effectiveFakeCap = Math.min(effectiveFakeCap, ctDefuseGenes.fakeCountCap ?? effectiveFakeCap);
         }
@@ -4128,8 +4168,8 @@ export function solveBotUtilityThrow(bot, wepKey, desiredX, desiredY, maxError =
         if (bestSolution && bestSolution.error <= 28) break;
     }
 
-    // Use wall-bank reflections when the target is behind cover or no direct throw landed cleanly
-    if (!hasDirectTargetLOS || !bestSolution || bestSolution.error > 42) {
+    // Use wall-bank reflections when the target is behind cover or no direct throw landed cleanly (Expert+)
+    if ((getDifficultyConfig().allowWallBankUtil ?? true) && (!hasDirectTargetLOS || !bestSolution || bestSolution.error > 42)) {
         const bankAngles = getWallBankCandidateAngles(bot, desiredX, desiredY);
         for (let b = 0; b < bankAngles.length; b++) {
             evaluateAngle(bankAngles[b], true, 24);
@@ -6330,7 +6370,8 @@ export function tryExecuteTacticalUtility(bot, dt, closestEnemy) {
     if ((bot.blindTimer || 0) > 0.65) return false;
     if (isNearSpawn(bot.x, bot.y)) return false;
     if (bot.executePhase === "PLANT_LOCK") return false;
-    if (world.gameTime - (bot.lastUtilityThrowTime || -99) < 1.65) return false;
+    const diffUtilCfg = getDifficultyConfig();
+    if (world.gameTime - (bot.lastUtilityThrowTime || -99) < (1.65 * (diffUtilCfg.utilityCooldownMult ?? 1.0))) return false;
     if (!bot.hasSmoke && !bot.hasHE && !bot.hasFlash && !bot.hasMolotov) return false;
     if (!closestEnemy && hasUrgentCloseAudioThreat(bot, 320, 0.95)) return false;
 
@@ -6354,7 +6395,7 @@ export function tryExecuteTacticalUtility(bot, dt, closestEnemy) {
         return true;
     }
 
-    const visibleSpark = getVisibleSmokeFireSpark(bot);
+    const visibleSpark = (diffUtilCfg.allowSmokeSparkPunish ?? true) ? getVisibleSmokeFireSpark(bot) : null;
     if (visibleSpark && trySmokeSparkContainmentUtility(bot, visibleSpark)) {
         return true;
     }
@@ -8869,6 +8910,13 @@ function hasNearbyCornerToHug(bot) {
 }
 
 function resolveFancyOpenFootwork(bot, aimAngle, distToTarget, activeTarget, isRunAndGunWep, isFinishable, teammatesBehindInChoke, dt) {
+    if (getDifficultyConfig().allowFancyFootwork === false) {
+        return {
+            moveAngle: normalizeAngle(aimAngle + (bot.counterStrafeDir || 1) * (Math.PI / 2)),
+            speed: 165,
+            wantsCrouchDip: false
+        };
+    }
     const now = world.gameTime;
     const pressAdvantage = isRunAndGunWep || isFinishable || bot.archetype === "ENTRY" || (activeTarget && activeTarget.health <= 48);
     const wantKite = ((bot.health || 100) < 62 || distToTarget < 215) && !teammatesBehindInChoke;
