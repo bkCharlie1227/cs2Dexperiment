@@ -6230,8 +6230,11 @@ export function tryExecuteTacticalUtility(bot, dt, closestEnemy) {
         if (isAWP && hasDirectSight) return false;
 
         if (!hasDirectSight) {
-            // Never blind-throw grenades at muffled footsteps behind walls
+            // Never blind-throw grenades at muffled footsteps or distant AWP shots behind walls
             if (!closestEnemy && (soundType === "footstep" || soundType === "ripple")) {
+                return false;
+            }
+            if (Math.hypot(rawThreatX - bot.x, rawThreatY - bot.y) > 900) {
                 return false;
             }
             const cornerTarget = getCornerTossTarget(bot, rawThreatX, rawThreatY);
@@ -7424,6 +7427,12 @@ export function deployAntiAWPFlash(bot, threatX, threatY) {
 export function tryCounterAWPUtility(bot, awpPos, isSelfProtection = false) {
     if (!bot || bot.isDead || !awpPos || bot.pendingUtilityThrow) return false;
     if (world.gameTime < (bot._antiAWPCheckUntil || 0)) return false;
+    if (world._antiAWPFrameTick !== world.gameTime) {
+        world._antiAWPFrameTick = world.gameTime;
+        world._antiAWPFrameCount = 0;
+    }
+    if ((world._antiAWPFrameCount || 0) >= 1) return false;
+    world._antiAWPFrameCount++;
     if (isNearSpawn(bot.x, bot.y)) return false;
     if (bot.executePhase === "PLANT_LOCK") return false;
     if (bot.getEquippedKey() === "AWP") return false;
@@ -7794,9 +7803,11 @@ function snapCoverPointToWall(x, y, radius, threatX, threatY, hugGap = 1.8) {
 
     let bestWallAng = null;
     let bestWallDist = 140;
-    for (let a = 0; a < Math.PI * 2; a += Math.PI / 16) {
-        for (let d = 1; d <= bestWallDist; d += 2) {
-            if (checkWallCollision(x + Math.cos(a) * d, y + Math.sin(a) * d, radius)) {
+    for (let a = 0; a < Math.PI * 2; a += Math.PI / 8) {
+        const ca = Math.cos(a);
+        const sa = Math.sin(a);
+        for (let d = 8; d <= bestWallDist; d += 8) {
+            if (checkWallCollision(x + ca * d, y + sa * d, radius)) {
                 if (d < bestWallDist) {
                     bestWallDist = d;
                     bestWallAng = a;
@@ -7808,14 +7819,20 @@ function snapCoverPointToWall(x, y, radius, threatX, threatY, hugGap = 1.8) {
 
     if (bestWallAng === null) return null;
 
-    let hugged = { x, y };
-    for (let step = 1; step <= bestWallDist; step += 1) {
-        const tx = x + Math.cos(bestWallAng) * step;
-        const ty = y + Math.sin(bestWallAng) * step;
-        if (checkWallCollision(tx, ty, radius + safeGap)) break;
-        hugged = { x: tx, y: ty };
+    const ca = Math.cos(bestWallAng);
+    const sa = Math.sin(bestWallAng);
+    let lo = 0;
+    let hi = bestWallDist;
+    for (let iter = 0; iter < 5; iter++) {
+        const mid = (lo + hi) * 0.5;
+        if (checkWallCollision(x + ca * mid, y + sa * mid, radius + safeGap)) {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
     }
 
+    const hugged = { x: x + ca * lo, y: y + sa * lo };
     if (getLineOfSight(hugged.x, hugged.y, threatX, threatY)) return null;
     return hugged;
 }
@@ -7825,41 +7842,43 @@ export function findTacticalCover(bot, threatX, threatY) {
     let bestCover = null;
     let minDist = Infinity;
 
-    // 1. Check nearby tactical corners and snap 1.8 px tight against their adjacent wall
+    // 1. Pick the closest hidden tactical corner first (skip wall-hugging until we pick the winner)
     for (let i = 0; i < TACTICAL_CORNERS.length; i++) {
         const c = TACTICAL_CORNERS[i];
         const d = Math.hypot(c.x - bot.x, c.y - bot.y);
-        if (d >= 340 || !hasBodyClearance(bot.x, bot.y, c.x, c.y, rad)) continue;
+        if (d >= 340 || d >= minDist) continue;
+        if (!hasBodyClearance(bot.x, bot.y, c.x, c.y, rad)) continue;
         if (getLineOfSight(c.x, c.y, threatX, threatY)) continue;
 
-        const hugged = snapCoverPointToWall(c.x, c.y, rad, threatX, threatY, 1.8) || { x: c.x, y: c.y };
-        const hugDist = Math.hypot(hugged.x - bot.x, hugged.y - bot.y);
-        if (hugDist < minDist && hasBodyClearance(bot.x, bot.y, hugged.x, hugged.y, rad)) {
-            minDist = hugDist;
-            bestCover = hugged;
-        }
+        minDist = d;
+        bestCover = { x: c.x, y: c.y };
     }
 
-    // 2. Actively scan local walls/pillars within 240 px and hug 1.8 px behind cover
+    // 2. Scan local walls/pillars within 240 px only for closer cover
     for (let a = 0; a < Math.PI * 2; a += Math.PI / 8) {
+        const ca = Math.cos(a);
+        const sa = Math.sin(a);
         for (let step = 45; step <= 240; step += 45) {
-            const sx = Math.max(60, Math.min(MAP.width - 60, bot.x + Math.cos(a) * step));
-            const sy = Math.max(60, Math.min(MAP.height - 60, bot.y + Math.sin(a) * step));
+            if (step >= minDist) break;
+            const sx = Math.max(60, Math.min(MAP.width - 60, bot.x + ca * step));
+            const sy = Math.max(60, Math.min(MAP.height - 60, bot.y + sa * step));
             if (checkWallCollision(sx, sy, rad + 2)) break;
             if (!hasBodyClearance(bot.x, bot.y, sx, sy, rad)) break;
             if (getLineOfSight(sx, sy, threatX, threatY)) continue;
 
-            const hugged = snapCoverPointToWall(sx, sy, rad, threatX, threatY, 1.8) || { x: sx, y: sy };
-            const hugDist = Math.hypot(hugged.x - bot.x, hugged.y - bot.y);
-            if (hugDist < minDist && hasBodyClearance(bot.x, bot.y, hugged.x, hugged.y, rad)) {
-                minDist = hugDist;
-                bestCover = hugged;
-            }
+            minDist = step;
+            bestCover = { x: sx, y: sy };
             break;
         }
     }
 
-    if (bestCover) return bestCover;
+    if (bestCover) {
+        const hugged = snapCoverPointToWall(bestCover.x, bestCover.y, rad, threatX, threatY, 1.8);
+        if (hugged && hasBodyClearance(bot.x, bot.y, hugged.x, hugged.y, rad)) {
+            return hugged;
+        }
+        return bestCover;
+    }
 
     const awayAngle = Math.atan2(bot.y - threatY, bot.x - threatX);
     const fbX = bot.x + Math.cos(awayAngle) * 70;
@@ -8311,6 +8330,70 @@ export function hasAWPScopeLineClearance(bot, aimAngle = null) {
     return clearDist >= minClearDist;
 }
 
+// Verifies the actual weapon barrel (not just body center) has an unobstructed shot to (targetX, targetY)
+export function hasBotMuzzleShotClearance(bot, targetX, targetY) {
+    if (!bot || !Number.isFinite(targetX) || !Number.isFinite(targetY)) return false;
+
+    // Point-blank enemies inside barrel length: fall back to body-center LOS so they aren't behind the muzzle
+    const centerDist = Math.hypot(targetX - bot.x, targetY - bot.y);
+    if (centerDist <= 58) {
+        return getMapLineOfSight(bot.x, bot.y, targetX, targetY);
+    }
+
+    const wepKey = bot.getEquippedKey ? bot.getEquippedKey() : null;
+    const muzzleChecks = wepKey === "DUALIES"
+        ? [getWeaponMuzzleWorldPos(bot, "left", true), getWeaponMuzzleWorldPos(bot, "right", true)]
+        : [getWeaponMuzzleWorldPos(bot, null, true)];
+
+    for (let i = 0; i < muzzleChecks.length; i++) {
+        const m = muzzleChecks[i];
+        if (!m) continue;
+        if (checkWallCollision(m.x, m.y, 2.5)) return false;
+        if (!getMapLineOfSight(bot.x, bot.y, m.x, m.y)) return false;
+        if (!getMapLineOfSight(m.x, m.y, targetX, targetY)) return false;
+    }
+    return true;
+}
+
+// Finds the shortest lateral/step-back direction that pulls a wall-blocked gun barrel past the corner edge
+export function getMuzzleUnblockStrafeAngle(bot, targetX, targetY) {
+    if (!bot || !Number.isFinite(targetX) || !Number.isFinite(targetY)) return null;
+
+    const aimAng = Math.atan2(targetY - bot.y, targetX - bot.x);
+    const muzzle = getWeaponMuzzleWorldPos(bot, null, true);
+    const offX = muzzle.x - bot.x;
+    const offY = muzzle.y - bot.y;
+    const rad = (bot.radius || TORSO_RADIUS) + 2;
+
+    // Try stepping left first (pulls right-mounted +6px barrels clear fastest), then right, then slight step-back
+    const candidateDirs = [
+        normalizeAngle(aimAng - Math.PI / 2),
+        normalizeAngle(aimAng + Math.PI / 2),
+        normalizeAngle(aimAng - Math.PI * 0.68),
+        normalizeAngle(aimAng + Math.PI * 0.68),
+        normalizeAngle(aimAng + Math.PI)
+    ];
+
+    for (const stepDist of [20, 34]) {
+        for (let i = 0; i < candidateDirs.length; i++) {
+            const dir = candidateDirs[i];
+            const nx = bot.x + Math.cos(dir) * stepDist;
+            const ny = bot.y + Math.sin(dir) * stepDist;
+            if (checkWallCollision(nx, ny, rad)) continue;
+            if (!hasBodyClearance(bot.x, bot.y, nx, ny, bot.radius + 1)) continue;
+
+            const mx = nx + offX;
+            const my = ny + offY;
+            if (checkWallCollision(mx, my, 2.5)) continue;
+            if (!getMapLineOfSight(nx, ny, mx, my)) continue;
+            if (getMapLineOfSight(mx, my, targetX, targetY)) {
+                return dir;
+            }
+        }
+    }
+    return null;
+}
+
 export function executeAWPTactics(bot, dt, activeTarget, aimAngle, distToTarget, aimPoint = null) {
     const hasLOS = activeTarget ? getLineOfSight(bot.x, bot.y, activeTarget.x, activeTarget.y) : false;
     const fireTargetX = aimPoint ? aimPoint.x : (activeTarget ? activeTarget.x : bot.x + Math.cos(aimAngle) * 300);
@@ -8469,9 +8552,17 @@ export function executeAWPTactics(bot, dt, activeTarget, aimAngle, distToTarget,
             bot.selectSlot(2);
             return false;
         }
-        if (alignedDiff < 0.18) {
+        const hasCloseMuzzleClear = hasBotMuzzleShotClearance(bot, fireTargetX, fireTargetY);
+        if (alignedDiff < 0.18 && hasCloseMuzzleClear) {
             brakeBot(bot, dt);
             performAttack(bot, fireTargetX, fireTargetY, false);
+        } else if (!hasCloseMuzzleClear) {
+            const unblockAng = getMuzzleUnblockStrafeAngle(bot, fireTargetX, fireTargetY);
+            if (unblockAng !== null) {
+                moveBotWithSliding(bot, unblockAng, 180, dt, false);
+            } else {
+                brakeBot(bot, dt);
+            }
         } else {
             const kiteAng = normalizeAngle(aimAngle + ((bot.counterStrafeDir || 1) * (Math.PI * 0.62)));
             if (!checkWallCollision(bot.x + Math.cos(kiteAng) * 26, bot.y + Math.sin(kiteAng) * 26, bot.radius)) {
@@ -8511,11 +8602,21 @@ export function executeAWPTactics(bot, dt, activeTarget, aimAngle, distToTarget,
             return true;
         }
 
+        const hasMuzzleClear = hasBotMuzzleShotClearance(bot, fireTargetX, fireTargetY);
+        if (!hasMuzzleClear) {
+            const unblockAng = getMuzzleUnblockStrafeAngle(bot, fireTargetX, fireTargetY);
+            if (unblockAng !== null) {
+                bot.isScoped = false;
+                moveBotWithSliding(bot, unblockAng, 165, dt, false);
+                return true;
+            }
+        }
+
         bot.isScoped = true;
         bot.scopeLevel = (awpEvoCfg?.scopeZoomPref >= 2 && distToTarget >= 460) ? 2 : 1;
         brakeBot(bot, dt);
 
-        if (alignedDiff < 0.11 && !bot.isMoving) {
+        if (alignedDiff < 0.11 && !bot.isMoving && hasMuzzleClear) {
             performAttack(bot, fireTargetX, fireTargetY, false);
         }
         return true;
@@ -8908,12 +9009,12 @@ export function executeBotGunplay(bot, activeTarget, aimPoint, distToTarget, dt,
             ? (c4State.plantSite === "A" ? MAP.siteB.safeSpot : MAP.siteA.safeSpot)
             : (c4State.plantSite === "A" ? { x: 1450, y: 1080 } : { x: 1810, y: 1140 });
 
-        steerBotToDestination(bot, moveDest.x, moveDest.y, 200, dt, { stopRadius: 18, autoAim: false });
-        if ((bot.equipTimer || 0) <= 0 && alignedDiff < 0.18) {
-            performAttack(bot, aimPoint.x, aimPoint.y, false);
+            steerBotToDestination(bot, moveDest.x, moveDest.y, 200, dt, { stopRadius: 18, autoAim: false });
+            if ((bot.equipTimer || 0) <= 0 && alignedDiff < 0.18 && hasBotMuzzleShotClearance(bot, aimPoint.x, aimPoint.y)) {
+                performAttack(bot, aimPoint.x, aimPoint.y, false);
+            }
+            return;
         }
-        return;
-    }
 
     // C4 carrier fights with normal gunplay discipline alongside teammates
 
@@ -8939,7 +9040,7 @@ export function executeBotGunplay(bot, activeTarget, aimPoint, distToTarget, dt,
             if (Math.hypot(bot.lowClipCoverSpot.x - bot.x, bot.lowClipCoverSpot.y - bot.y) > 18) {
                 bot.isCrouching = false;
                 steerBotToDestination(bot, bot.lowClipCoverSpot.x, bot.lowClipCoverSpot.y, 195, dt, { stopRadius: 14, autoAim: false });
-                if ((bot.equipTimer || 0) <= 0 && !isFlickSettling && alignedDiff < 0.16) {
+                if ((bot.equipTimer || 0) <= 0 && !isFlickSettling && alignedDiff < 0.16 && hasBotMuzzleShotClearance(bot, aimPoint.x, aimPoint.y)) {
                     performAttack(bot, aimPoint.x, aimPoint.y, false);
                 }
                 return;
@@ -9085,7 +9186,8 @@ export function executeBotGunplay(bot, activeTarget, aimPoint, distToTarget, dt,
 
             const burstLimit = isAutoSprayGun ? (mc.isMulti ? 8 : 5) : (isDeagle ? 2 : 3);
             const deagleReady = !isDeagle || (world.gameTime - (bot.lastShotTime || -99)) >= 0.85;
-            if ((bot.equipTimer || 0) <= 0 && !isFlickSettling && deagleReady && (bot.shotsFired || 0) < burstLimit && alignedDiff < 0.18) {
+            if ((bot.equipTimer || 0) <= 0 && !isFlickSettling && deagleReady && (bot.shotsFired || 0) < burstLimit && alignedDiff < 0.18 &&
+                hasBotMuzzleShotClearance(bot, aimPoint.x, aimPoint.y)) {
                 performAttack(bot, aimPoint.x, aimPoint.y, false);
             }
 
@@ -9153,12 +9255,19 @@ export function executeBotGunplay(bot, activeTarget, aimPoint, distToTarget, dt,
             }
 
             const hasRepeekLOS = getMapLineOfSight(bot.x, bot.y, activeTarget.x, activeTarget.y);
-            if (hasRepeekLOS) {
+            const hasRepeekMuzzle = hasRepeekLOS && hasBotMuzzleShotClearance(bot, aimPoint.x, aimPoint.y);
+            if (hasRepeekLOS && !hasRepeekMuzzle && alignedDiff < 0.35) {
+                const unblockAng = getMuzzleUnblockStrafeAngle(bot, aimPoint.x, aimPoint.y);
+                if (unblockAng !== null) {
+                    moveBotWithSliding(bot, unblockAng, 180, dt, false);
+                }
+            }
+            if (hasRepeekMuzzle) {
                 mc.exposedTimer = (mc.exposedTimer || 0) + dt;
             }
 
             const deagleReady = !isDeagle || (world.gameTime - (bot.lastShotTime || -99)) >= 0.85;
-            if (hasRepeekLOS && (bot.equipTimer || 0) <= 0 && deagleReady && alignedDiff < 0.16) {
+            if (hasRepeekMuzzle && (bot.equipTimer || 0) <= 0 && deagleReady && alignedDiff < 0.16) {
                 performAttack(bot, aimPoint.x, aimPoint.y, false);
             }
 
@@ -9252,17 +9361,29 @@ export function executeBotGunplay(bot, activeTarget, aimPoint, distToTarget, dt,
         world.gameTime < bot.utilityCoverRetreat.expiresAt &&
         Math.hypot(bot.utilityCoverRetreat.x - bot.x, bot.utilityCoverRetreat.y - bot.y) > 18;
 
-    if (activeUtilRetreat) {
-        bot.isCrouching = false;
-        steerBotToDestination(bot, bot.utilityCoverRetreat.x, bot.utilityCoverRetreat.y, 185, dt, { stopRadius: 12, autoAim: false });
-        const deagleReadyToTap = !isDeagle || distToTarget <= 195 || (world.gameTime - (bot.lastShotTime || -99)) >= 0.92;
-        if ((bot.equipTimer || 0) <= 0 && !isFlickSettling && deagleReadyToTap && alignedDiff < 0.16) {
-            performAttack(bot, aimPoint.x, aimPoint.y, false);
-        }
-        return;
-    }
+        const hasMuzzleClear = hasBotMuzzleShotClearance(bot, aimPoint.x, aimPoint.y);
 
-    if (bot.combatCadenceState === "STRAFE") {
+        if (activeUtilRetreat) {
+            bot.isCrouching = false;
+            steerBotToDestination(bot, bot.utilityCoverRetreat.x, bot.utilityCoverRetreat.y, 185, dt, { stopRadius: 12, autoAim: false });
+            const deagleReadyToTap = !isDeagle || distToTarget <= 195 || (world.gameTime - (bot.lastShotTime || -99)) >= 0.92;
+            if ((bot.equipTimer || 0) <= 0 && !isFlickSettling && deagleReadyToTap && alignedDiff < 0.16 && hasMuzzleClear) {
+                performAttack(bot, aimPoint.x, aimPoint.y, false);
+            }
+            return;
+        }
+    
+        if (!hasMuzzleClear && alignedDiff < 0.35 && getMapLineOfSight(bot.x, bot.y, activeTarget.x, activeTarget.y)) {
+            const unblockAng = getMuzzleUnblockStrafeAngle(bot, aimPoint.x, aimPoint.y);
+            if (unblockAng !== null) {
+                bot.isCrouching = false;
+                bot.isSilentWalking = false;
+                moveBotWithSliding(bot, unblockAng, 180, dt, false);
+                return;
+            }
+        }
+    
+        if (bot.combatCadenceState === "STRAFE") {
         bot.isCrouching = false;
         bot.isSilentWalking = false;
 
@@ -9309,7 +9430,7 @@ export function executeBotGunplay(bot, activeTarget, aimPoint, distToTarget, dt,
         if (fancyMove && fancyMove.wantsCrouchDip) {
             bot.isCrouching = true;
             brakeBot(bot, dt);
-            if (!threwUtilityNow && (bot.equipTimer || 0) <= 0 && !isFlickSettling && alignedDiff < 0.16) {
+            if (!threwUtilityNow && (bot.equipTimer || 0) <= 0 && !isFlickSettling && alignedDiff < 0.16 && hasMuzzleClear) {
                 performAttack(bot, aimPoint.x, aimPoint.y, false);
             }
         } else {
@@ -9354,7 +9475,7 @@ export function executeBotGunplay(bot, activeTarget, aimPoint, distToTarget, dt,
 
             if (!threwUtilityNow) {
                 const allowMovingMultiSpray = multiCtx.isMultiEnemy && isAutoSprayGun && (bot.shotsFired || 0) < 8;
-                if ((bot.equipTimer || 0) <= 0 && (distToTarget < 210 || isRunAndGunWep || allowMovingMultiSpray) && alignedDiff < 0.16) {
+                if ((bot.equipTimer || 0) <= 0 && (distToTarget < 210 || isRunAndGunWep || allowMovingMultiSpray) && alignedDiff < 0.16 && hasMuzzleClear) {
                     performAttack(bot, aimPoint.x, aimPoint.y, false);
                 }
             }
@@ -9406,7 +9527,7 @@ export function executeBotGunplay(bot, activeTarget, aimPoint, distToTarget, dt,
         if (!threwUtilityNow) {
             const deagleReadyToTap = !isDeagle || distToTarget <= 195 || (world.gameTime - (bot.lastShotTime || -99)) >= 0.92;
             const fireAlignTol = isDeagle ? 0.11 : 0.14;
-            if ((bot.equipTimer || 0) <= 0 && !isFlickSettling && deagleReadyToTap && alignedDiff < fireAlignTol) {
+            if ((bot.equipTimer || 0) <= 0 && !isFlickSettling && deagleReadyToTap && alignedDiff < fireAlignTol && hasMuzzleClear) {
                 performAttack(bot, aimPoint.x, aimPoint.y, false);
             }
         }
