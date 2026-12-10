@@ -874,10 +874,13 @@ function assignAntiAWPPinchOrders(team, aliveBots, scheduler) {
     // If the AWPer is tucked in a tight single-lane choke (like A Short), DO NOT dry-chase single-file or freeze in place:
     // throw a quick blocking smoke/flash only if a valid trajectory exists, then keep rotating/advancing
     if (team === "T" && !pinchEval.isOpenMultiAngle) {
-        const canThrowNow = (utilLead.hasSmoke || utilLead.hasFlash) &&
-            (world.gameTime - (utilLead.lastAntiAWPUtilTime || -99)) >= 6.0 &&
-            (Boolean(utilLead.hasSmoke && solveBotUtilityThrow(utilLead, "SMOKE", deducedAWP.x, deducedAWP.y, 135)) ||
-             Boolean(utilLead.hasFlash && solveBotUtilityThrow(utilLead, "FLASH", deducedAWP.x, deducedAWP.y, 135)));
+        let canThrowNow = false;
+        if ((utilLead.hasSmoke || utilLead.hasFlash) &&
+            (world.gameTime - (utilLead.lastAntiAWPUtilTime || -99)) >= 6.0) {
+            utilLead.lastAntiAWPUtilTime = world.gameTime;
+            canThrowNow = Boolean(utilLead.hasSmoke && solveBotUtilityThrow(utilLead, "SMOKE", deducedAWP.x, deducedAWP.y, 135)) ||
+                Boolean(utilLead.hasFlash && solveBotUtilityThrow(utilLead, "FLASH", deducedAWP.x, deducedAWP.y, 135));
+        }
 
         if (canThrowNow) {
             scheduler.setOrder(utilLead, {
@@ -3728,7 +3731,7 @@ export function solveBotUtilityThrow(bot, wepKey, desiredX, desiredY, maxError =
         world._utilSolveTick = world.gameTime;
         world._utilSolveCount = 0;
     }
-    if ((world._utilSolveCount || 0) >= 8) return null;
+    if ((world._utilSolveCount || 0) >= 3) return null;
     world._utilSolveCount++;
 
     const baseAngle = Math.atan2(desiredY - bot.y, desiredX - bot.x);
@@ -7420,11 +7423,13 @@ export function deployAntiAWPFlash(bot, threatX, threatY) {
 
 export function tryCounterAWPUtility(bot, awpPos, isSelfProtection = false) {
     if (!bot || bot.isDead || !awpPos || bot.pendingUtilityThrow) return false;
+    if (world.gameTime < (bot._antiAWPCheckUntil || 0)) return false;
     if (isNearSpawn(bot.x, bot.y)) return false;
     if (bot.executePhase === "PLANT_LOCK") return false;
     if (bot.getEquippedKey() === "AWP") return false;
     if (world.gameTime - (bot.lastUtilityThrowTime || 0) < 1.0) return false;
     if (!bot.hasFlash && !bot.hasMolotov && !bot.hasHE && !bot.hasSmoke) return false;
+    bot._antiAWPCheckUntil = world.gameTime + 0.55 + rnd() * 0.25;
 
     const dist = Math.hypot(awpPos.x - bot.x, awpPos.y - bot.y);
     const maxAWPRange = bot.hasSmoke ? 1650 : 850;
