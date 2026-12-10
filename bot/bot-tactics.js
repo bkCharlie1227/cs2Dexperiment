@@ -7332,6 +7332,8 @@ export function evaluateAdaptiveTStrategy() {
     if ((world.tAvoidNodes.retreatsThisRound || 0) >= 3) return;
     if (world.gameTime - (world.lastTRotationTime || -99) < 5.5) return;
     if (isTSquadOccupyingSite(currentTargetSite) || isTSquadOccupyingSite()) return;
+    if (world.tCallerState?.round === matchState.roundNumber &&
+        world.tCallerState.activeCall?.type === "COVER_CARRIER_PLANT") return;
 
     const aliveTs = world.livingT.filter(t => t && !t.isDead);
     const allCTs = [world.player, ...(world.bots || [])].filter(e => e && e.team === "CT");
