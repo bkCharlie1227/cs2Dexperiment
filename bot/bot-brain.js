@@ -1061,6 +1061,7 @@ function getDefenseADStrafeDest(bot, anchorPos, watchAngle, dt, strafeRadius = 3
     const rightX = Math.cos(watchAngle + Math.PI / 2);
     const rightY = Math.sin(watchAngle + Math.PI / 2);
 
+    const allies = (bot.team === "CT" ? world.livingCT : world.livingT).filter(m => m && m !== bot && !m.isDead);
     const anchorAlreadyHidden = keepHiddenFromPos
         ? !getMapLineOfSight(anchorPos.x, anchorPos.y, keepHiddenFromPos.x, keepHiddenFromPos.y)
         : false;
@@ -1077,6 +1078,12 @@ function getDefenseADStrafeDest(bot, anchorPos, watchAngle, dt, strafeRadius = 3
         }
         if (isInsideSmoke(cx, cy, 26)) {
             return null;
+        }
+        for (let a = 0; a < allies.length; a++) {
+            const ally = allies[a];
+            const dNow = Math.hypot(bot.x - ally.x, bot.y - ally.y);
+            const dStep = Math.hypot(cx - ally.x, cy - ally.y);
+            if (dStep < 78 && dStep < dNow) return null;
         }
         if (anchorAlreadyHidden && getMapLineOfSight(cx, cy, keepHiddenFromPos.x, keepHiddenFromPos.y)) {
             return null;
@@ -1313,8 +1320,19 @@ function findKiteBackCoverSpot(bot, threatPos, siteKey) {
         if (siteKey === "B" && bot.team === "T" && cand.y >= 1650) score += 55;
 
         for (let a = 0; a < allies.length; a++) {
-            const dAlly = Math.hypot(cand.x - allies[a].x, cand.y - allies[a].y);
-            if (dAlly < 135) score -= (135 - dAlly) * 3.0;
+            const ally = allies[a];
+            const dAlly = Math.hypot(cand.x - ally.x, cand.y - ally.y);
+            if (dAlly < 145) score -= (145 - dAlly) * 3.2;
+            const allyAnchor = ally.kiteBaitState?.anchor || ally._claimedMoveDest;
+            if (allyAnchor) {
+                const dClaim = Math.hypot(cand.x - allyAnchor.x, cand.y - allyAnchor.y);
+                if (dClaim < 165) score -= 420 + (165 - dClaim) * 2.5;
+                const candAng = Math.atan2(cand.y - threatPos.y, cand.x - threatPos.x);
+                const allyAng = Math.atan2(allyAnchor.y - threatPos.y, allyAnchor.x - threatPos.x);
+                if (Math.abs(normalizeAngle(candAng - allyAng)) >= 0.55) {
+                    score += 95;
+                }
+            }
         }
 
         if (score > bestScore) {
@@ -1827,6 +1845,9 @@ function getAllyHoldAnchor(ally) {
     if (ally.dynamicDefensePos) {
         return { x: ally.dynamicDefensePos.x, y: ally.dynamicDefensePos.y, id: ally.dynamicDefensePos.spotId, laneGroup: null };
     }
+    if (ally._claimedMoveDest) {
+        return { x: ally._claimedMoveDest.x, y: ally._claimedMoveDest.y, id: null, laneGroup: null };
+    }
     return { x: ally.x, y: ally.y, id: null, laneGroup: null };
 }
 
@@ -2140,11 +2161,13 @@ function updateAreaControlZone(bot, zoneKey, dt, zoneTable = AREA_CONTROL_ZONES)
                     const allyPocket = ally.areaControlState.pocket;
                     const distinctLaneGroups = p.laneGroup && allyPocket.laneGroup && p.laneGroup !== allyPocket.laneGroup;
                     if (distinctLaneGroups) {
-                        score += 35;
+                        score += 55;
+                    } else if (p.laneGroup && allyPocket.laneGroup && p.laneGroup === allyPocket.laneGroup) {
+                        score -= 360;
                     } else {
                         const allyWatchAng = Math.atan2(allyPocket.watchY - allyPocket.y, allyPocket.watchX - allyPocket.x);
-                        if (Math.abs(normalizeAngle(pWatchAng - allyWatchAng)) < 0.52) {
-                            score -= 165;
+                        if (Math.abs(normalizeAngle(pWatchAng - allyWatchAng)) < 0.58) {
+                            score -= 220;
                         }
                     }
                 }
@@ -10630,7 +10653,10 @@ const blindPushLatched = Boolean(
                 desiredLookAngle = pinchCross.lookAngle;
                 wantsToHoldPosition = false;
             } else {
-                destinationPos = findMultiAngleSupportPosition(bot, focus.x, focus.y, bot, (bot.id % 2 === 0 ? 1 : -1));
+                const pinchMate = (bot.team === "CT" ? world.livingCT : world.livingT)
+                    .filter(m => m && m !== bot && !m.isDead)
+                    .sort((a, b) => Math.hypot(focus.x - a.x, focus.y - a.y) - Math.hypot(focus.x - b.x, focus.y - b.y))[0] || bot;
+                destinationPos = findMultiAngleSupportPosition(bot, focus.x, focus.y, pinchMate, (bot.id % 2 === 0 ? 1 : -1));
                 desiredLookAngle = Math.atan2(focus.y - bot.y, focus.x - bot.x);
             }
         } else if (role === "COLLAPSE_HELP" && focus) {
@@ -10656,10 +10682,13 @@ const blindPushLatched = Boolean(
                 wantsToHoldPosition = colApproach.hold;
                 bot.isHoldingCrossfire = colApproach.hold;
             } else {
-                const colCross = findCrossfireSupportAngle(bot, focus, null);
+                const colMate = (bot.team === "CT" ? world.livingCT : world.livingT)
+                    .filter(m => m && m !== bot && !m.isDead)
+                    .sort((a, b) => Math.hypot(focus.x - a.x, focus.y - a.y) - Math.hypot(focus.x - b.x, focus.y - b.y))[0] || bot;
+                const colCross = findCrossfireSupportAngle(bot, focus, colMate !== bot ? colMate : null);
                 const rawCol = colCross
                     ? { x: colCross.x, y: colCross.y }
-                    : findMultiAngleSupportPosition(bot, focus.x, focus.y, bot, (bot.id % 2 === 0 ? 1 : -1));
+                    : findMultiAngleSupportPosition(bot, focus.x, focus.y, colMate, (bot.id % 2 === 0 ? 1 : -1));
                 destinationPos = snapToWallHugPos(rawCol.x, rawCol.y, bot.radius, 1.8);
                 desiredLookAngle = colCross
                     ? colCross.lookAngle
@@ -13547,6 +13576,8 @@ const canPushThroughSmoke = (isPrePlantTSmokeEval || (isCTPrePlantDefender && !i
             bot.isADPeeking = true;
         }
     }
+
+    bot._claimedMoveDest = destinationPos ? { x: destinationPos.x, y: destinationPos.y } : null;
 
     // =====================================================================
     // UNIVERSAL PRE-ANGLE 90° CORNER WALK-OUT (BOTH CT & T — ZERO TURNING WHILE EXPOSED)
