@@ -1163,6 +1163,12 @@ function getActiveTSuperDeadArea() {
 }
 
 function assignTSuperDeadAreaOrders(aliveBots, scheduler) {
+    const activeTCallType = world.tCallerState?.round === matchState.roundNumber
+        ? world.tCallerState.activeCall?.type
+        : null;
+    if (["COVER_CARRIER_PLANT", "AWP_ATTACK", "AWP_PREVENT", "STALL_AND_COLLAPSE", "PINCH_NOW", "RETREAT_AND_PIVOT"].includes(activeTCallType)) {
+        return false;
+    }
     const deadArea = getActiveTSuperDeadArea();
     if (!deadArea) return;
 
@@ -7766,8 +7772,12 @@ export function evaluateAdaptiveTStrategy() {
     if ((world.tAvoidNodes.retreatsThisRound || 0) >= 3) return;
     if (world.gameTime - (world.lastTRotationTime || -99) < 5.5) return;
     if (isTSquadOccupyingSite(currentTargetSite) || isTSquadOccupyingSite()) return;
-    if (world.tCallerState?.round === matchState.roundNumber &&
-        world.tCallerState.activeCall?.type === "COVER_CARRIER_PLANT") return;
+    const lockedTCall = world.tCallerState?.round === matchState.roundNumber
+        ? world.tCallerState.activeCall?.type
+        : null;
+    if (["COVER_CARRIER_PLANT", "AWP_ATTACK", "AWP_PREVENT", "STALL_AND_COLLAPSE", "PINCH_NOW", "RETREAT_AND_PIVOT"].includes(lockedTCall)) {
+        return;
+    }
 
     const aliveTs = world.livingT.filter(t => t && !t.isDead);
     const allCTs = [world.player, ...(world.bots || [])].filter(e => e && e.team === "CT");
@@ -8410,9 +8420,32 @@ function snapCoverPointToWall(x, y, radius, threatX, threatY, hugGap = 1.8) {
     return hugged;
 }
 
+function isBotInTwinEngageContext(bot, threatPos = null) {
+    if (!bot) return false;
+    const callerRole = bot.team === "CT"
+        ? getCTCallerDirective(bot)?.role
+        : getTCallerDirective(bot)?.role;
+    if (callerRole === "PINCH_SWING" ||
+        callerRole === "COLLAPSE_HELP" ||
+        callerRole === "AWP_ATTACK_PINCH" ||
+        callerRole === "PROTECT_CARRIER" ||
+        callerRole?.startsWith("DEFUSE_")) {
+        return true;
+    }
+    if (bot.tradeTarget && !bot.tradeTarget.isDead && (bot.tradeTimer || 0) > 0) return true;
+    if (bot.targetEnemy && !bot.targetEnemy.isDead) return true;
+    if (threatPos && Math.hypot(threatPos.x - bot.x, threatPos.y - bot.y) <= 420) return true;
+    return false;
+}
+
 export function findTacticalCover(bot, threatX, threatY) {
     const rad = bot.radius || TORSO_RADIUS;
     const teammates = (bot.team === "CT" ? world.livingCT : world.livingT).filter(m => m && m !== bot && !m.isDead);
+    const twinEngage = isBotInTwinEngageContext(bot, { x: threatX, y: threatY });
+    const softBodyRad = twinEngage ? 68 : 125;
+    const softClaimRad = twinEngage ? 76 : 140;
+    const softPenaltyScale = twinEngage ? 2.2 : 4.4;
+
     let bestCover = null;
     let bestScore = -Infinity;
 
@@ -8421,11 +8454,14 @@ export function findTacticalCover(bot, threatX, threatY) {
         for (let i = 0; i < teammates.length; i++) {
             const mate = teammates[i];
             const dBody = Math.hypot(cx - mate.x, cy - mate.y);
-            if (dBody < 120) score -= (120 - dBody) * 4.5;
+            if (dBody < 46) score -= 500; // Avoid literal body overlap only
+            else if (dBody < softBodyRad) score -= (softBodyRad - dBody) * softPenaltyScale;
+
             const claim = mate.kiteBaitState?.anchor || mate._claimedMoveDest;
             if (claim) {
                 const dClaim = Math.hypot(cx - claim.x, cy - claim.y);
-                if (dClaim < 135) score -= (135 - dClaim) * 4.5;
+                if (dClaim < 46) score -= 420;
+                else if (dClaim < softClaimRad) score -= (softClaimRad - dClaim) * softPenaltyScale;
             }
         }
         if (score > bestScore) {
@@ -8434,7 +8470,7 @@ export function findTacticalCover(bot, threatX, threatY) {
         }
     };
 
-    // 1. Score all hidden tactical corners within 340 px (penalizing corners already claimed by teammates)
+    // 1. Score hidden tactical corners within 340 px
     for (let i = 0; i < TACTICAL_CORNERS.length; i++) {
         const c = TACTICAL_CORNERS[i];
         const d = Math.hypot(c.x - bot.x, c.y - bot.y);
@@ -8445,7 +8481,7 @@ export function findTacticalCover(bot, threatX, threatY) {
         scoreCoverCandidate(c.x, c.y, d, 24);
     }
 
-    // 2. Scan local walls/pillars within 240 px for uncrowded cover
+    // 2. Scan local walls/pillars within 240 px
     for (let a = 0; a < Math.PI * 2; a += Math.PI / 8) {
         const ca = Math.cos(a);
         const sa = Math.sin(a);
@@ -8485,6 +8521,7 @@ export function findCrossfireSupportAngle(bot, enemyPos, allyPos) {
     }
 
     const teammates = (bot.team === "CT" ? world.livingCT : world.livingT).filter(m => m && !m.isDead);
+    const twinEngage = isBotInTwinEngageContext(bot, enemyPos);
     let effectiveAllyPos = allyPos;
     if (!effectiveAllyPos) {
         const nearestEngagingMate = teammates
@@ -8546,16 +8583,22 @@ export function findCrossfireSupportAngle(bot, enemyPos, allyPos) {
         // Must have direct line-of-sight to the deduced enemy shooter
         if (!getMapLineOfSight(cand.x, cand.y, enemyPos.x, enemyPos.y)) return;
 
-        // Never run onto the ally's position or claimed destination
+        // Hard-reject only literal body overlap (< 48px); use soft scoring so tight-choke twin-engages still join the fight
         const distToAlly = Math.hypot(cand.x - allyRef.x, cand.y - allyRef.y);
-        if (effectiveAllyPos && distToAlly < 145) return;
+        if (effectiveAllyPos && distToAlly < 48) return;
 
-        // Crossfire angular separation relative to the enemy (reward 35°-125° pinch spread)
+        // Crossfire angular separation relative to the enemy (strongly prefer >= 32° spread, but allow twin-peek if no wider angle exists)
         const enemyToCandAng = Math.atan2(cand.y - enemyPos.y, cand.x - enemyPos.x);
         const crossfireArc = Math.abs(normalizeAngle(enemyToCandAng - enemyToAllyAng));
-        if (effectiveAllyPos && crossfireArc < (28 * Math.PI / 180)) return;
+
         let score = baseBonus;
-        score += Math.min(130, crossfireArc * 95);
+        score += Math.min(155, crossfireArc * 115);
+        if (effectiveAllyPos && distToAlly < 140) {
+            score -= (140 - distToAlly) * (twinEngage ? 1.4 : 3.0);
+        }
+        if (effectiveAllyPos && crossfireArc < (28 * Math.PI / 180)) {
+            score -= twinEngage ? 65 : 165;
+        }
         score -= Math.hypot(cand.x - bot.x, cand.y - bot.y) * 0.22;
 
         // Strong reward for wall cover adjacent to the holding spot
@@ -8567,21 +8610,27 @@ export function findCrossfireSupportAngle(bot, enemyPos, allyPos) {
             }
         }
 
-        // Penalize stacking near any other teammate, their crossfire plan, or their active movement destination
+        // Prefer uncrowded angles (using live position + claimed destination) without hard-locking out twin-engages
+        const stackRad = twinEngage ? 95 : 148;
+        const claimPen = twinEngage ? 135 : 310;
         for (let i = 0; i < teammates.length; i++) {
             const mate = teammates[i];
             if (mate === bot) continue;
             const dMate = Math.hypot(cand.x - mate.x, cand.y - mate.y);
-            if (dMate < 145) score -= (145 - dMate) * 3.5;
+            if (dMate < 48) score -= 450;
+            else if (dMate < stackRad) score -= (stackRad - dMate) * (twinEngage ? 1.8 : 3.4);
+
             const matePlan = mate.cachedCrossfirePlan;
             if (matePlan && world.gameTime < matePlan.until) {
                 const dPlan = Math.hypot(cand.x - matePlan.x, cand.y - matePlan.y);
-                if (dPlan < 165) score -= 340;
+                if (dPlan < 52) score -= 340;
+                else if (dPlan < stackRad + 15) score -= claimPen;
             }
             const mateClaim = mate._claimedMoveDest;
             if (mateClaim) {
                 const dClaim = Math.hypot(cand.x - mateClaim.x, cand.y - mateClaim.y);
-                if (dClaim < 165) score -= 340;
+                if (dClaim < 52) score -= 340;
+                else if (dClaim < stackRad + 15) score -= claimPen;
             }
         }
 
@@ -8676,14 +8725,21 @@ export function findMultiAngleSupportPosition(bot, threatX, threatY, teammate, f
             if (checkWallCollision(worldPt.x, worldPt.y, bot.radius + 6)) continue;
             if (!getMapLineOfSight(worldPt.x, worldPt.y, threatX, threatY)) continue;
 
+            const twinSwing = isBotInTwinEngageContext(bot, { x: threatX, y: threatY });
+            const desiredGap = twinSwing ? 92 : 135;
             let score = -Math.abs(offset) * 30 - Math.hypot(worldPt.x - bot.x, worldPt.y - bot.y) * 0.08;
             for (let i = 0; i < teammates.length; i++) {
                 const ally = teammates[i];
                 if (ally === bot) continue;
                 const dAlly = Math.hypot(worldPt.x - ally.x, worldPt.y - ally.y);
-                if (dAlly < 130) score -= (130 - dAlly) * 4.0;
-                if (ally.cachedSupportPos && Math.hypot(worldPt.x - ally.cachedSupportPos.x, worldPt.y - ally.cachedSupportPos.y) < 125) {
-                    score -= 220;
+                if (dAlly < 48) score -= 480;
+                else if (dAlly < desiredGap) score -= (desiredGap - dAlly) * (twinSwing ? 2.0 : 3.8);
+
+                const allyClaim = ally.cachedSupportPos || ally._claimedMoveDest;
+                if (allyClaim) {
+                    const dClaim = Math.hypot(worldPt.x - allyClaim.x, worldPt.y - allyClaim.y);
+                    if (dClaim < 48) score -= 380;
+                    else if (dClaim < desiredGap) score -= twinSwing ? 130 : 250;
                 }
             }
 
