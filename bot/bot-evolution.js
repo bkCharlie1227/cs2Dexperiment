@@ -2400,8 +2400,8 @@ export function getDiscoveredZonePockets(bot, refX, refY, maxDist = 520, limit =
             peekY: sp.y,
             watchX,
             watchY,
-            laneGroup: 'EVO_DISCOVERED',
-            weight: 30 + Math.round((sp.fitness || 0.5) * 14)
+            laneGroup: `EVO_DISCOVERED_${sp.id}`,
+            weight: 22 + Math.round((sp.fitness || 0.5) * 10)
         };
     });
 }
@@ -3564,8 +3564,20 @@ export function shouldBotHoldOutsideSmoke(bot, smokeCluster, opts = {}) {
         trappedInsideSmoke = false
     } = opts;
 
-    // Never block committed pushers, flashes, or active plants/defuses from crossing smoke
-    if (isFriendlyOrCleared || hasFlashThroughSmoke || tContestingActiveDefuse ||
+    // Never block committed pushers, active Caller swings, flashes, or active plants/defuses from crossing smoke
+    const callerRole = bot.team === 'CT'
+        ? (world.ctCallerState?.round === matchState.roundNumber ? world.ctCallerState.directives?.[bot.id]?.role : null)
+        : (world.tCallerState?.round === matchState.roundNumber ? world.tCallerState.directives?.[bot.id]?.role : null);
+    const callerCommitting = Boolean(
+        callerRole === 'PINCH_SWING' ||
+        callerRole === 'COLLAPSE_HELP' ||
+        callerRole === 'PROTECT_CARRIER' ||
+        callerRole === 'COVER_DEFUSER' ||
+        callerRole === 'PINCH_T_THREAT' ||
+        callerRole === 'POST_PLANT_TRADE' ||
+        callerRole?.startsWith('DEFUSE_')
+    );
+    if (callerCommitting || isFriendlyOrCleared || hasFlashThroughSmoke || tContestingActiveDefuse ||
         isActivelyDefusingOrPlanting || trappedInsideSmoke || bot.smokePushCommitted) {
         return false;
     }
