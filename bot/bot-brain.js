@@ -1332,8 +1332,8 @@ function findKiteBackCoverSpot(bot, threatPos, siteKey) {
             if (allyAnchor) {
                 const dClaim = Math.hypot(cand.x - allyAnchor.x, cand.y - allyAnchor.y);
                 if (dClaim < 165) score -= 420 + (165 - dClaim) * 2.5;
-                const candAng = Math.atan2(cand.y - threatPos.y, cand.x - threatPos.x);
-                const allyAng = Math.atan2(allyAnchor.y - threatPos.y, allyAnchor.x - threatPos.x);
+                const candAng = Math.atan2(cand.y - enemyPos.y, cand.x - enemyPos.x);
+                const allyAng = Math.atan2(allyAnchor.y - enemyPos.y, allyAnchor.x - enemyPos.x);
                 if (Math.abs(normalizeAngle(candAng - allyAng)) >= 0.55) {
                     score += 95;
                 }
