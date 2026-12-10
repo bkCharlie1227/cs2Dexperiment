@@ -451,10 +451,12 @@ function findNearestDefuseCheckSpot(bot) {
         f.life > 0.5 && Math.hypot(f.x - x, f.y - y) < (f.radius + 28)
     );
 
-    // Already in valid unsmoked sightline & vision range -> check right from current spot
+    // Already in valid unsmoked sightline & vision range (and cleanly outside any smoke rim) -> check from here
     const curDistToBomb = Math.hypot(bombX - bot.x, bombY - bot.y);
-    const curLineSmoked = isSegmentObscuredBySmoke(bot.x, bot.y, bombX, bombY);
+    const botInSmokeNow = isInsideSmoke(bot.x, bot.y, 24);
+    const curLineSmoked = botInSmokeNow || isSegmentObscuredBySmoke(bot.x, bot.y, bombX, bombY);
     if (!bombSmoked &&
+        !botInSmokeNow &&
         curDistToBomb <= maxCheckDist &&
         getMapLineOfSight(bot.x, bot.y, bombX, bombY) &&
         !curLineSmoked &&
@@ -495,6 +497,21 @@ function findNearestDefuseCheckSpot(bot) {
         }
     }
 
+    // 2B. If the T bot is currently inside smoke, sample clean exit points well outside the rim toward the bomb
+    if (botInSmokeNow) {
+        const enclosingCloud = (world.smokeClouds || []).find(c =>
+            c && c.life > 0.35 && Math.hypot(bot.x - c.x, bot.y - c.y) <= ((c.radius || 210) + 28)
+        );
+        if (enclosingCloud) {
+            const exitDist = (enclosingCloud.radius || 210) + (bot.radius || TORSO_RADIUS) + 38;
+            const cloudToBombAng = Math.atan2(bombY - enclosingCloud.y, bombX - enclosingCloud.x);
+            for (const off of [0, 0.45, -0.45, 0.90, -0.90, 1.35, -1.35]) {
+                const ang = normalizeAngle(cloudToBombAng + off);
+                pushCand(enclosingCloud.x + Math.cos(ang) * exitDist, enclosingCloud.y + Math.sin(ang) * exitDist);
+            }
+        }
+    }
+
     // 3. Site patrol points, post-plant peek angles & nearby tactical corners
     const patrolPts = SITE_PATROL_POINTS[siteKey] || [];
     for (let i = 0; i < patrolPts.length; i++) pushCand(patrolPts[i].x, patrolPts[i].y);
@@ -515,10 +532,12 @@ function findNearestDefuseCheckSpot(bot) {
     let bestWalkDist = Infinity;
     for (let i = 0; i < candidates.length; i++) {
         const c = candidates[i];
+        // Never stop inside or on the rim of a smoke cloud — pick a clear spot outside smoke, or fall back to pushing the bomb
+        if (isInsideSmoke(c.x, c.y, 24)) continue;
+        if (!bombSmoked && isSegmentObscuredBySmoke(c.x, c.y, bombX, bombY)) continue;
         const rawDist = Math.hypot(c.x - bot.x, c.y - bot.y);
         const clearLine = hasBodyClearance(bot.x, bot.y, c.x, c.y, bot.radius);
-        const lineSmoked = !bombSmoked && isSegmentObscuredBySmoke(c.x, c.y, bombX, bombY);
-        const estWalkDist = rawDist * (clearLine ? 1.0 : 1.28) + (lineSmoked ? 420 : 0);
+        const estWalkDist = rawDist * (clearLine ? 1.0 : 1.28);
         if (estWalkDist < bestWalkDist) {
             bestWalkDist = estWalkDist;
             bestSpot = c;
@@ -2006,6 +2025,16 @@ function updateAreaControlZone(bot, zoneKey, dt, zoneTable = AREA_CONTROL_ZONES)
             if (world.firePatches.some(f => f.life > 0.5 && Math.hypot(f.x - snapped.x, f.y - snapped.y) < f.radius + 55)) {
                 score -= 500;
             }
+            if (bot.longRangeAvoidThreat && world.gameTime < bot.longRangeAvoidThreat.until) {
+                const lrt = bot.longRangeAvoidThreat;
+                const spotExposed = getMapLineOfSight(snapped.x, snapped.y, lrt.x, lrt.y) &&
+                    !isSegmentObscuredBySmoke(snapped.x, snapped.y, lrt.x, lrt.y);
+                const peekExposed = p.peekX !== undefined &&
+                    getMapLineOfSight(p.peekX, p.peekY, lrt.x, lrt.y) &&
+                    !isSegmentObscuredBySmoke(p.peekX, p.peekY, lrt.x, lrt.y);
+                if (spotExposed) score -= 360;
+                else if (peekExposed) score -= 180;
+            }
             // Never pick a pocket sitting inside or hugging the rim of a smoke cloud
             if (isInsideSmoke(snapped.x, snapped.y, 28)) {
                 score -= 520;
@@ -2071,12 +2100,21 @@ function updateAreaControlZone(bot, zoneKey, dt, zoneTable = AREA_CONTROL_ZONES)
         )
     );
 
+    const pocketExposedToLongFire = Boolean(
+        bot.areaControlState?.pocket &&
+        bot.longRangeAvoidThreat &&
+        world.gameTime < bot.longRangeAvoidThreat.until &&
+        getMapLineOfSight(bot.areaControlState.pocket.x, bot.areaControlState.pocket.y, bot.longRangeAvoidThreat.x, bot.longRangeAvoidThreat.y) &&
+        !isSegmentObscuredBySmoke(bot.areaControlState.pocket.x, bot.areaControlState.pocket.y, bot.longRangeAvoidThreat.x, bot.longRangeAvoidThreat.y)
+    );
+
     const needNewPocket = !bot.areaControlState ||
         bot.areaControlState.zoneKey !== zoneKey ||
         world.gameTime >= bot.areaControlState.rotateAt ||
         pocketCompromisedByDeath ||
         pocketCrowdedByAlly ||
         pocketEngulfedBySmoke ||
+        pocketExposedToLongFire ||
         bot.lastKillRepositionCount !== (bot.kills || 0) ||
         world.firePatches.some(f => f.life > 0.5 && Math.hypot(f.x - bot.areaControlState.pocket.x, f.y - bot.areaControlState.pocket.y) < f.radius + 55);
 
@@ -2929,8 +2967,9 @@ function evaluateInSmokeDecision(bot, rawSmoke, smokeCluster, preferredDest, ctx
         smokeHoldPlan
     } = ctx;
 
-    // 1. Defusing/planting inside smoke: never override destinationPos so the bot walks straight onto the bomb
-    if (isActivelyDefusingOrPlanting && !isBombImminent) {
+    // 1. Defusing/planting or T contesting an active defuse inside smoke: never override destinationPos or push back to the rim
+    const tContestingDefuse = bot.team === "T" && c4State.isPlanted && hasActiveDefuseInfoForT(bot);
+    if ((isActivelyDefusingOrPlanting || tContestingDefuse) && !isBombImminent) {
         return null;
     }
 
@@ -3718,9 +3757,10 @@ function updateInSmokeStealthPlan(bot, smokeCloud, fallbackLookAngle, dt) {
 function isSegmentObscuredBySmoke(x1, y1, x2, y2) {
     const dist = Math.hypot(x2 - x1, y2 - y1);
     const steps = Math.max(1, Math.ceil(dist / 36));
-    for (let i = 1; i <= steps; i++) {
+    for (let i = 0; i <= steps; i++) {
         const t = i / steps;
-        if (isInsideSmoke(x1 + (x2 - x1) * t, y1 + (y2 - y1) * t, 8)) {
+        const margin = i === 0 ? 12 : 8;
+        if (isInsideSmoke(x1 + (x2 - x1) * t, y1 + (y2 - y1) * t, margin)) {
             return true;
         }
     }
@@ -4212,6 +4252,20 @@ function evaluateRearBulletFlyby(bot, dt) {
 
         const bulletTravelAng = Math.atan2(b.vy || 0, b.vx || 0);
         const bulletOriginAng = normalizeAngle(bulletTravelAng + Math.PI);
+
+        // If a bullet passes close down an open >= 860px corridor with no visible enemy, flag long-range fire
+        if (dBullet <= 220 && !bot.targetEnemy) {
+            const rayEnd = getRayObstacleEndpoint(bot.x, bot.y, bulletOriginAng, 1600);
+            const clearRayDist = Math.hypot(rayEnd.x - bot.x, rayEnd.y - bot.y);
+            if (clearRayDist >= 860) {
+                bot._longRangeFlybyThreat = {
+                    x: rayEnd.x - Math.cos(bulletOriginAng) * 18,
+                    y: rayEnd.y - Math.sin(bulletOriginAng) * 18,
+                    until: world.gameTime + 2.4
+                };
+            }
+        }
+
         if (getDifficultyConfig().allowRearSnap) {
             bot.rearBulletSweepTimer = 0.55;
             bot.rearBulletTargetAngle = bulletOriginAng;
@@ -4874,6 +4928,88 @@ function tryEvolvedSuspicionPrefire(bot, desiredLookAngle) {
     return aimAng;
 }
 
+// Immediately breaks unsmoked >950px sightlines (e.g. Garden -> Site A or T Spawn -> Site B) by sprinting behind cover
+function handleLongRangeSightlineEvade(bot, dt) {
+    if (!bot || bot.isDead || isNearSpawn(bot.x, bot.y) || isInsideSmoke(bot.x, bot.y, 12)) return false;
+
+    const now = world.gameTime;
+    let threat = null;
+
+    const s = bot.lastHeardSound;
+    if (s && (s.type === "firing_trace" || s.type === "visual") &&
+        (now - s.time) <= 2.2 &&
+        (!s.shooter || (!s.shooter.isDead && s.shooter.team !== bot.team))) {
+        const dS = Math.hypot(s.x - bot.x, s.y - bot.y);
+        if (dS > 950 && getMapLineOfSight(bot.x, bot.y, s.x, s.y) && !isSegmentObscuredBySmoke(bot.x, bot.y, s.x, s.y)) {
+            threat = { x: s.x, y: s.y };
+        }
+    }
+
+    if (!threat && bot._longRangeFlybyThreat && now < bot._longRangeFlybyThreat.until) {
+        const ft = bot._longRangeFlybyThreat;
+        if (getMapLineOfSight(bot.x, bot.y, ft.x, ft.y) && !isSegmentObscuredBySmoke(bot.x, bot.y, ft.x, ft.y)) {
+            threat = ft;
+        }
+    }
+
+    if (!threat) {
+        const farAWP = getDeducedAWPTarget(bot.team, bot.x, bot.y, 2400);
+        if (farAWP && farAWP.dist > 950 &&
+            getMapLineOfSight(bot.x, bot.y, farAWP.x, farAWP.y) &&
+            !isSegmentObscuredBySmoke(bot.x, bot.y, farAWP.x, farAWP.y)) {
+            threat = { x: farAWP.x, y: farAWP.y };
+        }
+    }
+
+    if (!threat) return false;
+
+    // Remember this long sightline for 7.5s so area-control pockets don't step right back into it
+    bot.longRangeAvoidThreat = { x: threat.x, y: threat.y, until: now + 7.5 };
+
+    // Loaded AWPers can hold/counter-snipe via trySuperRangeClueReturnFire instead of ducking away
+    if (bot.getEquippedKey?.() === "AWP" && bot.getCurrentClip() > 0 && (bot.awpBoltTimer || 0) <= 0 && !bot.isReloading) {
+        return false;
+    }
+
+    if (!bot._longRangeDuckCache || now >= bot._longRangeDuckCache.until ||
+        Math.hypot(bot._longRangeDuckCache.tx - threat.x, bot._longRangeDuckCache.ty - threat.y) > 160) {
+        bot._longRangeDuckCache = {
+            pos: findTacticalCover(bot, threat.x, threat.y),
+            tx: threat.x,
+            ty: threat.y,
+            until: now + 1.2
+        };
+    }
+
+    const coverPt = bot._longRangeDuckCache.pos;
+    const distCover = coverPt ? Math.hypot(coverPt.x - bot.x, coverPt.y - bot.y) : Infinity;
+    const coverBreaksLOS = Boolean(
+        coverPt &&
+        distCover <= 280 &&
+        !checkWallCollision(coverPt.x, coverPt.y, bot.radius + 1.5) &&
+        !getMapLineOfSight(coverPt.x, coverPt.y, threat.x, threat.y)
+    );
+
+    if (coverBreaksLOS && distCover > 16) {
+        bot.isSilentWalking = false;
+        bot.isCrouching = false;
+        bot.isPatrolling = false;
+        bot.isHoldingCrossfire = false;
+        bot.areaControlState = null;
+        bot.forwardProgressAngle = Math.atan2(coverPt.y - bot.y, coverPt.x - bot.x);
+        steerBotToDestination(bot, coverPt.x, coverPt.y, 205, dt, { stopRadius: 10, autoAim: false });
+        updateBotHeadOrientation(bot, Math.atan2(threat.y - bot.y, threat.x - bot.x), true, true, dt);
+        return true;
+    }
+
+    // No close LOS-breaking cover available: sprint across without shift-walking or crouching
+    bot._longRangeSprintUntil = now + 1.2;
+    bot.isFastCrossingAWP = true;
+    bot.isSilentWalking = false;
+    bot.isCrouching = false;
+    return false;
+}
+
 // Fair 540-920px out-of-vision return fire using teammate mutual vision & fresh gunfire cues (no wallbang / no through-smoke)
 function trySuperRangeClueReturnFire(bot, dt) {
     if (!bot || !bot.isBot || bot.isDead) return false;
@@ -4888,6 +5024,7 @@ function trySuperRangeClueReturnFire(bot, dt) {
     const wep = bot.getWeapon?.();
     const isAWP = wepKey === "AWP";
     const isLongGun = isAWP || wepKey === "DEAGLE" || wep?.category === "rifle";
+    const maxReturnDist = isAWP ? 2400 : 950;
     if (!isLongGun) {
         bot._superRangeBurst = null;
         return false;
@@ -4918,7 +5055,7 @@ function trySuperRangeClueReturnFire(bot, dt) {
         const ix = intel.x !== undefined ? intel.x : intel.enemy.x;
         const iy = intel.y !== undefined ? intel.y : intel.enemy.y;
         const d = Math.hypot(ix - bot.x, iy - bot.y);
-        if (d < 540) continue;
+        if (d < 540 || d > maxReturnDist) continue;
         if (bot.team === "T" && !c4State.isPlanted && isTSideLaneDistraction(bot, { x: ix, y: iy })) continue;
         const isSmokeSparkIntel = Boolean(intel.fromSmokeSpark);
         if (!isSmokeSparkIntel && (isInsideSmoke(ix, iy, 12) || isSegmentObscuredBySmoke(bot.x, bot.y, ix, iy))) continue;
@@ -4945,7 +5082,7 @@ function trySuperRangeClueReturnFire(bot, dt) {
         const age = sp.age ?? (sp.lastShotTime !== undefined ? (now - sp.lastShotTime) : 0);
         if (age > 0.85) continue;
         const d = Math.hypot(sp.x - bot.x, sp.y - bot.y);
-        if (d < 540) continue;
+        if (d < 540 || d > maxReturnDist) continue;
         if (bot.team === "T" && !c4State.isPlanted && isTSideLaneDistraction(bot, { x: sp.x, y: sp.y })) continue;
         if (!getMapLineOfSight(bot.x, bot.y, sp.x, sp.y)) continue;
 
@@ -4964,7 +5101,7 @@ function trySuperRangeClueReturnFire(bot, dt) {
         if (isGun && validShooter && !isHarmlessCourtyardMidSpam(bot, s.x, s.y, s.type)) {
             const d = Math.hypot(s.x - bot.x, s.y - bot.y);
             const smokeClear = isSmokeSparkCue || (!isInsideSmoke(s.x, s.y, 12) && !isSegmentObscuredBySmoke(bot.x, bot.y, s.x, s.y));
-            if (d >= 540 &&
+            if (d >= 540 && d <= maxReturnDist &&
                 !(bot.team === "T" && !c4State.isPlanted && isTSideLaneDistraction(bot, { x: s.x, y: s.y })) &&
                 smokeClear &&
                 getMapLineOfSight(bot.x, bot.y, s.x, s.y)) {
@@ -7654,7 +7791,8 @@ export function updateBotAI(bot, dt) {
         (hasFreshSmokeHitCue || activeSmokeReactValid) &&
         !isUnarmedC4Carrier &&
         !isBombImminent &&
-        !bot.isDefusing
+        !bot.isDefusing &&
+        !(bot.team === "T" && c4State.isPlanted && hasActiveDefuseInfoForT(bot))
     );
 
     if (hitInSmokeActive) {
@@ -8179,11 +8317,16 @@ export function updateBotAI(bot, dt) {
             bot.areaControlState = null;
             bot.kiteBaitState = null;
             bot.smokeHoldState = null;
+            bot.smokeBackoutHold = null;
+            bot.smokeTraverseCache = null;
+            bot._smokeHitReact = null;
             bot.tacticalOrder = null;
             bot.combatCommitmentTimer = 0;
 
             const bombPos = { x: c4State.plantX, y: c4State.plantY };
             const bombAng = Math.atan2(bombPos.y - bot.y, bombPos.x - bot.x);
+            const botInSmoke = isInsideSmoke(bot.x, bot.y, 24);
+            const lineToBombSmoked = botInSmoke || isSegmentObscuredBySmoke(bot.x, bot.y, bombPos.x, bombPos.y);
             const bombSmoked = Boolean(antiDefuseDir.bombSmoked || isInsideSmoke(bombPos.x, bombPos.y, 18));
 
             // Draw weapon immediately if holding knife/grenade; pistol-switch if AWP is dry/bolting up close
@@ -8212,28 +8355,46 @@ export function updateBotAI(bot, dt) {
                 return;
             }
 
-            // 2. Choose check/pinch destination: smoked bomb -> push in & spray; unsmoked -> nearest LOS angle or 2nd-angle flank
+            // 2. Choose check/pinch destination: smoked bomb -> push in & spray; unsmoked -> clear spot outside smoke
             let moveDest = null;
-            if (bombSmoked) {
+            if (bombSmoked || (c4State.isBeingDefused && world.gameTime < (bot.defuseBlindPushUntil || 0))) {
                 moveDest = bombPos;
             } else if (antiDefuseDir.role === "DEFUSE_FLANK") {
                 const flankCorridor = getCTMultiAngleApproachPlan(bot, bombPos, dt);
-                if (flankCorridor) {
+                if (flankCorridor && !isInsideSmoke(flankCorridor.dest.x, flankCorridor.dest.y, 24)) {
                     moveDest = flankCorridor.dest;
                 } else {
                     const leadBot = (world.livingT || []).find(t => t && t.id === antiDefuseDir.leadId && !t.isDead) || bot;
                     const flankSpot = findMultiAngleSupportPosition(bot, bombPos.x, bombPos.y, leadBot, antiDefuseDir.flankSide || 1);
-                    moveDest = flankSpot || findNearestDefuseCheckSpot(bot);
+                    moveDest = (flankSpot && !isInsideSmoke(flankSpot.x, flankSpot.y, 24))
+                        ? flankSpot
+                        : findNearestDefuseCheckSpot(bot);
                 }
             } else {
                 moveDest = findNearestDefuseCheckSpot(bot);
             }
 
-            if (!moveDest) moveDest = bombPos;
+            if (!moveDest || (!bombSmoked && isInsideSmoke(moveDest.x, moveDest.y, 24))) {
+                moveDest = bombPos;
+            }
+
+            // Never freeze blind at a check spot while C4 is still being defused (e.g. CT behind a box or clipped by smoke)
+            if (c4State.isBeingDefused && moveDest !== bombPos && Math.hypot(moveDest.x - bot.x, moveDest.y - bot.y) <= 22 && distToPlantedC4 > 65) {
+                bot.defuseBlindHoldTimer = (bot.defuseBlindHoldTimer || 0) + dt;
+                if (botInSmoke || bot.defuseBlindHoldTimer >= 0.35) {
+                    bot.defuseBlindPushUntil = world.gameTime + 2.2;
+                    moveDest = bombPos;
+                }
+            } else {
+                bot.defuseBlindHoldTimer = 0;
+            }
+
             const distToDest = Math.hypot(moveDest.x - bot.x, moveDest.y - bot.y);
 
-            // Shift-walk only if unsmoked, early in the defuse, and mathematically fast enough to beat a 5s kit defuse
+            // Shift-walk only if cleanly outside smoke, early in the defuse, and fast enough to beat a 5s kit defuse
             const useSilentCheck = !bombSmoked &&
+                !botInSmoke &&
+                !lineToBombSmoked &&
                 !antiDefuseDir.fullCommit &&
                 distToDest <= 260 &&
                 canTShiftWalkToCheckDefuse(bot, moveDest);
@@ -8241,7 +8402,8 @@ export function updateBotAI(bot, dt) {
             bot.isCrouching = false;
             bot.spotPeekPreAimUntil = world.gameTime + 0.55;
 
-            const stopDist = bombSmoked ? 88 : 16;
+            const pushingBombDirectly = moveDest === bombPos;
+            const stopDist = pushingBombDirectly ? 58 : 16;
             const hasDirectBombLOS = getMapLineOfSight(bot.x, bot.y, bombPos.x, bombPos.y);
             const seamToBomb = !hasDirectBombLOS ? getCornerPeekPrefireTarget(bot, bombPos.x, bombPos.y, 0, 0) : null;
             const lookAng = hasDirectBombLOS
@@ -8258,11 +8420,12 @@ export function updateBotAI(bot, dt) {
                 brakeBot(bot, dt);
             }
 
-            // 3. Smoked defuse counter: spray directly into the smoke onto the planted C4 while closing in
-            if (bombSmoked && hasDirectBombLOS && distToPlantedC4 <= 480 && !bot.isReloading && (bot.equipTimer || 0) <= 0) {
+            // 3. Smoked defuse counter: spray onto the planted C4 while pushing through/out of smoke
+            if ((bombSmoked || lineToBombSmoked) && hasDirectBombLOS && distToPlantedC4 <= 480 && !bot.isReloading && (bot.equipTimer || 0) <= 0) {
                 const wep = bot.getWeapon?.();
                 const isAWP = bot.getEquippedKey() === "AWP";
                 const canSprayBomb = wep && wep.category !== "knife" && wep.category !== "grenade" && wep.category !== "c4" &&
+                    (!isAWP || bombSmoked) &&
                     bot.getCurrentClip() > (isAWP ? 0 : 2);
                 const allyInLine = (world.livingT || []).some(m => {
                     if (!m || m === bot || m.isDead) return false;
@@ -8446,7 +8609,7 @@ export function updateBotAI(bot, dt) {
         (world.awpDangerMemory?.[bot.team] || []).some(d =>
             !d.smokedThisRound &&
             (d.roundRoll ?? 0) < (d.smokeChance ?? 0) &&
-            roundElapsed >= Math.max(2.0, d.roundElapsed - 4.0) &&
+            roundElapsed >= Math.max(1.8, d.roundElapsed - 5.2) &&
             roundElapsed <= d.roundElapsed + 10.0 &&
             Math.hypot(d.smokeX - bot.x, d.smokeY - bot.y) <= 950
         )
@@ -8474,6 +8637,10 @@ export function updateBotAI(bot, dt) {
     }
     if (!awpNeedsCoverNow && !urgentNearbySound && !isBombImminent && !isUnarmedC4Carrier && !urgentDefuseContest && !skipPreshootForDefuse && !isTClockUnder20s &&
         trySuperRangeClueReturnFire(bot, dt)) {
+        return;
+    }
+    if (!isBombImminent && !bot.isDefusing && !isUnarmedC4Carrier && !urgentDefuseContest && !isTClockUnder20s &&
+        handleLongRangeSightlineEvade(bot, dt)) {
         return;
     }
     tryTacticalReload(bot);
@@ -9837,7 +10004,7 @@ export function updateBotAI(bot, dt) {
     }
 
     // 6B. Coordinated Anti-AWP Response: <= 780px Utility + Multi-Angle Pinch | > 780px Fast Sightline Cross
-    bot.isFastCrossingAWP = false;
+    bot.isFastCrossingAWP = Boolean(bot._longRangeSprintUntil && world.gameTime < bot._longRangeSprintUntil);
     world.awpSwarmSignals = world.awpSwarmSignals.filter(s => world.gameTime - s.time < 14.0 && !s.awper.isDead);
     const awpThreat = !destinationPos ? getDeducedAWPTarget(bot.team, bot.x, bot.y, 2400) : null;
 
@@ -9914,39 +10081,66 @@ export function updateBotAI(bot, dt) {
                     })
                     .sort((a, b) => Math.hypot(awpThreat.x - a.x, awpThreat.y - a.y) - Math.hypot(awpThreat.x - b.x, awpThreat.y - b.y));
 
+                const hasCoordinatedAWPOrder = Boolean(
+                    bot.tacticalOrder &&
+                    bot.tacticalOrder.isAntiAWP &&
+                    world.gameTime < bot.tacticalOrder.expiresAt
+                );
                 const responderRank = eligibleResponders.indexOf(bot);
                 const maxResponders = teammates.length >= 3 ? 3 : teammates.length;
 
-                if (responderRank !== -1 && responderRank < maxResponders &&
+                // Yield cleanly to Priority 6E when assignAntiAWPPinchOrders already assigned CONTAIN_UTILITY / FLANK_PINCH
+                if (!hasCoordinatedAWPOrder && responderRank !== -1 && responderRank < maxResponders &&
                     world.gameTime >= (bot.antiAWPPinchCooldown || 0)) {
                     bot.antiAWPPinchTimer = (bot.antiAWPPinchTimer || 0) + dt;
-                    tryCounterAWPUtility(bot, awpThreat);
+                    if (tryCounterAWPUtility(bot, awpThreat)) {
+                        brakeBot(bot, dt);
+                        return;
+                    }
 
-                    const baseFromAWP = Math.atan2(bot.y - awpThreat.y, bot.x - awpThreat.x);
-                    const angleSpread = responderRank === 0 ? 0 : (responderRank === 1 ? (75 * Math.PI / 180) : (-75 * Math.PI / 180));
-                    const pinchAngle = baseFromAWP + angleSpread;
-                    const pinchDist = responderRank === 0 ? 210 : 235;
-                    const rawPinch = snapToWalkablePos(
-                        awpThreat.x + Math.cos(pinchAngle) * pinchDist,
-                        awpThreat.y + Math.sin(pinchAngle) * pinchDist,
-                        bot.radius + 4
-                    );
-
-                    const pinchDest = getMapLineOfSight(rawPinch.x, rawPinch.y, awpThreat.x, awpThreat.y)
-                        ? rawPinch
-                        : findMultiAngleSupportPosition(bot, awpThreat.x, awpThreat.y, eligibleResponders[0], responderRank === 2 ? -1 : 1);
-
-                    const reachedPinch = pinchDest && Math.hypot(pinchDest.x - bot.x, pinchDest.y - bot.y) <= 32;
-                    if (reachedPinch || bot.antiAWPPinchTimer >= 2.4) {
-                        recordClearedSector(bot.team, awpThreat.x, awpThreat.y, 7.0);
-                        bot.antiAWPPinchTimer = 0;
-                        bot.antiAWPPinchCooldown = world.gameTime + 6.0;
-                    } else {
+                    const flashWinAWP = getFriendlyFlashWindow(bot, awpThreat.x, awpThreat.y);
+                    if (flashWinAWP === "WAIT_FOR_POP") {
+                        const waitCover = findTacticalCover(bot, awpThreat.x, awpThreat.y);
                         goalPriority = 85;
                         bot.isPatrolling = false;
-                        bot.isSilentWalking = false;
-                        destinationPos = pinchDest;
+                        destinationPos = waitCover;
                         desiredLookAngle = Math.atan2(awpThreat.y - bot.y, awpThreat.x - bot.x);
+                        wantsToHoldPosition = Math.hypot(waitCover.x - bot.x, waitCover.y - bot.y) <= 18;
+                    } else {
+                        const baseFromAWP = Math.atan2(bot.y - awpThreat.y, bot.x - awpThreat.x);
+                        const leadSign = (bot.id % 2 === 0) ? 1 : -1;
+                        const angleSpread = responderRank === 0
+                            ? (leadSign * 52 * Math.PI / 180)
+                            : (responderRank === 1 ? (78 * Math.PI / 180) : (-78 * Math.PI / 180));
+                        const pinchAngle = baseFromAWP + angleSpread;
+                        const pinchDist = 235;
+                        const rawPinch = snapToWalkablePos(
+                            awpThreat.x + Math.cos(pinchAngle) * pinchDist,
+                            awpThreat.y + Math.sin(pinchAngle) * pinchDist,
+                            bot.radius + 4
+                        );
+
+                        const crossFallback = responderRank === 0
+                            ? findCrossfireSupportAngle(bot, { x: awpThreat.x, y: awpThreat.y }, null)
+                            : null;
+                        const pinchDest = crossFallback
+                            ? { x: crossFallback.x, y: crossFallback.y }
+                            : (getMapLineOfSight(rawPinch.x, rawPinch.y, awpThreat.x, awpThreat.y)
+                                ? rawPinch
+                                : findMultiAngleSupportPosition(bot, awpThreat.x, awpThreat.y, eligibleResponders[0], responderRank === 2 ? -1 : 1));
+
+                        const reachedPinch = pinchDest && Math.hypot(pinchDest.x - bot.x, pinchDest.y - bot.y) <= 32;
+                        if (reachedPinch || bot.antiAWPPinchTimer >= 2.4) {
+                            recordClearedSector(bot.team, awpThreat.x, awpThreat.y, 7.0);
+                            bot.antiAWPPinchTimer = 0;
+                            bot.antiAWPPinchCooldown = world.gameTime + 6.0;
+                        } else {
+                            goalPriority = 85;
+                            bot.isPatrolling = false;
+                            bot.isSilentWalking = false;
+                            destinationPos = pinchDest;
+                            desiredLookAngle = Math.atan2(awpThreat.y - bot.y, awpThreat.x - bot.x);
+                        }
                     }
                 } else {
                     bot.antiAWPPinchTimer = 0;
