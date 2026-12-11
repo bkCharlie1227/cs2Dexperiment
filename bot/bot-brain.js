@@ -9698,10 +9698,17 @@ export function updateBotAI(bot, dt) {
             Math.hypot(bot._suppressAnchorCache.fx - focus.x, bot._suppressAnchorCache.fy - focus.y) <= 135;
         if (!supCacheValid) {
             const crossSpot = !hasDirect && !seamPt ? findCrossfireSupportAngle(bot, focus, null) : null;
-            const snappedSup = crossSpot
-                ? snapToWallHugPos(crossSpot.x, crossSpot.y, bot.radius, 1.8)
-                : snapToWallHugPos(bot.x, bot.y, bot.radius, 1.8);
-            bot._suppressAnchorCache = { pos: snappedSup, fx: focus.x, fy: focus.y, until: world.gameTime + 2.4 };
+            let snappedSup;
+            if (crossSpot) {
+                snappedSup = snapToWallHugPos(crossSpot.x, crossSpot.y, bot.radius, 1.8);
+            } else if (hasDirect || seamPt) {
+                snappedSup = snapToWallHugPos(bot.x, bot.y, bot.radius, 1.8);
+            } else {
+                // No angle from here: advance along the attack route instead of freezing behind a wall
+                const advRoute = resolveDynamicTNodePath(bot, activeCallerDir.targetSite || bot.assignedSite || "A");
+                snappedSup = (advRoute && advRoute[0]) ? advRoute[0] : focus;
+            }
+            bot._suppressAnchorCache = { pos: snappedSup, fx: focus.x, fy: focus.y, until: world.gameTime + 1.8 };
         }
         const anchor = bot._suppressAnchorCache.pos;
 
@@ -9842,8 +9849,21 @@ export function updateBotAI(bot, dt) {
             let nextPt = siteRect ? siteRect.safeSpot : (focus || { x: bot.x, y: bot.y });
             if (packRoute && packRoute.length > 0) {
                 let idx = Math.min(packRoute.length - 1, Math.max(0, bot.planIndex || 0));
-                while (idx < packRoute.length - 1 && Math.hypot(packRoute[idx].x - bot.x, packRoute[idx].y - bot.y) < 75) {
-                    idx++;
+                while (idx < packRoute.length - 1) {
+                    const curWp = packRoute[idx];
+                    const nxtWp = packRoute[idx + 1];
+                    const spreadWp = getSpreadAttackWaypoint(bot, curWp, idx >= packRoute.length - 2);
+                    const dCenter = Math.hypot(curWp.x - bot.x, curWp.y - bot.y);
+                    const dSpread = Math.hypot(spreadWp.x - bot.x, spreadWp.y - bot.y);
+                    const passedAlong = dCenter < 165 &&
+                        ((bot.x - curWp.x) * (nxtWp.x - curWp.x) + (bot.y - curWp.y) * (nxtWp.y - curWp.y)) >= 0 &&
+                        getMapLineOfSight(bot.x, bot.y, nxtWp.x, nxtWp.y);
+                    const inFire = world.firePatches.some(f => f.life > 0.45 && Math.hypot(curWp.x - f.x, curWp.y - f.y) < (f.radius + 26));
+                    if (dCenter < 75 || dSpread < 52 || passedAlong || inFire) {
+                        idx++;
+                    } else {
+                        break;
+                    }
                 }
                 bot.planIndex = idx;
                 bot.maxPlanIndex = Math.max(bot.maxPlanIndex || 0, idx);
@@ -10499,6 +10519,18 @@ export function updateBotAI(bot, dt) {
             }
         }
     }
+} else if (role === "PLANT_PUSH") {
+    const siteKey = activeCallerDir.targetSite === "B" ? "B" : "A";
+    const safestSpot = findSafestPlantSpot(bot, siteKey);
+    bot.assignedSite = siteKey;
+    goalPriority = 92;
+    bot.isPatrolling = false;
+    bot.isFollowingPlanRoute = false;
+    bot.isSilentWalking = false;
+    destinationPos = { x: safestSpot.x, y: safestSpot.y };
+    desiredLookAngle = getActiveGazeHoldAngle(bot) ??
+        getForwardCornerPreAimAngle(bot, safestSpot.x, safestSpot.y) ??
+        Math.atan2(safestSpot.y - bot.y, safestSpot.x - bot.x);
 } else if (role === "SUPPORT_UTIL" && focus && bot.getEquippedKey() !== "AWP" &&
     (bot.hasSmoke || bot.hasFlash || bot.hasMolotov || bot.hasHE)) {
     const dMark = Math.hypot(focus.x - bot.x, focus.y - bot.y);
