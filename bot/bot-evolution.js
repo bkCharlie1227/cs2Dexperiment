@@ -367,19 +367,27 @@ function getBuyTier(team) {
     return 'FULL';
 }
 
+function makeDefaultPurposeScores() {
+    const makeTeam = () => ({
+        BLOCK_VISION: { SMOKE: 0.55, FLASH: 0.50 },
+        ZONE_OUT:     { MOLOTOV: 0.55, HEGRENADE: 0.50 }
+    });
+    return { CT: makeTeam(), T: makeTeam() };
+}
+
 function makeDefaultRoles() {
     return {
         ENTRY: [
-            { id: 'R_ENT_1', role: 'ENTRY', commitBias: 0.78, swingBonus: 10, burstDelta: 1, smokePushBias: 0.72, utilLeadBias: 0.35, trials: 0, fitness: 0.52, lastUsedRound: -99, note: 'Seed: Space-Maker Entry' },
-            { id: 'R_ENT_2', role: 'ENTRY', commitBias: 0.55, swingBonus: 4, burstDelta: 0, smokePushBias: 0.48, utilLeadBias: 0.55, trials: 0, fitness: 0.50, lastUsedRound: -99, note: 'Seed: Measured Trade Entry' }
+            { id: 'R_ENT_1', role: 'ENTRY', commitBias: 0.78, swingBonus: 10, burstDelta: 1, smokePushBias: 0.72, utilLeadBias: 0.35, blockVisionPref: 'FLASH', zoneOutPref: 'MOLOTOV', trials: 0, fitness: 0.52, lastUsedRound: -99, note: 'Seed: Space-Maker Entry' },
+            { id: 'R_ENT_2', role: 'ENTRY', commitBias: 0.55, swingBonus: 4, burstDelta: 0, smokePushBias: 0.48, utilLeadBias: 0.55, blockVisionPref: 'SMOKE', zoneOutPref: 'HEGRENADE', trials: 0, fitness: 0.50, lastUsedRound: -99, note: 'Seed: Measured Trade Entry' }
         ],
         SUPPORT: [
-            { id: 'R_SUP_1', role: 'SUPPORT', commitBias: 0.45, utilTimingShift: -0.9, utilLeadBias: 0.85, tradeDiscipline: 0.82, lurkBias: 0.25, trials: 0, fitness: 0.52, lastUsedRound: -99, note: 'Seed: Flash & Refrag Support' },
-            { id: 'R_SUP_2', role: 'SUPPORT', commitBias: 0.38, utilTimingShift: 0.4, utilLeadBias: 0.72, tradeDiscipline: 0.70, lurkBias: 0.55, trials: 0, fitness: 0.50, lastUsedRound: -99, note: 'Seed: Late-Utility Lurk Support' }
+            { id: 'R_SUP_1', role: 'SUPPORT', commitBias: 0.45, utilTimingShift: -0.9, utilLeadBias: 0.85, tradeDiscipline: 0.82, lurkBias: 0.25, blockVisionPref: 'FLASH', zoneOutPref: 'MOLOTOV', trials: 0, fitness: 0.52, lastUsedRound: -99, note: 'Seed: Flash & Refrag Support' },
+            { id: 'R_SUP_2', role: 'SUPPORT', commitBias: 0.38, utilTimingShift: 0.4, utilLeadBias: 0.72, tradeDiscipline: 0.70, lurkBias: 0.55, blockVisionPref: 'SMOKE', zoneOutPref: 'HEGRENADE', trials: 0, fitness: 0.50, lastUsedRound: -99, note: 'Seed: Late-Utility Lurk Support' }
         ],
         ANCHOR: [
-            { id: 'R_ANC_1', role: 'ANCHOR', commitBias: 0.30, stallBias: 0.80, repositionDelta: 1.5, suppressVsKite: 0.45, lurkBias: 0.40, trials: 0, fitness: 0.52, lastUsedRound: -99, note: 'Seed: Patient Stall Anchor' },
-            { id: 'R_ANC_2', role: 'ANCHOR', commitBias: 0.42, stallBias: 0.60, repositionDelta: -1.2, suppressVsKite: 0.72, lurkBias: 0.25, trials: 0, fitness: 0.50, lastUsedRound: -99, note: 'Seed: Active Crossfire Anchor' }
+            { id: 'R_ANC_1', role: 'ANCHOR', commitBias: 0.30, stallBias: 0.80, repositionDelta: 1.5, suppressVsKite: 0.45, lurkBias: 0.40, blockVisionPref: 'SMOKE', zoneOutPref: 'MOLOTOV', trials: 0, fitness: 0.52, lastUsedRound: -99, note: 'Seed: Patient Stall Anchor' },
+            { id: 'R_ANC_2', role: 'ANCHOR', commitBias: 0.42, stallBias: 0.60, repositionDelta: -1.2, suppressVsKite: 0.72, lurkBias: 0.25, blockVisionPref: 'FLASH', zoneOutPref: 'HEGRENADE', trials: 0, fitness: 0.50, lastUsedRound: -99, note: 'Seed: Active Crossfire Anchor' }
         ],
         AWPER: [
             {
@@ -833,6 +841,7 @@ function makeDefaultBrain() {
             siteRetakeUtilBias: 0.80,
             flashAllyBuffer: 340,
             requireCoverUnderFire: true,
+            chokeSaturationBias: 1.0,
             caughtPinPulled: 0,
             teamFlashes: 0,
             highImpactThrows: 0,
@@ -843,7 +852,8 @@ function makeDefaultBrain() {
                 HEGRENADE: { engageBias: 0.65, disengageBias: 0.70 },
                 FLASH:     { engageBias: 0.72, disengageBias: 0.62 },
                 SMOKE:     { engageBias: 0.60, disengageBias: 0.76 }
-            }
+            },
+            purposeScores: makeDefaultPurposeScores()
         },
         contactTimings: {
             CT: [],
@@ -1090,6 +1100,7 @@ function hydrateBrainUpgrade(parsed) {
             siteRetakeUtilBias: 0.80,
             flashAllyBuffer: 340,
             requireCoverUnderFire: true,
+            chokeSaturationBias: 1.0,
             caughtPinPulled: 0,
             teamFlashes: 0,
             highImpactThrows: 0,
@@ -1100,10 +1111,12 @@ function hydrateBrainUpgrade(parsed) {
                 HEGRENADE: { engageBias: 0.65, disengageBias: 0.70 },
                 FLASH:     { engageBias: 0.72, disengageBias: 0.62 },
                 SMOKE:     { engageBias: 0.60, disengageBias: 0.76 }
-            }
+            },
+            purposeScores: makeDefaultPurposeScores()
         };
     } else {
         if (!Number.isFinite(parsed.utilityDiscipline.disengageStalls)) parsed.utilityDiscipline.disengageStalls = 0;
+        if (!Number.isFinite(parsed.utilityDiscipline.chokeSaturationBias)) parsed.utilityDiscipline.chokeSaturationBias = 1.0;
         if (!parsed.utilityDiscipline.utilIntent) {
             parsed.utilityDiscipline.utilIntent = {
                 MOLOTOV:   { engageBias: 0.65, disengageBias: 0.74 },
@@ -1112,6 +1125,20 @@ function hydrateBrainUpgrade(parsed) {
                 SMOKE:     { engageBias: 0.60, disengageBias: 0.76 }
             };
         }
+        if (!parsed.utilityDiscipline.purposeScores?.CT || !parsed.utilityDiscipline.purposeScores?.T) {
+            parsed.utilityDiscipline.purposeScores = makeDefaultPurposeScores();
+        }
+    }
+
+    for (const rk of ['ENTRY', 'SUPPORT', 'ANCHOR']) {
+        (parsed.roles?.[rk] || []).forEach((g, idx) => {
+            if (g.blockVisionPref !== 'SMOKE' && g.blockVisionPref !== 'FLASH') {
+                g.blockVisionPref = idx % 2 === 0 ? 'SMOKE' : 'FLASH';
+            }
+            if (g.zoneOutPref !== 'MOLOTOV' && g.zoneOutPref !== 'HEGRENADE') {
+                g.zoneOutPref = idx % 2 === 0 ? 'MOLOTOV' : 'HEGRENADE';
+            }
+        });
     }
 
     if (!parsed.contactTimings || !Array.isArray(parsed.contactTimings.CT) || !Array.isArray(parsed.contactTimings.T)) {
@@ -3056,15 +3083,18 @@ const DEFAULT_UTIL_INTENT = {
 };
 
 export function getEffectiveUtilityConfig(bot = null) {
+    const teamKey = bot?.team === 'CT' ? 'CT' : 'T';
     if (!isEvolutionActive()) {
         return {
             siteAttackUtilBias: 0.72,
             siteRetakeUtilBias: 0.78,
             flashAllyBuffer: 340,
             requireCoverUnderFire: true,
+            chokeSaturationBias: 1.0,
             utilLeadBias: 0.65,
             utilTimingShift: 0,
-            utilIntent: DEFAULT_UTIL_INTENT
+            utilIntent: DEFAULT_UTIL_INTENT,
+            purposeScores: makeDefaultPurposeScores()[teamKey]
         };
     }
     const b = loadBrain();
@@ -3072,14 +3102,30 @@ export function getEffectiveUtilityConfig(bot = null) {
     const roleGene = bot ? getBotRoleGenes(bot) : null;
     const roleLead = roleGene && Number.isFinite(roleGene.utilLeadBias) ? roleGene.utilLeadBias : 0.65;
     const roleShift = roleGene && Number.isFinite(roleGene.utilTimingShift) ? roleGene.utilTimingShift : 0;
+
+    // Blend persistent team-learned purpose scores with this bot's mutated role gene preference
+    const rawSide = ud.purposeScores?.[teamKey] || makeDefaultPurposeScores()[teamKey];
+    const purposeScores = {
+        BLOCK_VISION: {
+            SMOKE: clamp((rawSide.BLOCK_VISION?.SMOKE ?? 0.55) + (roleGene?.blockVisionPref === 'SMOKE' ? 0.08 : 0), 0.15, 0.98),
+            FLASH: clamp((rawSide.BLOCK_VISION?.FLASH ?? 0.50) + (roleGene?.blockVisionPref === 'FLASH' ? 0.08 : 0), 0.15, 0.98)
+        },
+        ZONE_OUT: {
+            MOLOTOV:   clamp((rawSide.ZONE_OUT?.MOLOTOV   ?? 0.55) + (roleGene?.zoneOutPref === 'MOLOTOV'   ? 0.08 : 0), 0.15, 0.98),
+            HEGRENADE: clamp((rawSide.ZONE_OUT?.HEGRENADE ?? 0.50) + (roleGene?.zoneOutPref === 'HEGRENADE' ? 0.08 : 0), 0.15, 0.98)
+        }
+    };
+
     return {
         siteAttackUtilBias: clamp((ud.siteAttackUtilBias ?? 0.74) + (roleLead - 0.65) * 0.25, 0.35, 0.96),
         siteRetakeUtilBias: clamp((ud.siteRetakeUtilBias ?? 0.80) + (roleLead - 0.65) * 0.20, 0.40, 0.98),
         flashAllyBuffer: Math.round(clamp(ud.flashAllyBuffer ?? 340, 300, 440)),
         requireCoverUnderFire: ud.requireCoverUnderFire !== false,
+        chokeSaturationBias: Number(clamp(ud.chokeSaturationBias ?? 1.0, 0.65, 1.65).toFixed(2)),
         utilLeadBias: clamp(roleLead, 0.25, 0.98),
         utilTimingShift: clamp(roleShift, -2.0, 1.5),
-        utilIntent: ud.utilIntent || DEFAULT_UTIL_INTENT
+        utilIntent: ud.utilIntent || DEFAULT_UTIL_INTENT,
+        purposeScores
     };
 }
 
@@ -3352,6 +3398,9 @@ export function onEvoUtilityThrow(bot, utilType, landingSpot, contextTag = 'GENE
     const ly = landingSpot?.y ?? bot.y;
     const isDisengage = intentTag === 'DISENGAGE';
     const isSmokeSparkPunish = intentTag === 'SMOKE_SPARK_PUNISH';
+    const purpose = (intentTag === 'BLOCK_VISION' || intentTag === 'ZONE_OUT')
+        ? intentTag
+        : ((utilType === 'SMOKE' || utilType === 'FLASH') ? 'BLOCK_VISION' : 'ZONE_OUT');
     const evalDelay = isDisengage
         ? (utilType === 'SMOKE' ? 3.8 : (utilType === 'MOLOTOV' ? 3.4 : (utilType === 'FLASH' ? 2.6 : 2.5)))
         : (utilType === 'SMOKE' ? 2.6 : (utilType === 'MOLOTOV' ? 2.5 : 1.85));
@@ -3363,6 +3412,8 @@ export function onEvoUtilityThrow(bot, utilType, landingSpot, contextTag = 'GENE
         type: utilType,
         context: contextTag,
         intent: isDisengage ? 'DISENGAGE' : 'ENGAGE',
+        purpose,
+        hpAtThrow: bot.health || 100,
         isSmokeSparkPunish,
         counterSpotId: counterSpotId || null,
         counterplayMeta: counterplayMeta || null,
@@ -3500,6 +3551,7 @@ function evaluatePendingUtilityImpacts(forceFlush = false) {
 
             if (hadPositiveImpact) {
                 ud.highImpactThrows = (ud.highImpactThrows || 0) + 1;
+                ud.chokeSaturationBias = Number(clamp((ud.chokeSaturationBias ?? 1.0) + 0.03, 0.65, 1.65).toFixed(2));
                 if (stallSuccess) ud.disengageStalls = (ud.disengageStalls || 0) + 1;
                 if (u.isSmokeSparkPunish) {
                     roundCtx.smokePunish.attempted = true;
@@ -3516,6 +3568,7 @@ function evaluatePendingUtilityImpacts(forceFlush = false) {
                 }
             } else if (!u.allyBlinded) {
                 ud.wastedThrows = (ud.wastedThrows || 0) + 1;
+                ud.chokeSaturationBias = Number(clamp((ud.chokeSaturationBias ?? 1.0) - 0.015, 0.65, 1.65).toFixed(2));
                 if (u.isSmokeSparkPunish) {
                     roundCtx.smokePunish.attempted = true;
                     roundCtx.smokePunish.utilMissed += 1;
@@ -3541,6 +3594,40 @@ function evaluatePendingUtilityImpacts(forceFlush = false) {
                 if (rnd() < 0.40) {
                     roundCtx.failureTags[u.team].push('WASTED_UTILITY');
                     roundCtx.failureTagsByRole[roleKey]?.push('WASTED_UTILITY');
+                }
+            }
+            // Cross-round purpose effectiveness learning (BLOCK_VISION: SMOKE vs FLASH | ZONE_OUT: MOLOTOV vs HE)
+            if (!u.isPlayerLineup && u.purpose) {
+                if (!ud.purposeScores?.CT || !ud.purposeScores?.T) {
+                    ud.purposeScores = makeDefaultPurposeScores();
+                }
+                const pBucket = ud.purposeScores[u.team]?.[u.purpose];
+                if (pBucket && pBucket[u.type] !== undefined) {
+                    const throwerDiedEarly = Boolean(u.bot?.isDead && (now - u.thrownAt) <= 2.6);
+                    const tookHeavyDmg = Boolean(u.bot && !u.bot.isDead && (u.bot.health || 100) < ((u.hpAtThrow || 100) - 22));
+                    let pOutcome = 0.50;
+
+                    if (u.purpose === 'BLOCK_VISION') {
+                        if (u.allyBlinded) pOutcome = 0.14;
+                        else if (throwerDiedEarly) pOutcome = 0.18;
+                        else if (u.enemyBlinded) pOutcome = 0.92;
+                        else if (u.flushedOrScreened || stallSuccess) pOutcome = 0.80;
+                        else if (tookHeavyDmg) pOutcome = 0.28;
+                        else pOutcome = 0.38;
+                    } else {
+                        if (u.dmgDealt >= 35) pOutcome = 0.94;
+                        else if (u.dmgDealt >= 15 || u.forcedRetreat) pOutcome = 0.84;
+                        else if (u.stalledEnemy || u.flushedOrScreened) pOutcome = 0.72;
+                        else if (throwerDiedEarly) pOutcome = 0.18;
+                        else pOutcome = 0.26;
+                    }
+
+                    pBucket[u.type] = Number(clamp(pBucket[u.type] * 0.78 + pOutcome * 0.22, 0.15, 0.95).toFixed(3));
+                    if (pOutcome <= 0.30) {
+                        roundCtx.failureTagsByRole[roleKey]?.push(
+                            u.purpose === 'BLOCK_VISION' ? 'VISION_BLOCK_FAILED' : 'ZONE_OUT_FAILED'
+                        );
+                    }
                 }
             }
             if (u.counterplayMeta && Number.isFinite(u.counterplayMeta.x)) {
@@ -4930,6 +5017,25 @@ function mutateRole(roleKey) {
                 child.scopeZoomPref = rnd() < 0.40 ? (parent.scopeZoomPref === 2 ? 1 : 2) : (parent.scopeZoomPref || 1);
                 child.cornerHoldSec = Number(clamp((parent.cornerHoldSec ?? 1.15) + (rnd() - 0.5) * 0.45, 0.55, 1.85).toFixed(2));
                 child.note = `Role AWPer (Unscope ${child.unscopeCloseDist}px / Z${child.scopeZoomPref})`;
+            }
+        }
+
+        // Evolve per-purpose utility preference (BLOCK_VISION: SMOKE vs FLASH | ZONE_OUT: MOLOTOV vs HE)
+        if (roleKey !== 'AWPER') {
+            const curVis = parent.blockVisionPref === 'FLASH' ? 'FLASH' : 'SMOKE';
+            const curZone = parent.zoneOutPref === 'HEGRENADE' ? 'HEGRENADE' : 'MOLOTOV';
+            if (tags.includes('VISION_BLOCK_FAILED') || tags.includes('TEAM_FLASHED')) {
+                child.blockVisionPref = curVis === 'SMOKE' ? 'FLASH' : 'SMOKE';
+            } else {
+                child.blockVisionPref = rnd() < 0.38 ? (curVis === 'SMOKE' ? 'FLASH' : 'SMOKE') : curVis;
+            }
+            if (tags.includes('ZONE_OUT_FAILED') || tags.includes('WASTED_UTILITY')) {
+                child.zoneOutPref = curZone === 'MOLOTOV' ? 'HEGRENADE' : 'MOLOTOV';
+            } else {
+                child.zoneOutPref = rnd() < 0.38 ? (curZone === 'MOLOTOV' ? 'HEGRENADE' : 'MOLOTOV') : curZone;
+            }
+            if (tags.includes('VISION_BLOCK_FAILED') || tags.includes('ZONE_OUT_FAILED')) {
+                child.note = `Role ${roleKey}: Vis=${child.blockVisionPref} / Zone=${child.zoneOutPref}`;
             }
         }
         return child;
