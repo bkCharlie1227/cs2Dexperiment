@@ -5337,7 +5337,7 @@ function trySuperRangeClueReturnFire(bot, dt) {
         const d = Math.hypot(ix - bot.x, iy - bot.y);
         if (d < 540 || d > maxReturnDist) continue;
         if (bot.team === "T" && !c4State.isPlanted && isTSideLaneDistraction(bot, { x: ix, y: iy })) continue;
-        const isSmokeSparkIntel = Boolean(intel.fromSmokeSpark);
+        const isSmokeSparkIntel = Boolean(intel.fromSmokeSpark || intel.fromSixthSense);
         if (!isSmokeSparkIntel && (isInsideSmoke(ix, iy, 12) || isSegmentObscuredBySmoke(bot.x, bot.y, ix, iy))) continue;
         if (!getMapLineOfSight(bot.x, bot.y, ix, iy)) continue;
 
