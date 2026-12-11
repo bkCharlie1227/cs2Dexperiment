@@ -3726,13 +3726,15 @@ export function updateTCallerSystem() {
         activeSubCalls.push("UTIL_SUPPRESS");
     }
 
-    // Sub-call 2: FIRE_SUPPRESS (when a CT blocker is marked & 3+ Ts alive, 1 bot pins the CT angle while the pack advances/wraps)
-    if (siteThreat && tBots.length >= 3) {
+    // Sub-call 2: FIRE_SUPPRESS (only assign when threat is confirmed AND bot actually has LOS or a visible corner seam)
+    if (siteThreat && siteThreat.confirmed && tBots.length >= 3) {
         const suppressor = tBots
             .filter(b => !b.hasC4 && !nextDirs[b.id] &&
                 Math.hypot(siteThreat.x - b.x, siteThreat.y - b.y) >= 135 &&
                 Math.hypot(siteThreat.x - b.x, siteThreat.y - b.y) <= 640 &&
-                (b.getEquippedKey?.() === "AWP" || b.getCurrentClip?.() > 8))
+                (b.getEquippedKey?.() === "AWP" || b.getCurrentClip?.() > 8) &&
+                (getMapLineOfSight(b.x, b.y, siteThreat.x, siteThreat.y) ||
+                    Boolean(getCornerPeekPrefireTarget(b, siteThreat.x, siteThreat.y, 0, 0))))
             .sort((a, b) => {
                 const aLOS = getMapLineOfSight(a.x, a.y, siteThreat.x, siteThreat.y) ? -220 : 0;
                 const bLOS = getMapLineOfSight(b.x, b.y, siteThreat.x, siteThreat.y) ? -220 : 0;
@@ -8209,13 +8211,19 @@ export function resolveDynamicTNodePath(bot, targetSiteKey = "A") {
         if (chosenIds.length > 18) break;
     }
 
-    // Drop the first node if the bot is already standing right on it or already past it toward node 1
-    if (chosenIds.length >= 2) {
+    // Drop leading nodes the bot has reached, wall-hugged abeam of, or passed toward the next node
+    while (chosenIds.length >= 2) {
         const n0 = TACTICAL_NAV_GRAPH[chosenIds[0]];
         const n1 = TACTICAL_NAV_GRAPH[chosenIds[1]];
-        if (Math.hypot(n0.x - bot.x, n0.y - bot.y) < 75 ||
+        const d0 = Math.hypot(n0.x - bot.x, n0.y - bot.y);
+        const passedN0 = d0 < 165 &&
+            ((bot.x - n0.x) * (n1.x - n0.x) + (bot.y - n0.y) * (n1.y - n0.y)) >= 0 &&
+            getMapLineOfSight(bot.x, bot.y, n1.x, n1.y);
+        if (d0 < 75 || passedN0 ||
             Math.hypot(n1.x - bot.x, n1.y - bot.y) < Math.hypot(n1.x - n0.x, n1.y - n0.y)) {
             chosenIds.shift();
+        } else {
+            break;
         }
     }
 
@@ -8308,14 +8316,14 @@ export function updateTDefaultHoldState() {
         const hasRecordedPush = (world.tCTPushTimers?.spots || []).some(s => (s.count || 0) >= 1) ||
             getRecordedPushTimings("T", 12.0).length > 0;
         const callWantsDefault = activeCall?.callStyle === "DEFAULT_HOLD";
-        const expertRollDefault = !activeCall && (matchState.roundNumber > 1) && (rnd() < (hasRecordedPush ? 0.52 : 0.34));
+        const expertRollDefault = !activeCall && hasRecordedPush && (matchState.roundNumber > 1) && (rnd() < 0.28);
         const shouldDefault = Boolean(callWantsDefault || expertRollDefault) && world.livingT.length >= 3;
 
         world.tDefaultState = {
             round: matchState.roundNumber,
             active: shouldDefault,
             released: !shouldDefault,
-            holdUntilElapsed: 11.0 + rnd() * 6.0, // Hold map control & anti-flank traps for 11-17s unless released earlier
+            holdUntilElapsed: 6.5 + rnd() * 2.5, // Brief 6.5-9s anti-rush check so Ts never look frozen
             assignments: {}
         };
     }
@@ -8323,15 +8331,23 @@ export function updateTDefaultHoldState() {
     const st = world.tDefaultState;
     if (!st.active) return;
 
-    // Release triggers: bomb planted/dropped, low alive count, clock threshold, opening CT pick, live T casualty, or heavy CT stack
+    // Release immediately on any kill, active fight/damage, fresh CT contact, or heavy stack
     const openingPickScored = world.livingCT.length < 5 || world.livingT.length < 5;
+    const anyFightOrContact = (world.livingT || []).some(t =>
+        t && !t.isDead && (
+            Boolean(t.targetEnemy && !t.targetEnemy.isDead) ||
+            Boolean(t.lastHitBy && !t.lastHitBy.isDead && (world.gameTime - (t.lastHitTime || -99)) < 2.0)
+        )
+    ) || Object.values(world.sharedEnemyIntelT || {}).some(intel =>
+        intel && intel.enemy && !intel.enemy.isDead && !intel.isSpotCleared && (world.gameTime - intel.time) <= 2.5
+    );
     const ctAtA = countDistinctCTPresence("A");
     const ctAtB = countDistinctCTPresence("B");
-    const spottedHeavyStack = (ctAtA >= 2 && ctAtB === 0 && roundElapsed >= 7.5) || (ctAtB >= 2 && ctAtA === 0 && roundElapsed >= 7.5);
+    const spottedHeavyStack = (ctAtA >= 2 && ctAtB === 0 && roundElapsed >= 5.5) || (ctAtB >= 2 && ctAtA === 0 && roundElapsed >= 5.5);
 
     if (c4State.isPlanted || c4State.isDropped || world.livingT.length <= 2 ||
         matchState.roundTimer <= 46.0 || roundElapsed >= st.holdUntilElapsed ||
-        openingPickScored || spottedHeavyStack) {
+        openingPickScored || anyFightOrContact || spottedHeavyStack) {
         st.active = false;
         st.released = true;
 
