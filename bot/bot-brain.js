@@ -1396,16 +1396,12 @@ function tryKiteDelayUtility(bot, threatPos) {
         return false;
     };
 
-    if (bot.hasMolotov && (tryThrow("MOLOTOV", 8, validChoke, 110, 165, 4.2) || tryThrow("MOLOTOV", 8, threatPos, 110, 165, 4.2))) {
-        return true;
-    }
-    if (bot.hasSmoke && tryThrow("SMOKE", 5, validChoke, 125, 200, 5.0)) {
-        return true;
-    }
-    if (bot.hasHE && tryThrow("HEGRENADE", 4, threatPos, 115, 175, 2.5)) {
-        return true;
-    }
-    if (bot.hasFlash && tryThrow("FLASH", 7, threatPos, 135, 240, 2.2)) {
+    // Retreat/low-HP kite -> BLOCK_VISION (Smoke/Flash only); choke delay -> ZONE_OUT (Molotov/HE only)
+    const wantBlockVision = (bot.health || 100) < 55 || bot.kiteBaitState?.mode === "KITE_BAIT";
+    const purpose = wantBlockVision ? "BLOCK_VISION" : "ZONE_OUT";
+    const targetPt = wantBlockVision ? validChoke : threatPos;
+    if (tryUtilityForPurpose(bot, targetPt, purpose)) {
+        bot.lastKiteDelayUtilAt = world.gameTime;
         return true;
     }
     return false;
@@ -9682,7 +9678,10 @@ export function updateBotAI(bot, dt) {
         let threwSuppress = false;
         const cutoffPt = activeCallerDir.cutoffPos || null;
         if (bot.getEquippedKey() !== "AWP" && !bot.pendingUtilityThrow && !bot.postThrowHoldState) {
-            if (cutoffPt && bot.hasSmoke && !isInsideSmoke(cutoffPt.x, cutoffPt.y, 24) &&
+            if (focus && !activeCallerDir.preferScreenSmoke && (bot.hasMolotov || bot.hasHE)) {
+                threwSuppress = tryAreaEffectUtilityOnSpot(bot, focus, false);
+            }
+            if (!threwSuppress && cutoffPt && bot.hasSmoke && !isInsideSmoke(cutoffPt.x, cutoffPt.y, 24) &&
                 !isUtilityTargetClaimed(bot.team, cutoffPt.x, cutoffPt.y, "SMOKE", 200)) {
                 const smokePlan = solveBotUtilityThrow(bot, "SMOKE", cutoffPt.x, cutoffPt.y, 130);
                 if (smokePlan) {
@@ -9915,7 +9914,7 @@ export function updateBotAI(bot, dt) {
                 world.gameTime >= (bot._dangerFlushCooldown || 0) &&
                 Math.hypot(dangerSpot.x - bot.x, dangerSpot.y - bot.y) >= 165) {
                 bot._dangerFlushCooldown = world.gameTime + 0.65;
-                if (tryAreaEffectUtilityOnSpot(bot, dangerSpot, (dangerSpot.kills || 0) >= 3)) {
+                if (tryAreaEffectUtilityOnSpot(bot, dangerSpot, false)) {
                     brakeBot(bot, dt);
                     updateBotHeadOrientation(bot, Math.atan2(dangerSpot.y - bot.y, dangerSpot.x - bot.x), false, true, dt);
                     return;
