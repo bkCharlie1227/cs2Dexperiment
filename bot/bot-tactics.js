@@ -2957,7 +2957,8 @@ export function updateTCallerSystem() {
                 sector: executeSite
             };
         }
-        if (tAWPCall && tAWPCall.mode === "AWP_PREVENT") {
+        if (tAWPCall && tAWPCall.mode === "AWP_PREVENT" &&
+            (tAWPCall.cluster.sector === executeSite || tAWPCall.cluster.sector === "MID")) {
             for (const botId in tAWPCall.directives) {
                 if (tAWPCall.directives[botId].role === "AWP_PREVENT_UTIL" ||
                     tAWPCall.directives[botId].role === "AWP_PREVENT_OVERWATCH") {
@@ -3689,9 +3690,13 @@ export function getCTMultiAngleApproachPlan(bot, targetPos, dt = 0.016) {
     if (!bot || !targetPos) return null;
     if (bot.team === "T" && bot.hasC4 && !c4State.isPlanted) return null;
 
-    // If bot already has direct line of sight to the threat, engage directly without detouring
+    // If bot already has direct LOS or just cleared a corridor into this target area, converge directly without U-turning
     if (getMapLineOfSight(bot.x, bot.y, targetPos.x, targetPos.y)) {
         bot.ctApproachCorridor = null;
+        return null;
+    }
+    if (bot._ctCorridorDone && world.gameTime < bot._ctCorridorDone.until &&
+        Math.hypot(bot._ctCorridorDone.x - targetPos.x, bot._ctCorridorDone.y - targetPos.y) <= 240) {
         return null;
     }
 
@@ -3777,9 +3782,10 @@ export function getCTMultiAngleApproachPlan(bot, targetPos, dt = 0.016) {
     const distBotToTarget = Math.hypot(targetPos.x - bot.x, targetPos.y - bot.y);
     const distEntryToTarget = Math.hypot(targetPos.x - entrySnap.x, targetPos.y - entrySnap.y);
 
-    // Already past the corridor doorway -> clear corridor state and converge directly onto the enemy angle
+    // Already past the corridor doorway -> latch completion for 2.2s so bot converges smoothly instead of U-turning to a second corridor
     if (distToEntry <= 52 || distBotToTarget < distEntryToTarget) {
         bot.ctApproachCorridor = null;
+        bot._ctCorridorDone = { x: targetPos.x, y: targetPos.y, until: world.gameTime + 2.2 };
         return null;
     }
 
@@ -3991,9 +3997,14 @@ export function evaluateCTDefuseTactic(bot, closestEnemy, priorityEnemy) {
             return "SAVE_GEAR";
         }
 
+    const ctAWPLockNow = world.awpClusterLocks?.CT;
+    const callerForbidsAWPHunt = Boolean(
+        ctAWPLockNow && ctAWPLockNow.round === matchState.roundNumber &&
+        world.gameTime < ctAWPLockNow.expiresAt && ctAWPLockNow.mode === "AWP_PREVENT"
+    );
     const postPlantAWP = getKnownPostPlantEnemyAWP();
     const minHuntAWPClock = timeNeeded + 4.8;
-    const shouldHuntAWPFirst = Boolean(postPlantAWP && c4State.timer > minHuntAWPClock);
+    const shouldHuntAWPFirst = Boolean(postPlantAWP && !callerForbidsAWPHunt && c4State.timer > minHuntAWPClock);
     const remSelf = (1.0 - (c4State.defuseProgress || 0)) * timeNeeded;
     const hitRecently = (world.gameTime - (bot.lastHitTime || -99)) < 0.45;
 
@@ -9204,6 +9215,9 @@ export function executeAWPTactics(bot, dt, activeTarget, aimAngle, distToTarget,
     const baseDelay = isCrosshairReady ? rawAWPDelay * preAimScale : rawAWPDelay;
     const effectiveDelay = baseDelay + getSensoryDistraction(bot) * 0.08;
     if (bot.reactionTimer < effectiveDelay) {
+        if ((awpDiff.reactionMult || 1.0) < 1.8) {
+            brakeBot(bot, dt);
+        }
         return true;
     }
 
@@ -10046,8 +10060,10 @@ export function executeBotGunplay(bot, activeTarget, aimPoint, distToTarget, dt,
         const curBlocked = checkWallCollision(bot.x + Math.cos(strafeAngle) * 30, bot.y + Math.sin(strafeAngle) * 30, bot.radius);
         const oppBlocked = checkWallCollision(bot.x + Math.cos(oppAngle) * 30, bot.y + Math.sin(oppAngle) * 30, bot.radius);
         if (curBlocked && !oppBlocked) {
-            bot.counterStrafeDir = -curDir;
-            bot.strafeDirLockUntil = world.gameTime + 0.34;
+            if (world.gameTime >= (bot.strafeDirLockUntil || 0)) {
+                bot.counterStrafeDir = -curDir;
+                bot.strafeDirLockUntil = world.gameTime + 0.34;
+            }
             strafeAngle = oppAngle;
         }
         if (!curBlocked || !oppBlocked) {
