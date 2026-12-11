@@ -683,13 +683,25 @@ const APOC_TIMING_PRIORS = {
     HUNTER_INSTINCT: { OPENING_CHECK: 0.40, ANGLE_AGGRO: 0.74, PRE_PLANT_EXEC: 0.56, POST_PLANT: 0.54, DEFUSE_CONTEST: 0.66, CLUTCH_CRISIS: 0.68 }
 };
 
+const APOC_SIDES = ['CT', 'T'];
+
 const PRIME_UTIL_DEFAULT_PRIORS = {
-    OPENING_CHECK:  { HEGRENADE: 0.54, MOLOTOV: 0.64, SMOKE: 0.62, FLASH: 0.56 },
-    ANGLE_AGGRO:    { HEGRENADE: 0.70, MOLOTOV: 0.56, SMOKE: 0.44, FLASH: 0.64 },
-    PRE_PLANT_EXEC: { HEGRENADE: 0.60, MOLOTOV: 0.66, SMOKE: 0.62, FLASH: 0.66 },
-    POST_PLANT:     { HEGRENADE: 0.62, MOLOTOV: 0.72, SMOKE: 0.60, FLASH: 0.48 },
-    DEFUSE_CONTEST: { HEGRENADE: 0.72, MOLOTOV: 0.74, SMOKE: 0.64, FLASH: 0.52 },
-    CLUTCH_CRISIS:  { HEGRENADE: 0.68, MOLOTOV: 0.60, SMOKE: 0.58, FLASH: 0.66 }
+    CT: {
+        OPENING_CHECK:  { HEGRENADE: 0.56, MOLOTOV: 0.68, SMOKE: 0.66, FLASH: 0.54 },
+        ANGLE_AGGRO:    { HEGRENADE: 0.70, MOLOTOV: 0.58, SMOKE: 0.46, FLASH: 0.62 },
+        PRE_PLANT_EXEC: { HEGRENADE: 0.64, MOLOTOV: 0.72, SMOKE: 0.68, FLASH: 0.58 },
+        POST_PLANT:     { HEGRENADE: 0.62, MOLOTOV: 0.64, SMOKE: 0.66, FLASH: 0.68 },
+        DEFUSE_CONTEST: { HEGRENADE: 0.58, MOLOTOV: 0.52, SMOKE: 0.76, FLASH: 0.62 },
+        CLUTCH_CRISIS:  { HEGRENADE: 0.66, MOLOTOV: 0.58, SMOKE: 0.64, FLASH: 0.66 }
+    },
+    T: {
+        OPENING_CHECK:  { HEGRENADE: 0.52, MOLOTOV: 0.60, SMOKE: 0.62, FLASH: 0.62 },
+        ANGLE_AGGRO:    { HEGRENADE: 0.70, MOLOTOV: 0.56, SMOKE: 0.44, FLASH: 0.66 },
+        PRE_PLANT_EXEC: { HEGRENADE: 0.58, MOLOTOV: 0.64, SMOKE: 0.68, FLASH: 0.72 },
+        POST_PLANT:     { HEGRENADE: 0.64, MOLOTOV: 0.74, SMOKE: 0.58, FLASH: 0.46 },
+        DEFUSE_CONTEST: { HEGRENADE: 0.74, MOLOTOV: 0.78, SMOKE: 0.46, FLASH: 0.52 },
+        CLUTCH_CRISIS:  { HEGRENADE: 0.68, MOLOTOV: 0.62, SMOKE: 0.56, FLASH: 0.66 }
+    }
 };
 
 const APOC_STANCE_CAP = 9;          // 3 seeds + 6 evolved per ability = 45 total
@@ -734,12 +746,9 @@ const APOC_DEFAULT_PRIORS = {
 
 function makeDefaultApocalypseTacticalBrain() {
     const matrix = {};
-    const timingMatrix = {};
     for (const aKey of APOCALYPSE_ABILITY_KEYS) {
         matrix[aKey] = {};
-        timingMatrix[aKey] = {};
         const priors = APOC_DEFAULT_PRIORS[aKey] || {};
-        const tPriors = APOC_TIMING_PRIORS[aKey] || {};
         for (const sit of APOC_SITUATIONS) {
             matrix[aKey][sit] = {
                 weight: priors[sit] ?? 0.50,
@@ -747,40 +756,50 @@ function makeDefaultApocalypseTacticalBrain() {
                 lastRound: 0
             };
         }
-        for (const tCat of APOC_TIMING_CATEGORIES) {
-            timingMatrix[aKey][tCat] = {
-                weight: tPriors[tCat] ?? 0.50,
-                trials: 0,
-                playerSamples: 0,
-                lastRound: 0
-            };
-        }
     }
 
-    const primeUtilMatrix = {};
-    for (const tCat of APOC_TIMING_CATEGORIES) {
-        primeUtilMatrix[tCat] = {};
-        const uPriors = PRIME_UTIL_DEFAULT_PRIORS[tCat] || {};
-        for (const uKey of PRIME_UTIL_TYPES) {
-            primeUtilMatrix[tCat][uKey] = {
-                weight: uPriors[uKey] ?? 0.55,
-                intent: PRIME_UTIL_INTENTS[uKey] || 'CONTROL',
-                trials: 0,
-                lastRound: 0
-            };
-        }
-    }
+    const timingMatrix = { CT: {}, T: {} };
+    const primeUtilMatrix = { CT: {}, T: {} };
+    const baselineMatrix = { CT: {}, T: {} };
 
-    const baselineMatrix = {};
-    for (const sit of APOC_SITUATIONS) {
-        baselineMatrix[sit] = {};
+    for (const side of APOC_SIDES) {
+        for (const aKey of APOCALYPSE_ABILITY_KEYS) {
+            timingMatrix[side][aKey] = {};
+            const tPriors = APOC_TIMING_PRIORS[aKey] || {};
+            for (const tCat of APOC_TIMING_CATEGORIES) {
+                timingMatrix[side][aKey][tCat] = {
+                    weight: tPriors[tCat] ?? 0.50,
+                    trials: 0,
+                    playerSamples: 0,
+                    lastRound: 0
+                };
+            }
+        }
+
+        const sideUtilPriors = PRIME_UTIL_DEFAULT_PRIORS[side] || {};
         for (const tCat of APOC_TIMING_CATEGORIES) {
-            baselineMatrix[sit][tCat] = { avgFit: 0.48, samples: 0, lastRound: 0 };
+            primeUtilMatrix[side][tCat] = {};
+            const uPriors = sideUtilPriors[tCat] || {};
+            for (const uKey of PRIME_UTIL_TYPES) {
+                primeUtilMatrix[side][tCat][uKey] = {
+                    weight: uPriors[uKey] ?? 0.55,
+                    intent: PRIME_UTIL_INTENTS[uKey] || 'CONTROL',
+                    trials: 0,
+                    lastRound: 0
+                };
+            }
+        }
+
+        for (const sit of APOC_SITUATIONS) {
+            baselineMatrix[side][sit] = {};
+            for (const tCat of APOC_TIMING_CATEGORIES) {
+                baselineMatrix[side][sit][tCat] = { avgFit: 0.48, samples: 0, lastRound: 0 };
+            }
         }
     }
 
     return {
-        version: 4,
+        version: 5,
         totalCasts: 0,
         adaptations: 0,
         forcedMovements: 0,
@@ -1140,43 +1159,94 @@ function hydrateBrainUpgrade(parsed) {
         if (!Number.isFinite(tb.playerLearnedCasts)) tb.playerLearnedCasts = 0;
         if (!Number.isFinite(tb.counterTotalEvents)) tb.counterTotalEvents = 0;
         if (!Number.isFinite(tb.counterTotalMutations)) tb.counterTotalMutations = 0;
-        if (!tb.timingMatrix || typeof tb.timingMatrix !== 'object') {
+        if (!tb.timingMatrix || typeof tb.timingMatrix !== 'object' || !tb.timingMatrix.CT || !tb.timingMatrix.T) {
+            const legacyTiming = (tb.timingMatrix && typeof tb.timingMatrix === 'object') ? tb.timingMatrix : null;
             tb.timingMatrix = defTB.timingMatrix;
+            if (legacyTiming) {
+                for (const side of APOC_SIDES) {
+                    for (const aKey of APOCALYPSE_ABILITY_KEYS) {
+                        for (const tCat of APOC_TIMING_CATEGORIES) {
+                            const oldCell = legacyTiming[aKey]?.[tCat];
+                            if (oldCell && (oldCell.trials || 0) > 0 && Number.isFinite(oldCell.weight)) {
+                                tb.timingMatrix[side][aKey][tCat] = { ...oldCell };
+                            }
+                        }
+                    }
+                }
+            }
         } else {
-            for (const aKey of APOCALYPSE_ABILITY_KEYS) {
-                if (!tb.timingMatrix[aKey]) tb.timingMatrix[aKey] = defTB.timingMatrix[aKey];
-                for (const tCat of APOC_TIMING_CATEGORIES) {
-                    if (!tb.timingMatrix[aKey][tCat] || !Number.isFinite(tb.timingMatrix[aKey][tCat].weight)) {
-                        tb.timingMatrix[aKey][tCat] = defTB.timingMatrix[aKey][tCat];
+            for (const side of APOC_SIDES) {
+                if (!tb.timingMatrix[side]) tb.timingMatrix[side] = defTB.timingMatrix[side];
+                for (const aKey of APOCALYPSE_ABILITY_KEYS) {
+                    if (!tb.timingMatrix[side][aKey]) tb.timingMatrix[side][aKey] = defTB.timingMatrix[side][aKey];
+                    for (const tCat of APOC_TIMING_CATEGORIES) {
+                        if (!tb.timingMatrix[side][aKey][tCat] || !Number.isFinite(tb.timingMatrix[side][aKey][tCat].weight)) {
+                            tb.timingMatrix[side][aKey][tCat] = defTB.timingMatrix[side][aKey][tCat];
+                        }
                     }
                 }
             }
         }
-        if (!tb.primeUtilMatrix || typeof tb.primeUtilMatrix !== 'object') {
+
+        if (!tb.primeUtilMatrix || typeof tb.primeUtilMatrix !== 'object' || !tb.primeUtilMatrix.CT || !tb.primeUtilMatrix.T) {
+            const legacyPrime = (tb.primeUtilMatrix && typeof tb.primeUtilMatrix === 'object') ? tb.primeUtilMatrix : null;
             tb.primeUtilMatrix = defTB.primeUtilMatrix;
-        } else {
-            for (const tCat of APOC_TIMING_CATEGORIES) {
-                if (!tb.primeUtilMatrix[tCat]) tb.primeUtilMatrix[tCat] = defTB.primeUtilMatrix[tCat];
-                for (const uKey of PRIME_UTIL_TYPES) {
-                    if (!tb.primeUtilMatrix[tCat][uKey] || !Number.isFinite(tb.primeUtilMatrix[tCat][uKey].weight)) {
-                        tb.primeUtilMatrix[tCat][uKey] = defTB.primeUtilMatrix[tCat][uKey];
+            if (legacyPrime) {
+                for (const side of APOC_SIDES) {
+                    for (const tCat of APOC_TIMING_CATEGORIES) {
+                        for (const uKey of PRIME_UTIL_TYPES) {
+                            const oldCell = legacyPrime[tCat]?.[uKey];
+                            if (oldCell && (oldCell.trials || 0) > 0 && Number.isFinite(oldCell.weight)) {
+                                tb.primeUtilMatrix[side][tCat][uKey] = { ...oldCell };
+                            }
+                        }
                     }
                 }
             }
-        }
-        if (!Number.isFinite(tb.baselineSamples)) tb.baselineSamples = 0;
-        if (!tb.baselineMatrix || typeof tb.baselineMatrix !== 'object') {
-            tb.baselineMatrix = defTB.baselineMatrix;
         } else {
-            for (const sit of APOC_SITUATIONS) {
-                if (!tb.baselineMatrix[sit]) tb.baselineMatrix[sit] = defTB.baselineMatrix[sit];
+            for (const side of APOC_SIDES) {
+                if (!tb.primeUtilMatrix[side]) tb.primeUtilMatrix[side] = defTB.primeUtilMatrix[side];
                 for (const tCat of APOC_TIMING_CATEGORIES) {
-                    if (!tb.baselineMatrix[sit][tCat] || !Number.isFinite(tb.baselineMatrix[sit][tCat].avgFit)) {
-                        tb.baselineMatrix[sit][tCat] = defTB.baselineMatrix[sit][tCat];
+                    if (!tb.primeUtilMatrix[side][tCat]) tb.primeUtilMatrix[side][tCat] = defTB.primeUtilMatrix[side][tCat];
+                    for (const uKey of PRIME_UTIL_TYPES) {
+                        if (!tb.primeUtilMatrix[side][tCat][uKey] || !Number.isFinite(tb.primeUtilMatrix[side][tCat][uKey].weight)) {
+                            tb.primeUtilMatrix[side][tCat][uKey] = defTB.primeUtilMatrix[side][tCat][uKey];
+                        }
                     }
                 }
             }
         }
+
+        if (!Number.isFinite(tb.baselineSamples)) tb.baselineSamples = 0;
+        if (!tb.baselineMatrix || typeof tb.baselineMatrix !== 'object' || !tb.baselineMatrix.CT || !tb.baselineMatrix.T) {
+            const legacyBase = (tb.baselineMatrix && typeof tb.baselineMatrix === 'object') ? tb.baselineMatrix : null;
+            tb.baselineMatrix = defTB.baselineMatrix;
+            if (legacyBase) {
+                for (const side of APOC_SIDES) {
+                    for (const sit of APOC_SITUATIONS) {
+                        for (const tCat of APOC_TIMING_CATEGORIES) {
+                            const oldCell = legacyBase[sit]?.[tCat];
+                            if (oldCell && (oldCell.samples || 0) > 0 && Number.isFinite(oldCell.avgFit)) {
+                                tb.baselineMatrix[side][sit][tCat] = { ...oldCell };
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            for (const side of APOC_SIDES) {
+                if (!tb.baselineMatrix[side]) tb.baselineMatrix[side] = defTB.baselineMatrix[side];
+                for (const sit of APOC_SITUATIONS) {
+                    if (!tb.baselineMatrix[side][sit]) tb.baselineMatrix[side][sit] = defTB.baselineMatrix[side][sit];
+                    for (const tCat of APOC_TIMING_CATEGORIES) {
+                        if (!tb.baselineMatrix[side][sit][tCat] || !Number.isFinite(tb.baselineMatrix[side][sit][tCat].avgFit)) {
+                            tb.baselineMatrix[side][sit][tCat] = defTB.baselineMatrix[side][sit][tCat];
+                        }
+                    }
+                }
+            }
+        }
+        tb.version = 5;
         for (const aKey of APOCALYPSE_ABILITY_KEYS) {
             (tb.stances?.[aKey] || []).forEach(g => {
                 if (!Array.isArray(g.preferredTimings) || g.preferredTimings.length === 0) {
@@ -6033,7 +6103,7 @@ function cleanApocalypseTacticalBrain(b, isPostAscension = false) {
     const tb = b?.apocalypseTacticalBrain;
     if (!tb || !tb.matrix || !tb.stances) return 0;
 
-    // 1. Gently decay stale (ability, situation) matrix weights back toward 0.50 so bots stay versatile
+    // 1. Gently decay stale (ability, situation), side-specific timing, and Prime Utility weights back toward neutral
     const curRound = b.roundsProcessed || 0;
     for (const aKey of APOCALYPSE_ABILITY_KEYS) {
         const row = tb.matrix[aKey];
@@ -6041,9 +6111,30 @@ function cleanApocalypseTacticalBrain(b, isPostAscension = false) {
         for (const sit of APOC_SITUATIONS) {
             const cell = row[sit];
             if (!cell || (cell.trials || 0) === 0) continue;
-            const staleRounds = curRound - (cell.lastRound || 0);
-            if (staleRounds >= 6) {
+            if ((curRound - (cell.lastRound || 0)) >= 6) {
                 cell.weight = Number((0.50 + ((cell.weight ?? 0.50) - 0.50) * 0.90).toFixed(3));
+            }
+        }
+    }
+    for (const side of APOC_SIDES) {
+        for (const aKey of APOCALYPSE_ABILITY_KEYS) {
+            const tRow = tb.timingMatrix?.[side]?.[aKey];
+            if (!tRow) continue;
+            for (const tCat of APOC_TIMING_CATEGORIES) {
+                const cell = tRow[tCat];
+                if (cell && (cell.trials || 0) > 0 && (curRound - (cell.lastRound || 0)) >= 6) {
+                    cell.weight = Number((0.50 + ((cell.weight ?? 0.50) - 0.50) * 0.90).toFixed(3));
+                }
+            }
+        }
+        for (const tCat of APOC_TIMING_CATEGORIES) {
+            const uRow = tb.primeUtilMatrix?.[side]?.[tCat];
+            if (!uRow) continue;
+            for (const uKey of PRIME_UTIL_TYPES) {
+                const cell = uRow[uKey];
+                if (cell && (cell.trials || 0) > 0 && (curRound - (cell.lastRound || 0)) >= 6) {
+                    cell.weight = Number((0.55 + ((cell.weight ?? 0.55) - 0.55) * 0.90).toFixed(3));
+                }
             }
         }
     }
@@ -6207,6 +6298,7 @@ export function selectBotApocalypseDecision(bot, readyAbilities, ctx) {
     const tb = brain.apocalypseTacticalBrain;
     if (!tb || !tb.matrix) return null;
 
+    const side = bot.team === 'CT' ? 'CT' : 'T';
     const timingCategory = APOC_TIMING_CATEGORIES.includes(ctx.timingCategory) ? ctx.timingCategory : 'ANGLE_AGGRO';
     const baseThreshold = tb.castThreshold ?? 0.50;
     const effectiveThreshold = ctx.isEmergencyContact ? Math.max(0.36, baseThreshold - 0.10) : baseThreshold;
@@ -6223,7 +6315,7 @@ export function selectBotApocalypseDecision(bot, readyAbilities, ctx) {
         const preferredSits = stanceObj?.preferred || [];
         const preferredTimings = stanceObj?.preferredTimings || [];
         const stanceFit = stanceObj?.fitness ?? 0.52;
-        const timingCell = tb.timingMatrix?.[abilityKey]?.[timingCategory];
+        const timingCell = tb.timingMatrix?.[side]?.[abilityKey]?.[timingCategory];
         const timingWeight = timingCell?.weight ?? 0.50;
         const timingExplore = (timingCell?.trials || 0) < 2 ? 0.05 : 0;
         const timingSynergy = preferredTimings.includes(timingCategory) ? 0.05 : 0;
@@ -6275,12 +6367,13 @@ export function selectBotPrimeUtilityDecision(bot, utilKey, ctx) {
     const tb = brain.apocalypseTacticalBrain;
     if (!tb || !tb.primeUtilMatrix) return null;
 
+    const side = bot.team === 'CT' ? 'CT' : 'T';
     const timingCategory = APOC_TIMING_CATEGORIES.includes(ctx?.timingCategory) ? ctx.timingCategory : 'PRE_PLANT_EXEC';
     const sit = (ctx?.activeSituations && ctx.activeSituations[0]) || 'SITE_ATTACK';
     const stanceObj = getBotApocalypseStance(bot, 'PRIME_UTILITY');
     const stance = stanceObj?.stance || 'LETHAL_FLUSH';
 
-    const tRow = tb.primeUtilMatrix[timingCategory] || {};
+    const tRow = tb.primeUtilMatrix?.[side]?.[timingCategory] || {};
     const scoreForUtil = (k) => {
         const cell = tRow[k];
         const base = cell?.weight ?? 0.55;
@@ -6294,7 +6387,7 @@ export function selectBotPrimeUtilityDecision(bot, utilKey, ctx) {
 
     const myUtilScore = scoreForUtil(utilKey);
     const sitWeight = tb.matrix?.PRIME_UTILITY?.[sit]?.weight ?? 0.55;
-    const timingWeight = tb.timingMatrix?.PRIME_UTILITY?.[timingCategory]?.weight ?? 0.55;
+    const timingWeight = tb.timingMatrix?.[side]?.PRIME_UTILITY?.[timingCategory]?.weight ?? 0.55;
     const combinedScore = myUtilScore * 0.55 + sitWeight * 0.25 + timingWeight * 0.20;
 
     // Compare against OTHER grenades the bot currently carries so it saves 花樣年華 for its learned best utility in this timing
@@ -6609,12 +6702,17 @@ function evaluateSharedTacticalOutcome(rec, winningTeam = null) {
     };
 }
 
-export function getApocalypseBaselineSamples(situation, timingCategory) {
+export function getApocalypseBaselineSamples(situation, timingCategory, team = null) {
     if (!isApocalypseMode()) return 0;
     loadBrain();
     const sit = APOC_SITUATIONS.includes(situation) ? situation : 'OPEN_DUEL';
     const tCat = APOC_TIMING_CATEGORIES.includes(timingCategory) ? timingCategory : 'ANGLE_AGGRO';
-    return brain.apocalypseTacticalBrain?.baselineMatrix?.[sit]?.[tCat]?.samples || 0;
+    const bm = brain.apocalypseTacticalBrain?.baselineMatrix;
+    if (!bm) return 0;
+    if (team === 'CT' || team === 'T') {
+        return bm[team]?.[sit]?.[tCat]?.samples || 0;
+    }
+    return (bm.CT?.[sit]?.[tCat]?.samples || 0) + (bm.T?.[sit]?.[tCat]?.samples || 0);
 }
 
 export function recordApocalypseBaselineHoldout(bot, situation = 'OPEN_DUEL', timingCategory = 'ANGLE_AGGRO') {
@@ -6665,7 +6763,8 @@ function evaluatePendingApocalypseBaselines(forceFlush = false, winningTeam = nu
 
         rec.resolved = true;
         const outcome = evaluateSharedTacticalOutcome(rec, winningTeam);
-        const cell = tb.baselineMatrix?.[rec.situation]?.[rec.timingCategory];
+        const side = rec.team === 'CT' ? 'CT' : 'T';
+        const cell = tb.baselineMatrix?.[side]?.[rec.situation]?.[rec.timingCategory];
         if (cell) {
             cell.samples = (cell.samples || 0) + 1;
             cell.lastRound = brain.roundsProcessed || 0;
@@ -6722,7 +6821,8 @@ function gradeApocalypseCastRecord(c, now, winningTeam) {
     const shared = evaluateSharedTacticalOutcome(c, winningTeam);
     const directFit = gradeDirectAbilityImpact(c, winningTeam);
 
-    const baseCell = tb?.baselineMatrix?.[c.situation]?.[c.timingCategory];
+    const side = c.team === 'CT' ? 'CT' : 'T';
+    const baseCell = tb?.baselineMatrix?.[side]?.[c.situation]?.[c.timingCategory];
     const hasReliableBaseline = (baseCell?.samples || 0) >= 3;
     const baselineFit = baseCell?.avgFit ?? 0.48;
     const advantageLift = shared.fit - baselineFit;
@@ -6860,7 +6960,8 @@ function evaluatePendingApocalypseCasts(forceFlush = false, winningTeam = null) 
                 cell.weight = Number(clamp(prevWeight * (1 - alpha) + impactFit * alpha, 0.12, 0.95).toFixed(3));
             }
 
-            const tCell = tb.timingMatrix?.[c.abilityKey]?.[tCat];
+            const side = c.team === 'CT' ? 'CT' : 'T';
+            const tCell = tb.timingMatrix?.[side]?.[c.abilityKey]?.[tCat];
             if (tCell) {
                 const prevT = tCell.weight ?? 0.50;
                 tCell.trials = (tCell.trials || 0) + 1;
@@ -6874,15 +6975,15 @@ function evaluatePendingApocalypseCasts(forceFlush = false, winningTeam = null) 
                     const dirLabel = isWinningPlayerPlay ? '模仿玩家' : (tCell.weight > prevT ? '強化' : '收斂');
                     const utilTag = c.thrownUtilKey ? ` [${c.thrownUtilKey}:${PRIME_UTIL_INTENTS[c.thrownUtilKey] || 'CTRL'}]` : '';
                     const ctrlTag = c._controlWon ? ' (控場優勢)' : '';
-                    tb.lastNote = `${dirLabel} ${abName}${utilTag} @ ${tLabel} [${liftStr}]${ctrlTag}`;
+                    tb.lastNote = `${dirLabel} [${side}] ${abName}${utilTag} @ ${tLabel} [${liftStr}]${ctrlTag}`;
                     if (tCell.weight > prevT + 0.045 || isWinningPlayerPlay) {
                         triggerTeamMutationPopup(c.isPlayerCast ? (c.team === 'CT' ? 'T' : 'CT') : c.team, 'GEN', 'GENERATED', `APOC_ADAPT_${tb.adaptations}`);
                     }
                 }
             }
 
-            if (c.abilityKey === 'PRIME_UTILITY' && c.thrownUtilKey && tb.primeUtilMatrix?.[tCat]?.[c.thrownUtilKey]) {
-                const uCell = tb.primeUtilMatrix[tCat][c.thrownUtilKey];
+            if (c.abilityKey === 'PRIME_UTILITY' && c.thrownUtilKey && tb.primeUtilMatrix?.[side]?.[tCat]?.[c.thrownUtilKey]) {
+                const uCell = tb.primeUtilMatrix[side][tCat][c.thrownUtilKey];
                 uCell.trials = (uCell.trials || 0) + 1;
                 uCell.lastRound = brain.roundsProcessed || 0;
                 const uAlpha = isWinningPlayerPlay ? 0.36 : (uCell.trials <= 3 ? 0.32 : 0.18);
@@ -6891,8 +6992,9 @@ function evaluatePendingApocalypseCasts(forceFlush = false, winningTeam = null) 
         }
 
         if (isWinningPlayerPlay) {
+            const pSide = c.team === 'CT' ? 'CT' : 'T';
             tb.playerLearnedCasts = (tb.playerLearnedCasts || 0) + 1;
-            const repeatedPlayerProof = (tb.timingMatrix?.[c.abilityKey]?.[tCat]?.playerSamples || 0) >= 2;
+            const repeatedPlayerProof = (tb.timingMatrix?.[pSide]?.[c.abilityKey]?.[tCat]?.playerSamples || 0) >= 2;
             if (repeatedPlayerProof) {
                 const child = evolveApocalypseTacticPool(c.abilityKey, [], {
                     situation: c.situation,
