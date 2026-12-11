@@ -2162,19 +2162,48 @@ export function evaluateEmergentAction(bot, distToTarget = 320) {
     const callerRole = bot.team === 'CT'
         ? (world.ctCallerState?.round === matchState.roundNumber ? world.ctCallerState.directives?.[bot.id]?.role : null)
         : (world.tCallerState?.round === matchState.roundNumber ? world.tCallerState.directives?.[bot.id]?.role : null);
-    const callerCommitAttack = Boolean(
-        callerRole?.startsWith('AWP_ATTACK_') ||
-        callerRole?.startsWith('DEFUSE_') ||
-        callerRole === 'PINCH_SWING' ||
-        callerRole === 'COLLAPSE_HELP' ||
-        callerRole === 'PROTECT_CARRIER' ||
-        callerRole === 'RETREAT_DISENGAGE' ||
-        callerRole === 'ROTATE_OPEN_SITE'
-    );
-    const callerHoldOrPrevent = Boolean(
-        callerRole?.startsWith('AWP_PREVENT_') ||
-        callerRole === 'FALL_BACK_WAIT'
-    );
+        const callerCommitAttack = Boolean(
+            callerRole?.startsWith('AWP_ATTACK_') ||
+            callerRole?.startsWith('DEFUSE_') ||
+            callerRole === 'PINCH_SWING' ||
+            callerRole === 'COLLAPSE_HELP' ||
+            callerRole === 'PROTECT_CARRIER' ||
+            callerRole === 'RETREAT_DISENGAGE' ||
+            callerRole === 'ROTATE_OPEN_SITE' ||
+            callerRole === 'TRADE_TRAIN' ||
+            callerRole === 'SYNC_SWING' ||
+            callerRole === 'UTIL_SUPPRESS' ||
+            callerRole === 'DROP_GRAB' ||
+            callerRole === 'DROP_ENGAGE' ||
+            callerRole === 'DROP_SUPPRESS' ||
+            callerRole === 'DROP_PIVOT_STAGE' ||
+            callerRole === 'POST_ENGAGE' ||
+            callerRole === 'POST_UTIL_SUPPRESS' ||
+            callerRole === 'POST_PIVOT' ||
+            callerRole === 'RETAKE_SWING' ||
+            callerRole === 'RETAKE_FLOOD' ||
+            callerRole === 'RETAKE_UTIL_FLUSH' ||
+            callerRole === 'COVER_DEFUSER' ||
+            callerRole === 'TEAM_SAVE'
+        );
+        const callerHoldOrPrevent = Boolean(
+            callerRole?.startsWith('AWP_PREVENT_') ||
+            callerRole === 'FALL_BACK_WAIT' ||
+            callerRole === 'SYNC_STAGE' ||
+            callerRole === 'BAIT_AND_KITE' ||
+            callerRole === 'FIRE_SUPPRESS' ||
+            callerRole === 'FIRE_SUPPRESS_HOLD' ||
+            callerRole === 'UTIL_DELAY' ||
+            callerRole === 'RETAKE_STAGE' ||
+            callerRole === 'DROP_C4_GUARD' ||
+            callerRole === 'DROP_C4_CHOKE' ||
+            callerRole === 'DROP_HARASS' ||
+            callerRole === 'DROP_FIRE_SUPPRESS' ||
+            callerRole === 'DROP_ESCORT_HOLD' ||
+            callerRole === 'POST_PLAY_TIME' ||
+            callerRole === 'POST_HARASS' ||
+            callerRole === 'POST_FIRE_SUPPRESS'
+        );
 
     const isPrePlantCarrier = bot.team === 'T' && bot.hasC4 && !c4State.isPlanted;
     let bestRule = null;
@@ -3603,15 +3632,24 @@ export function shouldBotHoldOutsideSmoke(bot, smokeCluster, opts = {}) {
     const callerRole = bot.team === 'CT'
         ? (world.ctCallerState?.round === matchState.roundNumber ? world.ctCallerState.directives?.[bot.id]?.role : null)
         : (world.tCallerState?.round === matchState.roundNumber ? world.tCallerState.directives?.[bot.id]?.role : null);
-    const callerCommitting = Boolean(
-        callerRole === 'PINCH_SWING' ||
-        callerRole === 'COLLAPSE_HELP' ||
-        callerRole === 'PROTECT_CARRIER' ||
-        callerRole === 'RETREAT_DISENGAGE' ||
-        callerRole === 'ROTATE_OPEN_SITE' ||
-        callerRole === 'COVER_DEFUSER' ||
-        callerRole === 'PINCH_T_THREAT' ||
-        callerRole === 'POST_PLANT_TRADE' ||
+        const callerCommitting = Boolean(
+            callerRole === 'PINCH_SWING' ||
+            callerRole === 'COLLAPSE_HELP' ||
+            callerRole === 'PROTECT_CARRIER' ||
+            callerRole === 'SYNC_SWING' ||
+            callerRole === 'RETAKE_SWING' ||
+            callerRole === 'RETAKE_FLOOD' ||
+            callerRole === 'RETREAT_DISENGAGE' ||
+            callerRole === 'ROTATE_OPEN_SITE' ||
+            callerRole === 'COVER_DEFUSER' ||
+            callerRole === 'TEAM_SAVE' ||
+            callerRole === 'PINCH_T_THREAT' ||
+            callerRole === 'POST_PLANT_TRADE' ||
+            callerRole === 'DROP_GRAB' ||
+        callerRole === 'DROP_ENGAGE' ||
+        callerRole === 'DROP_PIVOT_STAGE' ||
+        callerRole === 'POST_ENGAGE' ||
+        callerRole === 'POST_PIVOT' ||
         callerRole?.startsWith('AWP_ATTACK_') ||
         callerRole?.startsWith('DEFUSE_')
     );
