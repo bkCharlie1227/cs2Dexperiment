@@ -41,9 +41,45 @@
         <div id="hud-overlay" class="absolute inset-0 pointer-events-none flex flex-col justify-between p-4 hidden">
             
             <!-- Top HUD Bar -->
-            <div class="flex justify-between items-start w-full">
-                <!-- Mini-map Radar -->
-                <div class="flex flex-col gap-1.5">
+            <div class="relative flex justify-between items-start w-full">
+                <!-- Top-Left Stack: Match Score Line -> Mini-map Radar -> Under-Radar Elements -->
+                <div class="flex flex-col items-start gap-1.5">
+                    <!-- Match Header & Round Timer (Moved on top of Radar) -->
+                    <div class="cs-box-bg px-2.5 py-1.5 rounded-lg border border-amber-500/40 flex items-center gap-2.5 shadow-xl">
+                        <!-- CT Alive Badge -->
+                        <div id="hud-ct-alive" class="px-1.5 py-0.5 bg-blue-900/50 border border-blue-400/60 rounded text-[10px] font-extrabold text-blue-300 whitespace-nowrap">
+                            5 ALIVE
+                        </div>
+
+                        <!-- CT Round Score -->
+                        <div class="text-center min-w-[24px]">
+                            <div class="text-[8px] text-blue-400 font-bold leading-none">CT</div>
+                            <div id="hud-ct-score" class="text-xl font-black cs-hud-blue leading-none">0</div>
+                        </div>
+
+                        <div class="h-6 w-px bg-amber-500/30"></div>
+
+                        <!-- Round Phase & Timer -->
+                        <div class="text-center px-0.5">
+                            <div id="hud-round-phase" class="text-[8px] text-amber-500/80 font-bold tracking-wider whitespace-nowrap">ROUND 1 / 30</div>
+                            <div id="hud-timer" class="text-xl font-black cs-hud-yellow leading-none tracking-tight whitespace-nowrap">01:55</div>
+                        </div>
+
+                        <div class="h-6 w-px bg-amber-500/30"></div>
+
+                        <!-- T Round Score -->
+                        <div class="text-center min-w-[24px]">
+                            <div class="text-[8px] text-red-400 font-bold leading-none">T</div>
+                            <div id="hud-t-score" class="text-xl font-black cs-hud-red leading-none">0</div>
+                        </div>
+
+                        <!-- T Alive Badge -->
+                        <div id="hud-t-alive" class="px-1.5 py-0.5 bg-red-900/50 border border-red-400/60 rounded text-[10px] font-extrabold text-red-300 whitespace-nowrap">
+                            5 ALIVE
+                        </div>
+                    </div>
+
+                    <!-- Mini-map Radar & Under-Radar Kill Banner -->
                     <div class="relative">
                         <div id="radar-wrapper" class="relative w-36 h-36 cs-box-bg rounded-lg overflow-hidden p-1 border border-amber-500/40 shadow-lg">
                             <canvas id="radarCanvas" class="w-full h-full rounded"></canvas>
@@ -52,7 +88,7 @@
                                 TACTICAL RADAR
                             </div>
                         </div>
-                        <!-- 3-Win Streak Expertise Kill Banner (Always 5px under radar, synced to weapon kill banner) -->
+                        <!-- 3-Win Streak Expertise Kill Banner (Always 5px under radar, moves automatically with radar) -->
                         <div id="streak-kill-banner" style="top: calc(100% + 5px);"
                             class="hidden absolute left-0 z-20 min-w-[144px] w-max max-w-[200px] px-2 py-1.5 rounded-lg border shadow-2xl pointer-events-none flex items-center gap-2 overflow-hidden">
                             <img id="streak-kill-banner-badge" alt="Streak Badge"
@@ -65,56 +101,23 @@
                             <div id="streak-kill-banner-bar" class="absolute bottom-0 left-0 h-[2px] w-full"></div>
                         </div>
                     </div>
-                    <!-- Buy Zone Notice -->
-                    <div id="buy-notice" class="cs-box-bg px-2.5 py-0.5 rounded border border-amber-500/40 text-[11px] font-bold cs-hud-yellow animate-pulse hidden text-center">
+
+                    <!-- Buy Zone Notice (Aligned to Radar Width) -->
+                    <div id="buy-notice" class="w-36 cs-box-bg px-2.5 py-0.5 rounded border border-amber-500/40 text-[11px] font-bold cs-hud-yellow animate-pulse hidden text-center">
                         [B] BUY MENU
                     </div>
                 </div>
 
-                <!-- Match Header & Round Timer -->
-                <div class="flex flex-col items-center">
-                    <div class="cs-box-bg px-5 py-2 rounded-b-xl border-t-0 border border-amber-500/40 flex items-center gap-4 shadow-xl">
-                        <!-- CT Alive Badge -->
-                        <div id="hud-ct-alive" class="px-2 py-0.5 bg-blue-900/50 border border-blue-400/60 rounded text-[11px] font-extrabold text-blue-300">
-                            5 ALIVE
-                        </div>
-
-                        <!-- CT Round Score -->
-                        <div class="text-center min-w-[32px]">
-                            <div class="text-[9px] text-blue-400 font-bold">CT</div>
-                            <div id="hud-ct-score" class="text-2xl font-black cs-hud-blue leading-none">0</div>
-                        </div>
-
-                        <div class="h-7 w-px bg-amber-500/30"></div>
-
-                        <!-- Center Round Phase & Timer -->
-                        <div class="text-center px-1">
-                            <div id="hud-round-phase" class="text-[9px] text-amber-500/80 font-bold tracking-wider">ROUND 1 / 30</div>
-                            <div id="hud-timer" class="text-2xl font-black cs-hud-yellow leading-none tracking-tight">01:55</div>
-                        </div>
-
-                        <div class="h-7 w-px bg-amber-500/30"></div>
-
-                        <!-- T Round Score -->
-                        <div class="text-center min-w-[32px]">
-                            <div class="text-[9px] text-red-400 font-bold">T</div>
-                            <div id="hud-t-score" class="text-2xl font-black cs-hud-red leading-none">0</div>
-                        </div>
-
-                        <!-- T Alive Badge -->
-                        <div id="hud-t-alive" class="px-2 py-0.5 bg-red-900/50 border border-red-400/60 rounded text-[11px] font-extrabold text-red-300">
-                            5 ALIVE
-                        </div>
-                    </div>
-
+                <!-- Top-Center Status Stack (Anchored dead-center independent of Top-Left width) -->
+                <div class="absolute top-0 left-1/2 -translate-x-1/2 flex flex-col items-center pointer-events-none">
                     <!-- C4 Status Indicator -->
-                    <div id="hud-c4-status" class="mt-1.5 cs-box-bg px-3.5 py-1 rounded-full border border-red-500/60 hidden flex items-center gap-2 shadow-lg">
+                    <div id="hud-c4-status" class="cs-box-bg px-3.5 py-1 rounded-full border border-red-500/60 hidden flex items-center gap-2 shadow-lg">
                         <div class="w-3 h-3 rounded-full bg-red-600 animate-ping"></div>
                         <span id="hud-c4-text" class="text-[11px] font-black text-red-400 tracking-wider">C4 PLANTED (35s)</span>
                     </div>
         
                     <!-- Practice Mode Live Sandbox Toolbar -->
-                    <div id="practice-toolbar" class="mt-2 cs-box-bg px-2.5 py-1.5 rounded-xl border border-amber-400/60 hidden flex flex-wrap items-center justify-center gap-1.5 shadow-xl pointer-events-auto cursor-default">
+                    <div id="practice-toolbar" class="mt-1.5 cs-box-bg px-2.5 py-1.5 rounded-xl border border-amber-400/60 hidden flex flex-wrap items-center justify-center gap-1.5 shadow-xl pointer-events-auto cursor-default">
                         <button id="btn-practice-player-immune" class="px-2.5 py-1 rounded-lg bg-black/70 border border-amber-500/40 text-[10px] font-black text-gray-300 hover:border-amber-300 transition-all cursor-pointer">
                             ✨ SELF IMMUNE: OFF
                         </button>
