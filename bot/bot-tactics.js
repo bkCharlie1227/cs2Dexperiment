@@ -890,9 +890,6 @@ function assignAWPOrders(team, scheduler) {
     });
 }
 
-function assignAntiAWPPinchOrders() {
-    // Anti-AWP decisions (AWP_ATTACK vs. AWP_PREVENT) are strictly owned by CT/T Caller
-}
 function assignSuspicionOrders(team, scheduler) {
     const roundElapsed = 115 - matchState.roundTimer;
     const minEscalationTime = team === "T" ? 3.5 : 8.5;
@@ -1059,25 +1056,6 @@ function assignPredictedCutoffOrders(team, scheduler) {
             expiresAt: world.gameTime + 2.0
         });
     }
-}
-
-function assignDefaultExecuteOrders(team, aliveCount, scheduler) {
-    if (team !== "T" || c4State.isPlanted) return;
-
-    const fastExecute = isTFastExecuteActive();
-    scheduler.getUnclaimed().forEach(bot => {
-        const siteRect = bot.assignedSite === "B" ? MAP.siteB : MAP.siteA;
-        const role = (!fastExecute && aliveCount >= 4 && bot.archetype === "SUPPORT")
-            ? "SUPPRESS_COVER"
-            : "BREACH_ENTRY";
-        scheduler.setOrder(bot, {
-            role,
-            targetPos: { x: siteRect.safeSpot.x, y: siteRect.safeSpot.y },
-            focusPos: null,
-            isDefaultExecute: true,
-            expiresAt: world.gameTime + 1.4
-        });
-    });
 }
 
 function isPinchRouteDangerous(bot, destPos, ignoreHotzone) {
@@ -2560,7 +2538,6 @@ export function updateCTCallerSystem() {
 
     st.directives = nextDirs;
 }
-        const awpCallPost = evaluateTeamAWPCall("CT", ctBots);
         st.activeCall = {
             type: awpCallPost ? awpCallPost.mode : "RETAKE_EXEC",
             targetSite: c4State.plantSite || "A",
@@ -3139,6 +3116,7 @@ export function updateTCallerSystem() {
 
         let callType = "CLEAN_GRAB";
         let subCall = "CLEAN_GRAB";
+        world.tPendingDropPivotSite = null;
         const nextDirs = {};
 
         if (isElimOverride) {
@@ -4133,7 +4111,6 @@ export function updateTCallerSystem() {
     };
     st.directives = nextDirs;
 }
-    const oppSite = curTargetSite === "A" ? "B" : "A";
     const allLivingT = (world.livingT || []).filter(t => t && !t.isDead);
     const allCTs = [world.player, ...(world.bots || [])].filter(e => e && e.team === "CT");
 
