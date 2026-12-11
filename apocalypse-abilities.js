@@ -762,6 +762,11 @@ function isBotLockedByCallerOrObjective(bot) {
         callerRole === "PINCH_SWING" ||
         callerRole === "RETREAT_DISENGAGE" ||
         callerRole === "ROTATE_OPEN_SITE" ||
+        callerRole.startsWith("DROP_") ||
+        callerRole.startsWith("POST_") ||
+        callerRole.startsWith("RETAKE_") ||
+        callerRole === "COVER_DEFUSER" ||
+        callerRole === "TEAM_SAVE" ||
         callerRole.startsWith("AWP_ATTACK_") ||
         callerRole.startsWith("AWP_PREVENT_") ||
         callerRole.startsWith("DEFUSE_");
