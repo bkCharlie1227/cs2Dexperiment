@@ -5360,6 +5360,7 @@ function trySuperRangeClueReturnFire(bot, dt) {
                 sourceTag: isSixthSenseIntel ? "SIXTH_SENSE_EXACT" : (isSmokeSparkIntel ? "SMOKE_SPARK_920" : "MUTUAL_VISION_920")
             };
         }
+    }
 
     // Visual gunfire sparks inside smoke (540-920px, clear wall LOS only)
     const sparks = world.smokeFireSparks || [];
