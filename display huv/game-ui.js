@@ -36,6 +36,7 @@ import { buyItem } from '../combat-match/match-cycle.js';
 import { getPracticePreviewTier, cyclePracticePreviewTier } from '../expert-soul-harvest.js';
 import { setPracticeEasyPurifyTier } from '../easy-purify.js';
 import { setPracticeHardCaughtTier } from '../hard-caught.js';
+import { getApocalypseRoundLockRemaining } from '../apocalypse-abilities.js';
 import {
     getEvolutionUIStatus,
     runDoomEvolutionClean,
@@ -1212,8 +1213,12 @@ export function updateHUD() {
                     (target.sixthSenseCastUntil || 0) - now
                 );
                 const gapRem = Math.max(0, (target.apocalypseCooldownUntil || 0) - now);
+                const roundLockRem = getApocalypseRoundLockRemaining();
 
-                if (target.primeUtilityCharged && primeRem > 0.05) {
+                if (roundLockRem > 0.05) {
+                    stateEl.innerText = `🔒 ${roundLockRem.toFixed(1)}s`;
+                    stateEl.className = "px-2 py-0.5 rounded bg-rose-950/90 border border-rose-500/70 text-[10px] font-black text-rose-300 whitespace-nowrap";
+                } else if (target.primeUtilityCharged && primeRem > 0.05) {
                     stateEl.innerText = `CHARGED ${primeRem.toFixed(1)}s`;
                     stateEl.className = "px-2 py-0.5 rounded bg-amber-950/90 border border-amber-400 text-[10px] font-black text-amber-300 animate-pulse whitespace-nowrap";
                 } else if (buffRem > 0.05) {
