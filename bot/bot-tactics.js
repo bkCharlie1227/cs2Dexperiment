@@ -2062,20 +2062,20 @@ export function updateCTCallerSystem() {
     const enemyCount = Math.max(1, chosenRep.count);
     const isHeavyOrC4 = chosenRep.c4Confirmed || chosenRep.isRushOrStall || enemyCount >= 2;
 
-    // Classify all living CTs (including human player) into on-site defenders vs. rotators
+    // Classify living CTs by actual physical presence (never count a 900px-away rotator just because commitCTSiteRotation changed its site tag)
     const allLivingCT = (world.livingCT || []).filter(c => c && !c.isDead);
     const onSiteCTs = allLivingCT.filter(c => {
         const mySite = c.assignedCTStrat?.site || getCTSectorForPoint(c.x, c.y);
-        return mySite === chosenSite || Math.hypot(c.x - focusPos.x, c.y - focusPos.y) <= 440;
+        const physicallyAtSite = c.isBot ? Boolean(c.hasReachedAssignedSite) : (getCTSectorForPoint(c.x, c.y) === chosenSite);
+        return Math.hypot(c.x - focusPos.x, c.y - focusPos.y) <= 480 || (physicallyAtSite && mySite === chosenSite);
     });
     const offSiteBots = ctBots
         .filter(b => !onSiteCTs.includes(b))
         .sort((a, b) => Math.hypot(focusPos.x - a.x, focusPos.y - a.y) - Math.hypot(focusPos.x - b.x, focusPos.y - b.y));
 
     const pinchDist = callerArch === "ENTRY" ? 490 : 420;
-    const backupArrivedNearFocus = onSiteCTs.length >= 2 && onSiteCTs.some(c =>
-        Math.hypot(c.x - focusPos.x, c.y - focusPos.y) <= pinchDist
-    );
+    const ctsWithinPinchRange = onSiteCTs.filter(c => Math.hypot(c.x - focusPos.x, c.y - focusPos.y) <= pinchDist).length;
+    const backupArrivedNearFocus = ctsWithinPinchRange >= 2;
     const friendlyFlashPopping = (world.teamUtilityReservations || []).some(r =>
         r && r.team === "CT" && r.type === "FLASH" &&
         Math.hypot(r.x - focusPos.x, r.y - focusPos.y) <= 420 &&
@@ -2089,15 +2089,24 @@ export function updateCTCallerSystem() {
 
     let callType = "LOCAL_REINFORCE";
     if (isHeavyOrC4) {
-        if (anchorOutnumbered && hasIncomingHelp && !friendlyFlashPopping) {
-            callType = "STALL_AND_COLLAPSE";
-        } else if (backupArrivedNearFocus || friendlyFlashPopping) {
+        if (backupArrivedNearFocus || friendlyFlashPopping) {
             callType = "PINCH_NOW";
+        } else if (anchorOutnumbered && hasIncomingHelp) {
+            callType = "STALL_AND_COLLAPSE";
         } else {
             callType = "FULL_ROTATE";
         }
     } else if (backupArrivedNearFocus || friendlyFlashPopping) {
         callType = "PINCH_NOW";
+    }
+
+    // Hysteresis: keep STALL_AND_COLLAPSE / PINCH_NOW steady on the same site until backup arrives, flash pops, or lock expires
+    if (lockActive && prevCall.targetSite === chosenSite && !friendlyFlashPopping) {
+        if (prevCall.type === "STALL_AND_COLLAPSE" && !backupArrivedNearFocus && hasIncomingHelp) {
+            callType = "STALL_AND_COLLAPSE";
+        } else if (prevCall.type === "PINCH_NOW" && ctsWithinPinchRange >= 1) {
+            callType = "PINCH_NOW";
+        }
     }
 
     const lockChanged = prevCall.targetSite !== chosenSite || prevCall.type !== callType;
