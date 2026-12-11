@@ -1156,14 +1156,30 @@ export function updateHUD() {
             const pMeta = activeKey ? APOCALYPSE_ABILITY_META[activeKey] : null;
             const readyCount = equipped.filter(k => !usedMap[k]).length;
 
+            const hasAnyUtil = Boolean(
+                target.hasHE || target.hasSmoke || target.hasFlash || (target.flashCount || 0) > 0 || target.hasMolotov
+            );
+            const primeRem = target.primeUtilityCharged
+                ? Math.max(0, (target.primeUtilityUntil || 0) - now)
+                : 0;
+            const primeLockedNoUtil = activeKey === "PRIME_UTILITY" && !usedMap["PRIME_UTILITY"] && !hasAnyUtil;
+
             const nameEl = document.getElementById('hud-apocalypse-ability-name');
             const slotsEl = document.getElementById('hud-apocalypse-ability-slots');
             const stateEl = document.getElementById('hud-apocalypse-ability-state');
 
             if (nameEl) {
-                nameEl.innerText = pMeta
-                    ? (usedMap[activeKey] ? `${pMeta.name} (已用)` : pMeta.name)
-                    : "無異能";
+                if (!pMeta) {
+                    nameEl.innerText = "無異能";
+                } else if (usedMap[activeKey]) {
+                    nameEl.innerText = `${pMeta.name} (已用)`;
+                } else if (activeKey === "PRIME_UTILITY" && primeRem > 0.05) {
+                    nameEl.innerText = `${pMeta.name} (${primeRem.toFixed(1)}s)`;
+                } else if (primeLockedNoUtil) {
+                    nameEl.innerText = `${pMeta.name} (無道具)`;
+                } else {
+                    nameEl.innerText = pMeta.name;
+                }
             }
 
             if (slotsEl) {
@@ -1172,12 +1188,17 @@ export function updateHUD() {
                     const m = APOCALYPSE_ABILITY_META[k];
                     const isCur = k === activeKey;
                     const isSpent = Boolean(usedMap[k]);
+                    const isNoUtilLock = k === "PRIME_UTILITY" && !isSpent && !hasAnyUtil;
                     const pill = document.createElement('span');
                     pill.className = isSpent
                         ? "px-1 py-0.2 rounded text-[8px] font-bold bg-zinc-900/80 border border-zinc-700 text-zinc-500 line-through"
-                        : isCur
-                            ? "px-1.5 py-0.2 rounded text-[8px] font-black bg-amber-500/25 border border-amber-400 text-amber-200"
-                            : "px-1 py-0.2 rounded text-[8px] font-bold bg-black/70 border border-gray-600 text-gray-300";
+                        : isNoUtilLock
+                            ? (isCur
+                                ? "px-1.5 py-0.2 rounded text-[8px] font-bold bg-zinc-900/85 border border-zinc-500 text-zinc-400 opacity-75"
+                                : "px-1 py-0.2 rounded text-[8px] font-bold bg-zinc-950/80 border border-zinc-700 text-zinc-500 opacity-65")
+                            : isCur
+                                ? "px-1.5 py-0.2 rounded text-[8px] font-black bg-amber-500/25 border border-amber-400 text-amber-200"
+                                : "px-1 py-0.2 rounded text-[8px] font-bold bg-black/70 border border-gray-600 text-gray-300";
                     pill.innerText = m ? m.name.slice(0, 2) : k.slice(0, 2);
                     slotsEl.appendChild(pill);
                 });
@@ -1192,8 +1213,8 @@ export function updateHUD() {
                 );
                 const gapRem = Math.max(0, (target.apocalypseCooldownUntil || 0) - now);
 
-                if (target.primeUtilityCharged) {
-                    stateEl.innerText = "CHARGED";
+                if (target.primeUtilityCharged && primeRem > 0.05) {
+                    stateEl.innerText = `CHARGED ${primeRem.toFixed(1)}s`;
                     stateEl.className = "px-2 py-0.5 rounded bg-amber-950/90 border border-amber-400 text-[10px] font-black text-amber-300 animate-pulse whitespace-nowrap";
                 } else if (buffRem > 0.05) {
                     stateEl.innerText = `ACTIVE ${buffRem.toFixed(1)}s`;
@@ -1204,6 +1225,9 @@ export function updateHUD() {
                 } else if (gapRem > 0.05) {
                     stateEl.innerText = `CD ${gapRem.toFixed(1)}s`;
                     stateEl.className = "px-2 py-0.5 rounded bg-orange-950/90 border border-orange-400 text-[10px] font-black text-orange-300 whitespace-nowrap";
+                } else if (primeLockedNoUtil) {
+                    stateEl.innerText = "NO UTIL";
+                    stateEl.className = "px-2 py-0.5 rounded bg-zinc-900/90 border border-zinc-600 text-[10px] font-black text-zinc-400 whitespace-nowrap";
                 } else {
                     stateEl.innerText = (isPractice && isLocalPlayer) ? "READY (∞)" : `READY (${readyCount}/${equipped.length})`;
                     stateEl.className = "px-2 py-0.5 rounded bg-emerald-950/90 border border-emerald-400 text-[10px] font-black text-emerald-300 whitespace-nowrap";
