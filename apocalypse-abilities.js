@@ -236,7 +236,8 @@ function spawnTwoShadowClones(caster, stance = "BAIT_CROSSFIRE") {
         for (const dist of [46, 34, 24]) {
             const cx = caster.x + Math.cos(sideAng) * dist;
             const cy = caster.y + Math.sin(sideAng) * dist;
-            if (!checkWallCollision(cx, cy, TORSO_RADIUS + 2)) {
+            if (!checkWallCollision(cx, cy, TORSO_RADIUS + 2) &&
+                getMapLineOfSight(caster.x, caster.y, cx, cy)) {
                 sx = cx;
                 sy = cy;
                 break;
@@ -461,7 +462,7 @@ function buildBotApocalypseContext(bot, now) {
         getMapLineOfSight(bot.x, bot.y, f.x, f.y)
     );
     const facingSmokeObstacle = Boolean(
-        bot.blockingSmokeCloud ||
+        bot.activeBlockingSmoke ||
         bot.cachedSmokeEnemyTarget ||
         isInsideSmoke(bot.x, bot.y, 14)
     );
@@ -489,14 +490,24 @@ function buildBotApocalypseContext(bot, now) {
     if (enemySixthSenseAlert || seesEnemyBuffed || seesEnemyClone) {
         activeSituations.push('COUNTER_ABILITY');
     }
-    if (c4State.isPlanted && (bot.team === "CT" || c4State.isBeingDefused || inContact)) {
+    const callerRole = bot.team === "CT"
+        ? (world.ctCallerState?.round === matchState.roundNumber ? world.ctCallerState.directives?.[bot.id]?.role : null)
+        : (world.tCallerState?.round === matchState.roundNumber ? world.tCallerState.directives?.[bot.id]?.role : null);
+
+    if (callerRole === "FALL_BACK_WAIT" && !activeSituations.includes('OUTNUMBERED_PRESSURE')) {
+        activeSituations.push('OUTNUMBERED_PRESSURE');
+    }
+    if (c4State.isPlanted && (bot.team === "CT" || c4State.isBeingDefused || callerRole?.startsWith("DEFUSE_") || inContact)) {
         activeSituations.push('RETAKE_OBJECTIVE');
     }
     if (bot.isHoldingSiteGuard || bot.isHoldingCrossfire || bot.executePhase === "DEFEND_BOMB" ||
+        callerRole === "ANCHOR_HOLD" || callerRole === "AWP_PREVENT_HOLD" ||
         (bot.team === "CT" && !c4State.isPlanted && inContact)) {
         activeSituations.push('SITE_HOLD');
     }
-    if (bot.team === "T" && !c4State.isPlanted && (bot.executePhase === "BREACH" || bot.isApproachingSite || inContact)) {
+    if (callerRole === "PINCH_SWING" || callerRole === "COLLAPSE_HELP" || callerRole?.startsWith("AWP_ATTACK_") ||
+        callerRole === "PROTECT_CARRIER" ||
+        (bot.team === "T" && !c4State.isPlanted && (bot.executePhase === "BREACH" || bot.isApproachingSite || inContact))) {
         activeSituations.push('SITE_ATTACK');
     }
     if (activeSituations.length === 0 && (urgentAudio || (115 - matchState.roundTimer) >= 14.0)) {
@@ -545,6 +556,8 @@ function isAbilitySaneRightNow(bot, abilityKey, ctx, now) {
 
     if (abilityKey === APOCALYPSE_ABILITIES.PRIME_UTILITY) {
         if (bot.primeUtilityCharged) return false;
+        // AWPers skip almost all grenade throws in bot-tactics.js — only charge PRIME_UTILITY if already throwing
+        if (bot.getEquippedKey?.() === "AWP" && !bot.pendingUtilityThrow) return false;
         const hasLethal = Boolean(bot.hasHE || bot.hasMolotov);
         const hasTactical = Boolean(bot.hasSmoke || bot.hasFlash);
         if (!hasLethal && !hasTactical) return false;
@@ -575,6 +588,7 @@ function isAbilitySaneRightNow(bot, abilityKey, ctx, now) {
    export function evaluateBotApocalypseAbility(bot, dt) {
     if (world.gameMode === "PRACTICE" || !isApocalypseMode() || !bot || !bot.isBot || bot.isDead) return false;
     if (matchState.roundPhase !== "COMBAT" || bot.apocalypseUsedThisRound) return false;
+    if (bot.isDefusing || bot.executePhase === "PLANT_LOCK") return false;
 
     const now = world.gameTime;
     if ((bot.apocalypseCooldownUntil || 0) > now) return false;
@@ -626,14 +640,15 @@ function isAbilitySaneRightNow(bot, abilityKey, ctx, now) {
 /* ==========================================================================
    PER-TICK APOCALYPSE SIMULATION (SIXTH SENSE, CLONES, AWP CAP & FX)
    ========================================================================== */
-export function applyBotAdrenalineBoost(bot, prevX, prevY) {
+   export function applyBotAdrenalineBoost(bot, prevX, prevY) {
     if (!bot || bot.isDead || (bot.adrenalineUntil || 0) <= world.gameTime) return;
     const dx = bot.x - prevX;
     const dy = bot.y - prevY;
-    if (Math.abs(dx) < 0.001 && Math.abs(dy) < 0.001) return;
+    const moved = Math.hypot(dx, dy);
+    // Ignore sub-pixel noise and abnormal single-frame wall-eject jumps
+    if (moved < 0.001 || moved > 18) return;
 
-    // Base move = 1.0x; add +0.25x => +25% (1.25x total speed)
-    const extraMult = Math.max(0, (APOCALYPSE_ABILITY_META.ADRENALINE.speedMult || 1.25) - 1.0);
+    const extraMult = Math.max(0, (APOCALYPSE_ABILITY_META.ADRENALINE.speedMult || 1.50) - 1.0);
     if (extraMult <= 0) return;
 
     const stepX = dx * extraMult;
@@ -693,18 +708,23 @@ function detectObservableEnemyAbilityThreat(bot, now) {
         }
     }
 
-    // 2. Visible incoming 1.5x Prime Utility grenade or burning Prime Molotov
-    for (let i = 0; i < (world.grenades || []).length; i++) {
-        const g = world.grenades[i];
-        if (!g || !g.isPrimeUtility || !g.owner || g.owner.team === bot.team) continue;
-        if (Math.hypot(g.x - bot.x, g.y - bot.y) <= 360 && getMapLineOfSight(bot.x, bot.y, g.x, g.y)) {
-            return { enemyAbility: APOCALYPSE_ABILITIES.PRIME_UTILITY, threatX: g.x, threatY: g.y, target: g.owner };
+    // 2. Visible incoming 1.5x Prime Utility grenade (respects smoke occlusion)
+    const botSmoked = isInsideSmoke(bot.x, bot.y, 10);
+    if (!botSmoked) {
+        for (let i = 0; i < (world.grenades || []).length; i++) {
+            const g = world.grenades[i];
+            if (!g || !g.isPrimeUtility || !g.owner || g.owner.team === bot.team) continue;
+            if (isInsideSmoke(g.x, g.y, 10)) continue;
+            if (Math.hypot(g.x - bot.x, g.y - bot.y) <= 360 && getMapLineOfSight(bot.x, bot.y, g.x, g.y)) {
+                return { enemyAbility: APOCALYPSE_ABILITIES.PRIME_UTILITY, threatX: g.x, threatY: g.y, target: g.owner };
+            }
         }
     }
 
-    // 3. Observable Shadow Clone bait (multiple visible silhouettes or silent runner while gunfire comes elsewhere)
-    const visibleEnemyClones = (apocalypseState.clones || []).filter(cl =>
+    // 3. Observable Shadow Clone bait (respects smoke occlusion)
+    const visibleEnemyClones = botSmoked ? [] : (apocalypseState.clones || []).filter(cl =>
         cl && !cl.isDead && !cl.fadingOut && cl.team !== bot.team &&
+        !isInsideSmoke(cl.x, cl.y, 10) &&
         Math.hypot(cl.x - bot.x, cl.y - bot.y) <= 500 &&
         getMapLineOfSight(bot.x, bot.y, cl.x, cl.y)
     );
@@ -714,28 +734,47 @@ function detectObservableEnemyAbilityThreat(bot, now) {
         return { enemyAbility: APOCALYPSE_ABILITIES.SHADOW_CLONE, threatX: cl.x, threatY: cl.y, target: cl };
     }
 
-    // 4. Global broadcast alert when opposing team triggers Sixth Sense
+    // 4. Global broadcast alert when opposing team triggers Sixth Sense (fair intel only — never leaks live enemies[0] GPS)
     if ((apocalypseState.sixthSenseUntilByTeam?.[enemyTeam] || 0) > now) {
-        const refThreat = bot.lastHeardSound || bot.targetEnemy || enemies[0] || { x: bot.x + 120, y: bot.y };
+        const intelMap = bot.team === "CT" ? world.sharedEnemyIntelCT : world.sharedEnemyIntelT;
+        const freshIntel = Object.values(intelMap || {}).find(i =>
+            i && i.enemy && !i.enemy.isDead && !i.isSpotCleared && (now - i.time) <= 5.0
+        );
+        const refThreat = bot.targetEnemy ||
+            (bot.lastHeardSound && (now - bot.lastHeardSound.time) <= 4.0 ? bot.lastHeardSound : null) ||
+            (freshIntel ? { x: freshIntel.x, y: freshIntel.y } : null) ||
+            { x: bot.x + Math.cos(bot.angle || 0) * 260, y: bot.y + Math.sin(bot.angle || 0) * 260 };
         return { enemyAbility: APOCALYPSE_ABILITIES.SIXTH_SENSE, threatX: refThreat.x, threatY: refThreat.y, target: null };
     }
 
     return null;
 }
 
-function stepBotCounterMove(bot, angle, speed, dt) {
-    const dx = Math.cos(angle) * speed * dt;
-    const dy = Math.sin(angle) * speed * dt;
-    const nx = bot.x + dx;
-    const ny = bot.y + dy;
-    const hitsFire = world.firePatches.some(f => f.life > 0.35 && isPointInFire(nx, ny, f, bot.radius + 6));
-    if (hitsFire) return;
-    if (!checkWallCollision(nx, bot.y, bot.radius)) bot.x = nx;
-    if (!checkWallCollision(bot.x, ny, bot.radius)) bot.y = ny;
+function isBotLockedByCallerOrObjective(bot) {
+    if (bot.isDefusing || bot.executePhase === "PLANT_LOCK") return true;
+    const callerRole = bot.team === "CT"
+        ? (world.ctCallerState?.round === matchState.roundNumber ? world.ctCallerState.directives?.[bot.id]?.role : null)
+        : (world.tCallerState?.round === matchState.roundNumber ? world.tCallerState.directives?.[bot.id]?.role : null);
+    if (!callerRole) return false;
+    return callerRole === "PROTECT_CARRIER" ||
+        callerRole === "FALL_BACK_WAIT" ||
+        callerRole === "COLLAPSE_HELP" ||
+        callerRole === "PINCH_SWING" ||
+        callerRole === "RETREAT_DISENGAGE" ||
+        callerRole === "ROTATE_OPEN_SITE" ||
+        callerRole.startsWith("AWP_ATTACK_") ||
+        callerRole.startsWith("AWP_PREVENT_") ||
+        callerRole.startsWith("DEFUSE_");
 }
 
 function evaluateBotApocalypseCounterplay(bot, dt, now) {
     if (world.gameMode === "PRACTICE" || !bot || !bot.isBot || bot.isDead || matchState.roundPhase !== "COMBAT") return;
+
+    // Caller system & active plant/defuse locks always come first — never tug a bot off a Caller directive or bomb
+    if (isBotLockedByCallerOrObjective(bot)) {
+        bot._apocCounterState = null;
+        return;
+    }
 
     // 1. Detect new observable enemy ability cues (~8Hz) when no counter response is active
     if (!bot._apocCounterState || now >= bot._apocCounterState.expiresAt) {
@@ -761,64 +800,63 @@ function evaluateBotApocalypseCounterplay(bot, dt, now) {
             threatX: cue.threatX,
             threatY: cue.threatY,
             coverPt,
+            appliedOnce: false,
             startedAt: now,
             expiresAt: now + (gene.holdSec ?? 1.8)
         };
         onEvoApocalypseCounterStart(bot, cue.enemyAbility, gene, { x: cue.threatX, y: cue.threatY });
     }
 
-    // 2. Execute lightweight, wall-safe tactical counterplay adjustment
+    // 2. Delegate movement cleanly to bot-brain.js (zero double-moves / zero super-speed stacking)
     const st = bot._apocCounterState;
     if (!st || now >= st.expiresAt) return;
 
     const tactic = st.tactic;
-    const awayAng = Math.atan2(bot.y - st.threatY, bot.x - st.threatX);
-    const towardAng = normalizeAngle(awayAng + Math.PI);
-    const retreatBias = st.gene?.retreatBias ?? 0.65;
 
-    if (tactic === 'EVACUATE_SMOKE_COVER' && isInsideSmoke(bot.x, bot.y, 12)) {
-        stepBotCounterMove(bot, awayAng, 95, dt);
-        return;
-    }
+    if (!st.appliedOnce) {
+        st.appliedOnce = true;
 
-    if (tactic === 'SMOKE_BREAK_LOCK') {
-        const nearSmoke = (world.smokeClouds || []).find(c => c && c.life > 1.2 && Math.hypot(c.x - bot.x, c.y - bot.y) <= c.radius + 135);
-        if (nearSmoke && !isInsideSmoke(bot.x, bot.y, 6)) {
-            stepBotCounterMove(bot, Math.atan2(nearSmoke.y - bot.y, nearSmoke.x - bot.x), 85, dt);
-            return;
+        if (tactic === 'EVACUATE_SMOKE_COVER' && isInsideSmoke(bot.x, bot.y, 12)) {
+            bot.smokePushCommitted = true;
+            bot.smokePushCommitUntil = Math.max(bot.smokePushCommitUntil || 0, now + 1.8);
+            bot.smokeHoldState = null;
+            bot.smokeBackoutHold = null;
+            bot.areaControlState = null;
+        } else if (tactic === 'SMOKE_BREAK_LOCK') {
+            const nearSmoke = (world.smokeClouds || []).find(c => c && c.life > 1.2 && Math.hypot(c.x - bot.x, c.y - bot.y) <= c.radius + 135);
+            if (nearSmoke && !isInsideSmoke(bot.x, bot.y, 6) && !bot.utilityCoverRetreat) {
+                bot.utilityCoverRetreat = {
+                    x: nearSmoke.x,
+                    y: nearSmoke.y,
+                    threatX: st.threatX,
+                    threatY: st.threatY,
+                    expiresAt: Math.min(st.expiresAt, now + 1.1)
+                };
+            }
+        } else if (st.coverPt && ['TUCK_HARD_COVER', 'ANCHOR_THICK_WALL', 'EVACUATE_SMOKE_COVER'].includes(tactic)) {
+            if (!bot.utilityCoverRetreat && Math.hypot(st.coverPt.x - bot.x, st.coverPt.y - bot.y) > 20) {
+                bot.utilityCoverRetreat = {
+                    x: st.coverPt.x,
+                    y: st.coverPt.y,
+                    threatX: st.threatX,
+                    threatY: st.threatY,
+                    expiresAt: Math.min(st.expiresAt, now + 1.1)
+                };
+                bot.areaControlState = null;
+            }
+        } else if (tactic === 'DISPERSE_WIDE' || tactic === 'KITE_SPACING' || tactic === 'BACK_OFF_DENY_BAIT') {
+            // One-time strafe initiation (lets normal combat cadence resume so bots can still stop & shoot accurately)
+            bot.combatCadenceState = "STRAFE";
+            bot.combatCadenceTimer = 0;
+            bot.areaControlState = null;
+        } else if (tactic === 'COMMIT_HEADSHOT_BURST' || tactic === 'HOLD_CROSSFIRE_ANGLE') {
+            // Valid cadence state name; applied once so Expert+ bots never freeze for 1.8s
+            bot.combatCadenceState = "STOP_AND_BURST";
+            bot.combatCadenceTimer = 0;
         }
     }
 
-    if (st.coverPt && ['TUCK_HARD_COVER', 'ANCHOR_THICK_WALL', 'EVACUATE_SMOKE_COVER', 'SMOKE_BREAK_LOCK'].includes(tactic)) {
-        const dCover = Math.hypot(st.coverPt.x - bot.x, st.coverPt.y - bot.y);
-        if (dCover > 16) {
-            stepBotCounterMove(bot, Math.atan2(st.coverPt.y - bot.y, st.coverPt.x - bot.x), 85 * retreatBias, dt);
-        } else if (tactic === 'ANCHOR_THICK_WALL') {
-            bot.isSilentWalking = true;
-        }
-        return;
-    }
-
-    if (tactic === 'DISPERSE_WIDE' || tactic === 'KITE_SPACING' || tactic === 'BACK_OFF_DENY_BAIT') {
-        const latSign = ((bot.id || 0) % 2 === 0) ? 0.35 : -0.35;
-        stepBotCounterMove(bot, normalizeAngle(awayAng + latSign), 80 * retreatBias, dt);
-        bot.combatCadenceState = "STRAFE";
-        return;
-    }
-
-    if (tactic === 'COUNTER_SWING_PRESSURE' || tactic === 'PUNISH_THROW_WINDOW') {
-        const swingSign = ((bot.id || 0) % 2 === 0) ? 0.45 : -0.45;
-        stepBotCounterMove(bot, normalizeAngle(towardAng + swingSign), 60, dt);
-        return;
-    }
-
-    if (tactic === 'COMMIT_HEADSHOT_BURST' || tactic === 'HOLD_CROSSFIRE_ANGLE') {
-        bot.combatCadenceState = "STOP";
-        return;
-    }
-
-    // Fair behavioral deduction against clones: if current target has been moving without shooting
-    // while gunfire comes from a different angle, switch focus to the actual shooter
+    // Fair behavioral deduction against clones: smooth head turn to actual shooter instead of 1-frame snap
     if (tactic === 'DISCIPLINE_WAIT_SHOT' && bot.targetEnemy && !bot.targetEnemy.isDead) {
         const t = bot.targetEnemy;
         const targetSilent = (now - (t.lastShotTime || -99)) > 1.25 && Boolean(t.isMoving);
@@ -834,7 +872,8 @@ function evaluateBotApocalypseCounterplay(bot, dt, now) {
             if (Math.abs(normalizeAngle(angToShooter - angToTarget)) > 0.45) {
                 bot.targetEnemy = null;
                 bot.cachedPriorityEnemy = null;
-                bot.angle = angToShooter;
+                bot._urgentSoundLookAngle = angToShooter;
+                bot._urgentSoundLookUntil = now + 0.45;
             }
         }
     }
@@ -863,12 +902,17 @@ export function updateApocalypseRuntime(dt) {
             evaluateBotApocalypseCounterplay(c, dt, now);
         }
 
-        // Credit Adrenaline hazard escape if bot popped it under pressure/fire and survived clear
-        if (c.isBot && c._adrenalineCastInHazard && (c.adrenalineUntil || 0) > 0 && (c.adrenalineUntil - now) < 0.45) {
-            const stillBurning = world.firePatches.some(f => f.life > 0.35 && isPointInFire(c.x, c.y, f, c.radius + 10));
-            if (!stillBurning) {
-                recordApocalypseAbilityEvent(c, 'ADRENALINE_ESCAPED', {});
+        // Credit Adrenaline hazard escape only while Adrenaline is actually nearing the end of its active window
+        if (c.isBot && c._adrenalineCastInHazard) {
+            const remAdr = (c.adrenalineUntil || 0) - now;
+            if (remAdr <= 0) {
                 c._adrenalineCastInHazard = false;
+            } else if (remAdr < 0.45) {
+                const stillBurning = world.firePatches.some(f => f.life > 0.35 && isPointInFire(c.x, c.y, f, c.radius + 10));
+                if (!stillBurning) {
+                    recordApocalypseAbilityEvent(c, 'ADRENALINE_ESCAPED', {});
+                    c._adrenalineCastInHazard = false;
+                }
             }
         }
 
