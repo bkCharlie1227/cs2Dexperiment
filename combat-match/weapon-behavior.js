@@ -44,14 +44,14 @@ export const WEAPONS = {
         name: "MP5 NAVY", slot: 1, category: "smg", price: 1500, team: "ANY",
         damage: 25, hsMult: 2.2, armorPen: 0.75, helmetPen: 0.60, piercingPower: 0,
         fireRate: 0.085, clip: 30, maxReserve: 120, reloadTime: 2.0, speed: 1550 * 1.75, moveSpeedMult: 1.02,
-        spread: 0.0196, recoil: 0.010, recoilGrowth: 0.0049, maxBloom: 0.0455, killReward: 600,
+        spread: 0.0196, recoil: 0.010, recoilGrowth: 0.0049, maxBloom: 0.0455, killReward: 300,
         rangeModifier: 0.62, sound: (x, y, char) => audio.playWeaponFire("MP5", x, y, char)
     },
     "VECTOR": {
         name: "KRISS Vector", slot: 1, category: "smg", price: 2100, team: "ANY",
         damage: 24, hsMult: 2.35, armorPen: 0.56, helmetPen: 0.55, piercingPower: 0,
         fireRate: 0.048, clip: 25, maxReserve: 100, reloadTime: 2.1, speed: 3200, moveSpeedMult: 1.03,
-        spread: 0.095, recoil: 0.011, recoilGrowth: 0.010, maxBloom: 0.11, killReward: 600,
+        spread: 0.095, recoil: 0.011, recoilGrowth: 0.010, maxBloom: 0.11, killReward: 300,
         rangeModifier: 0.60, sound: (x, y, char) => audio.playWeaponFire("VECTOR", x, y, char)
     },
     "M4A1": {
