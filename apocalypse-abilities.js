@@ -400,12 +400,21 @@ function commitAbilityUsageAndCooldown(caster, abilityKey, now) {
     }
 }
 
+const PRIME_UTILITY_HOLD_SEC = 10.0;
+
+export function hasAnyUtility(entity) {
+    if (!entity) return false;
+    return Boolean(entity.hasHE || entity.hasSmoke || entity.hasFlash || (entity.flashCount || 0) > 0 || entity.hasMolotov);
+}
+
 // Consumes 花樣年華 & starts the 5s cooldown ONLY when a grenade is actually thrown
 export function consumePrimeUtilityOnThrow(caster, thrownKey) {
     if (!isApocalypseMode() || !caster || caster.isApocalypseClone) return false;
     const now = world.gameTime;
     const meta = APOCALYPSE_ABILITY_META[APOCALYPSE_ABILITIES.PRIME_UTILITY];
 
+    caster.primeUtilityCharged = false;
+    caster.primeUtilityUntil = 0;
     commitAbilityUsageAndCooldown(caster, APOCALYPSE_ABILITIES.PRIME_UTILITY, now);
     caster.apocalypseActivePopup = {
         abilityKey: APOCALYPSE_ABILITIES.PRIME_UTILITY,
@@ -432,7 +441,7 @@ export function consumePrimeUtilityOnThrow(caster, thrownKey) {
 // Called right before a bot throws a grenade: learns whether to empower HE (Kill), Molotov (Control), Smoke (Vision) or Flash (Entry)
 export function maybeAutoArmBotPrimeUtility(bot, thrownKey) {
     if (world.gameMode === "PRACTICE" || !isApocalypseMode() || !bot || !bot.isBot || bot.isDead) return false;
-    if (matchState.roundPhase !== "COMBAT" || bot.primeUtilityCharged) return false;
+    if (matchState.roundPhase !== "COMBAT" || bot.primeUtilityCharged || !hasAnyUtility(bot)) return false;
 
     const now = world.gameTime;
     if ((bot.apocalypseCooldownUntil || 0) > now) return false;
@@ -446,6 +455,7 @@ export function maybeAutoArmBotPrimeUtility(bot, thrownKey) {
     if (!decision) return false;
 
     bot.primeUtilityCharged = true;
+    bot.primeUtilityUntil = now + PRIME_UTILITY_HOLD_SEC;
     bot._pendingPrimeDecision = decision;
     playApocalypseCastSound(APOCALYPSE_ABILITIES.PRIME_UTILITY);
     return true;
@@ -462,18 +472,21 @@ export function activateApocalypseAbility(caster, abilityKey, triggerReason = "M
     const meta = APOCALYPSE_ABILITY_META[abilityKey];
     if (!meta) return false;
 
-    // 花樣年華: arm/disarm toggle with NO 5s cooldown and NO consumption until a grenade is actually thrown
+    // 花樣年華: only enabled when owning utility; 10s charge window; NO 5s cooldown or consumption until actually thrown
     if (abilityKey === APOCALYPSE_ABILITIES.PRIME_UTILITY) {
         if (caster.primeUtilityCharged) {
             caster.primeUtilityCharged = false;
+            caster.primeUtilityUntil = 0;
             if (caster.apocalypseActivePopup?.abilityKey === APOCALYPSE_ABILITIES.PRIME_UTILITY) {
                 caster.apocalypseActivePopup = null;
             }
             playAbilitySwitchTick();
             return true;
         }
+        if (!hasAnyUtility(caster)) return false;
         if ((caster.apocalypseCooldownUntil || 0) > now) return false;
         caster.primeUtilityCharged = true;
+        caster.primeUtilityUntil = now + PRIME_UTILITY_HOLD_SEC;
         caster.apocalypseActivePopup = {
             abilityKey,
             name: meta.name,
@@ -1057,6 +1070,14 @@ export function updateApocalypseRuntime(dt) {
         if (!c || c.isDead) continue;
 
         enforceHunterAWPCap(c, now);
+        // 花樣年華: auto-cool-off after 10s without throwing (or if utilities are dropped) — no 5s CD & not consumed
+        if (c.primeUtilityCharged && ((c.primeUtilityUntil || 0) <= now || !hasAnyUtility(c))) {
+            c.primeUtilityCharged = false;
+            c.primeUtilityUntil = 0;
+            if (c.apocalypseActivePopup?.abilityKey === APOCALYPSE_ABILITIES.PRIME_UTILITY) {
+                c.apocalypseActivePopup = null;
+            }
+        }
         if (c.isBot) {
             evaluateBotApocalypseCounterplay(c, dt, now);
         }
@@ -1267,8 +1288,13 @@ export function renderApocalypseEntityEffects(ctx, char) {
         ctx.restore();
     }
 
-    // 花樣年華: golden charged ring
-    if (char.primeUtilityCharged) {
+    // 花樣年華: golden charged ring + shrinking 10s cool-off bar
+    const primeRem = (char.primeUtilityUntil || 0) - now;
+    if (char.primeUtilityCharged && primeRem > 0) {
+        if (!barColor) {
+            barRatio = Math.min(1, primeRem / PRIME_UTILITY_HOLD_SEC);
+            barColor = "#facc15";
+        }
         ctx.save();
         ctx.strokeStyle = `rgba(250, 204, 21, ${(0.60 + 0.35 * pulse).toFixed(2)})`;
         ctx.lineWidth = 2.4;
@@ -1308,8 +1334,13 @@ export function renderApocalypseEntityEffects(ctx, char) {
             remaining = (char.sixthSenseCastUntil || 0) - now;
             isActive = remaining > 0;
         } else if (pop.abilityKey === APOCALYPSE_ABILITIES.PRIME_UTILITY) {
-            isActive = Boolean(char.primeUtilityCharged);
-            remaining = Infinity;
+            if (char.primeUtilityCharged) {
+                remaining = (char.primeUtilityUntil || 0) - now;
+                isActive = remaining > 0;
+            } else if (pop.duration) {
+                remaining = pop.duration - el;
+                isActive = el >= 0 && remaining > 0;
+            }
         } else if (pop.abilityKey === APOCALYPSE_ABILITIES.SHADOW_CLONE) {
             const clones = apocalypseState.clones || [];
             let maxCloneEnd = 0;
@@ -1337,7 +1368,10 @@ export function renderApocalypseEntityEffects(ctx, char) {
             ctx.globalAlpha = alpha;
             ctx.font = "900 11px 'Inter', sans-serif";
             ctx.textAlign = "center";
-            const label = `⚡ ${pop.name}`;
+            const primeSuffix = (pop.abilityKey === APOCALYPSE_ABILITIES.PRIME_UTILITY && char.primeUtilityCharged && Number.isFinite(remaining))
+                ? ` ${Math.max(0, remaining).toFixed(1)}s`
+                : '';
+            const label = `⚡ ${pop.name}${primeSuffix}`;
             const w = Math.max(66, ctx.measureText(label).width + 16);
             ctx.fillStyle = "rgba(9, 9, 11, 0.88)";
             ctx.strokeStyle = pop.color || "#facc15";
