@@ -1166,7 +1166,7 @@ function assignTSuperDeadAreaOrders(aliveBots, scheduler) {
     const activeTCallType = world.tCallerState?.round === matchState.roundNumber
         ? world.tCallerState.activeCall?.type
         : null;
-    if (["COVER_CARRIER_PLANT", "AWP_ATTACK", "AWP_PREVENT", "STALL_AND_COLLAPSE", "PINCH_NOW", "RETREAT_AND_PIVOT"].includes(activeTCallType)) {
+    if (["ATTACK", "PIVOT_RETREAT", "COVER_CARRIER_PLANT", "AWP_ATTACK", "AWP_PREVENT", "STALL_AND_COLLAPSE", "PINCH_NOW", "RETREAT_AND_PIVOT"].includes(activeTCallType)) {
         return false;
     }
     const deadArea = getActiveTSuperDeadArea();
@@ -1910,6 +1910,69 @@ function evaluateTeamAWPCall(team, teamBots) {
     };
 }
 
+// Validates that a pre-plant CT watch angle points toward a lane where Terrorists can actually be (never East wall / unbreached rear doors)
+export function isCTWatchAngleMeaningful(siteKey, fromX, fromY, watchX, watchY) {
+    if (c4State.isPlanted || !Number.isFinite(watchX) || !Number.isFinite(watchY)) return true;
+
+    const roundElapsed = getRoundElapsed();
+    const livingCT = (world.livingCT || []).filter(c => c && !c.isDead);
+    const allCT = [world.player, ...(world.bots || [])].filter(e => e && e.team === "CT");
+
+    // Detect whether Mid / CT-side has been breached or left unguarded
+    const ctHoldingMid = livingCT.some(c => c.x >= 1320 && c.x <= 2120 && c.y >= 680 && c.y <= 1420);
+    const ctDiedInMid = allCT.some(c => c.isDead && c.x >= 1250 && c.x <= 2160 && c.y >= 680 && c.y <= 1460);
+    const enemyInCTMidOrRear = Object.values(world.sharedEnemyIntelCT || {}).some(intel =>
+        intel && intel.enemy && !intel.enemy.isDead && !intel.isSpotCleared &&
+        (world.gameTime - intel.time) <= 7.0 &&
+        intel.x >= 1380 && intel.y >= 680 && intel.y <= 1480
+    ) || (world.squadHelpSignals || []).some(sig =>
+        sig && sig.team === "CT" && (world.gameTime - sig.time) <= 6.0 &&
+        sig.engagementSite === "MID"
+    );
+    const midSecure = (ctHoldingMid && !ctDiedInMid && !enemyInCTMidOrRear) ||
+        (!ctDiedInMid && !enemyInCTMidOrRear && roundElapsed < 11.0);
+
+    if (siteKey === "B") {
+        const enemyInsideB = Object.values(world.sharedEnemyIntelCT || {}).some(intel =>
+            intel && intel.enemy && !intel.enemy.isDead && !intel.isSpotCleared &&
+            (world.gameTime - intel.time) <= 5.5 &&
+            intel.x >= 2100 && intel.y >= 1450
+        );
+        if (enemyInsideB) return true;
+
+        // Watching B Doors / North CT approach while Mid is secure and Ts can't be behind B Doors yet
+        const watchingBDoors = watchX >= 2150 && watchY <= 1490;
+        if (watchingBDoors && (midSecure || roundElapsed < 9.5)) return false;
+
+        // Watching eastward into the solid back-east side of Site B instead of Maze/Doors
+        const watchingEastWall = fromX >= 2100 && watchX > fromX + 55 && watchY >= 1460;
+        if (watchingEastWall) return false;
+    } else if (siteKey === "A") {
+        const enemyInsideA = Object.values(world.sharedEnemyIntelCT || {}).some(intel =>
+            intel && intel.enemy && !intel.enemy.isDead && !intel.isSpotCleared &&
+            (world.gameTime - intel.time) <= 5.5 &&
+            intel.x >= 1840 && intel.y <= 470
+        );
+        if (enemyInsideA) return true;
+
+        // Watching CT Ramp / CT Spawn while Mid is secure and Ts cannot wrap CT Spawn
+        const watchingCTRamp = watchX >= 2120 && watchY >= 400;
+        if (watchingCTRamp && (midSecure || roundElapsed < 10.5)) return false;
+
+        // Watching eastward into back-east Site A wall
+        const watchingEastA = fromX >= 2040 && watchX > fromX + 55 && watchY <= 380;
+        if (watchingEastA) return false;
+    }
+
+    return true;
+}
+
+const DROP_C4_CHOKE_ANCHORS = {
+    A:   [{ x: 1410, y: 180, watchX: 910, yW: 200 }, { x: 1715, y: 542, watchX: 1350, yW: 545 }],
+    B:   [{ x: 1915, y: 1561, watchX: 1580, yW: 1525 }, { x: 1880, y: 1712, watchX: 1580, yW: 1715 }],
+    MID: [{ x: 1490, y: 1145, watchX: 1120, yW: 1080 }, { x: 1733, y: 1345, watchX: 1490, yW: 1145 }]
+};
+
 export function updateCTCallerSystem() {
     if (world.gameMode === "PRACTICE" || matchState.roundPhase !== "COMBAT") return;
 
@@ -1950,8 +2013,553 @@ export function updateCTCallerSystem() {
 
     if (!st.callerRef) return;
 
-    // Post-plant: run binary AWP_ATTACK / AWP_PREVENT Caller evaluation for non-defusers alongside retake execution
+    const roundElapsed = getRoundElapsed();
+
+    // =========================================================================
+    // STAGE 2: POST-PLANT CT CALLER (TEAM_SAVE / COVER_DEFUSER / RETAKE_SYNC / RETAKE_FLOOD / AWP)
+    // =========================================================================
     if (c4State.isPlanted) {
+        const plantSite = c4State.plantSite === "B" ? "B" : "A";
+        const bombPos = { x: c4State.plantX, y: c4State.plantY };
+        const aliveEnemies = (world.livingT || []).length;
+        const defuser = c4State.designatedDefuser;
+        const anyLivingCTHasKit = (world.livingCT || []).some(c => c && !c.isDead && c.hasDefuseKit);
+        const activeTimeNeeded = (defuser && !defuser.isDead && defuser.hasDefuseKit)
+            ? 5.0
+            : (anyLivingCTHasKit ? 5.0 : 10.0);
+        const remActiveDefuse = c4State.isBeingDefused
+            ? (1.0 - (c4State.defuseProgress || 0)) * ((defuser && defuser.hasDefuseKit) ? 5.0 : 10.0)
+            : activeTimeNeeded;
+
+        // 2A. TEAM_SAVE: Bomb clock is unwinnable -> entire CT squad saves gear together on opposite site
+        if (aliveEnemies > 0 && c4State.timer < (remActiveDefuse - 0.15)) {
+            const saveSite = plantSite === "A" ? "B" : "A";
+            const saveSpot = plantSite === "A" ? { x: 2365, y: 1575 } : { x: 2225, y: 420 };
+            const saveDirs = {};
+            for (let i = 0; i < ctBots.length; i++) {
+                saveDirs[ctBots[i].id] = {
+                    role: "TEAM_SAVE",
+                    targetSite: saveSite,
+                    savePos: saveSpot,
+                    focusPos: bombPos
+                };
+            }
+            st.activeCall = {
+                type: "TEAM_SAVE",
+                targetSite: saveSite,
+                focusPos: saveSpot,
+                enemyCount: aliveEnemies,
+                c4Confirmed: true,
+                startedAt: st.activeCall.type === "TEAM_SAVE" ? st.activeCall.startedAt : world.gameTime,
+                lockUntil: world.gameTime + 2.0
+            };
+            st.directives = saveDirs;
+            return;
+        }
+
+        const awpCallPost = evaluateTeamAWPCall("CT", ctBots);
+
+        // Gather closest live T threat near the planted bombsite for retake/cover coordination
+        let siteThreatPos = null;
+        let bestThreatDist = 820;
+        for (const id in (world.sharedEnemyIntelCT || {})) {
+            const intel = world.sharedEnemyIntelCT[id];
+            if (!intel || !intel.enemy || intel.enemy.isDead || intel.isSpotCleared) continue;
+            if ((world.gameTime - intel.time) > 4.5) continue;
+            const dBomb = Math.hypot(intel.x - bombPos.x, intel.y - bombPos.y);
+            if (dBomb < bestThreatDist) {
+                bestThreatDist = dBomb;
+                siteThreatPos = { x: intel.x, y: intel.y };
+            }
+        }
+        if (!siteThreatPos) {
+            const distress = (world.squadHelpSignals || []).find(s =>
+                s && s.team === "CT" && (world.gameTime - s.time) <= 4.0 &&
+                (!s.targetEnemy || !s.targetEnemy.isDead) &&
+                Math.hypot((s.approxPos || s.enemyPos).x - bombPos.x, (s.approxPos || s.enemyPos).y - bombPos.y) <= 820
+            );
+            if (distress) siteThreatPos = distress.approxPos || distress.enemyPos;
+        }
+
+        // 2B. COVER_DEFUSER: Defuser is defusing, smoking, or staged right on the bomb -> teammates guard live T sightlines
+        const defuserAtBomb = Boolean(
+            aliveEnemies > 0 &&
+            defuser && !defuser.isDead &&
+            (c4State.isBeingDefused ||
+                (defuser.fakeDefuseBaitUntil && world.gameTime < defuser.fakeDefuseBaitUntil) ||
+                Math.hypot(defuser.x - bombPos.x, defuser.y - bombPos.y) <= 215)
+        );
+        if (defuserAtBomb && ctBots.length >= 2) {
+            const nextDirs = {};
+            for (let i = 0; i < ctBots.length; i++) {
+                const b = ctBots[i];
+                if (b === defuser) {
+                    nextDirs[b.id] = { role: "DEFUSE_OBJECTIVE", targetSite: plantSite, focusPos: bombPos };
+                } else if (awpCallPost?.directives?.[b.id] &&
+                    (awpCallPost.mode === "AWP_ATTACK" || awpCallPost.directives[b.id].role === "AWP_PREVENT_UTIL")) {
+                    nextDirs[b.id] = awpCallPost.directives[b.id];
+                } else {
+                    nextDirs[b.id] = {
+                        role: "COVER_DEFUSER",
+                        targetSite: plantSite,
+                        bombPos,
+                        focusPos: siteThreatPos || bombPos,
+                        hasLiveThreat: Boolean(siteThreatPos),
+                        defuserId: defuser.id
+                    };
+                }
+            }
+            st.activeCall = {
+                type: "COVER_DEFUSER",
+                targetSite: plantSite,
+                focusPos: siteThreatPos || bombPos,
+                enemyCount: aliveEnemies,
+                c4Confirmed: true,
+                startedAt: st.activeCall.type === "COVER_DEFUSER" ? st.activeCall.startedAt : world.gameTime,
+                lockUntil: world.gameTime + 1.2
+            };
+            st.directives = nextDirs;
+            return;
+        }
+
+        // 2C. RETAKE_FLOOD (tight clock / solo / all Ts dead) vs. RETAKE_SYNC (multi-angle stage -> util flush -> simultaneous swing)
+        const minRetakeClock = ctPincerState.minRequiredClock || 14.0;
+        const isUrgentFlood = Boolean(
+            aliveEnemies === 0 ||
+            (world.livingCT || []).length <= 1 ||
+            c4State.timer <= Math.max(minRetakeClock, activeTimeNeeded + 6.5)
+        );
+        if (isUrgentFlood) {
+            ctPincerState.phase = "SWING";
+            ctPincerState.breachInitiated = true;
+        }
+
+        const retakePhase = isUrgentFlood ? "FLOOD" : (ctPincerState.breachInitiated ? "SWING" : (ctPincerState.phase || "STAGING"));
+        const callType = isUrgentFlood ? "RETAKE_FLOOD" : "RETAKE_SYNC";
+        const ctRetakeTempo = getActiveCTCall()?.retakeTempo || "SYNC_PINCER";
+        const nextDirs = {};
+
+        for (let i = 0; i < ctBots.length; i++) {
+            const b = ctBots[i];
+            if (b === defuser && (retakePhase === "SWING" || retakePhase === "FLOOD" || aliveEnemies === 0)) {
+                nextDirs[b.id] = { role: "DEFUSE_OBJECTIVE", targetSite: plantSite, focusPos: bombPos };
+                continue;
+            }
+            if (awpCallPost?.directives?.[b.id] && b !== defuser &&
+                (awpCallPost.mode === "AWP_ATTACK" || awpCallPost.directives[b.id].role === "AWP_PREVENT_UTIL")) {
+                nextDirs[b.id] = awpCallPost.directives[b.id];
+                continue;
+            }
+
+            if (retakePhase === "FLOOD") {
+                nextDirs[b.id] = {
+                    role: "RETAKE_FLOOD",
+                    targetSite: plantSite,
+                    bombPos,
+                    focusPos: siteThreatPos || bombPos,
+                    hasLiveThreat: Boolean(siteThreatPos)
+                };
+            } else if (retakePhase === "STAGING") {
+                nextDirs[b.id] = {
+                    role: "RETAKE_STAGE",
+                    targetSite: plantSite,
+                    bombPos,
+                    focusPos: b.retakeAssignment?.watchPos || bombPos
+                };
+            } else if (retakePhase === "UTIL_FLUSH") {
+                const isBaitMain = ctRetakeTempo === "BAIT_THEN_FLANK" && !b.retakeAssignment?.isFlankRoute;
+                const hasFlushUtil = b.getEquippedKey?.() !== "AWP" && (b.hasFlash || b.hasMolotov || b.hasHE || b.hasSmoke);
+                nextDirs[b.id] = {
+                    role: isBaitMain ? "RETAKE_SWING" : (hasFlushUtil ? "RETAKE_UTIL_FLUSH" : "RETAKE_STAGE"),
+                    targetSite: plantSite,
+                    bombPos,
+                    focusPos: siteThreatPos || b.retakeAssignment?.watchPos || bombPos
+                };
+            } else {
+                nextDirs[b.id] = {
+                    role: "RETAKE_SWING",
+                    targetSite: plantSite,
+                    bombPos,
+                    focusPos: siteThreatPos || b.retakeAssignment?.watchPos || bombPos,
+                    hasLiveThreat: Boolean(siteThreatPos)
+                };
+            }
+        }
+
+        st.activeCall = {
+            type: awpCallPost?.mode === "AWP_ATTACK" ? "AWP_ATTACK" : callType,
+            retakePhase,
+            targetSite: plantSite,
+            focusPos: awpCallPost ? awpCallPost.awpPos : (siteThreatPos || bombPos),
+            enemyCount: aliveEnemies,
+            c4Confirmed: true,
+            startedAt: st.activeCall.type === callType ? st.activeCall.startedAt : world.gameTime,
+            lockUntil: 0
+        };
+        st.directives = nextDirs;
+        return;
+    }
+
+    // =========================================================================
+    // STAGE 1.5: DROPPED C4 CONTROL (LOCK_DROPPED_C4: 2 BOMB GUARDS + INCOMING CHOKE LOCKS)
+    // =========================================================================
+    if (c4State.isDropped && c4State.ctSeenDropped) {
+        const dropPos = { x: c4State.dropX, y: c4State.dropY };
+        const dropSector = getCTSectorForPoint(dropPos.x, dropPos.y);
+        const sortedCTs = ctBots.slice().sort((a, b) =>
+            Math.hypot(dropPos.x - a.x, dropPos.y - a.y) - Math.hypot(dropPos.x - b.x, dropPos.y - b.y)
+        );
+        const dropAWPCall = evaluateTeamAWPCall("CT", ctBots);
+        const chokePool = DROP_C4_CHOKE_ANCHORS[dropSector] || DROP_C4_CHOKE_ANCHORS.MID;
+        const nextDirs = {};
+
+        for (let i = 0; i < sortedCTs.length; i++) {
+            const b = sortedCTs[i];
+            if (dropAWPCall?.directives?.[b.id]?.role === "AWP_PREVENT_UTIL") {
+                nextDirs[b.id] = dropAWPCall.directives[b.id];
+            } else if (i < 2) {
+                nextDirs[b.id] = {
+                    role: "DROP_C4_GUARD",
+                    guardRank: i,
+                    targetSite: dropSector,
+                    dropPos,
+                    focusPos: dropPos
+                };
+            } else {
+                const chokeDef = chokePool[(i - 2) % chokePool.length];
+                nextDirs[b.id] = {
+                    role: "DROP_C4_CHOKE",
+                    targetSite: dropSector,
+                    dropPos,
+                    chokePos: { x: chokeDef.x, y: chokeDef.y },
+                    watchPos: { x: chokeDef.watchX, y: chokeDef.yW },
+                    focusPos: { x: chokeDef.watchX, y: chokeDef.yW }
+                };
+            }
+        }
+        st.activeCall = {
+            type: "LOCK_DROPPED_C4",
+            targetSite: dropSector,
+            focusPos: dropPos,
+            enemyCount: (world.livingT || []).length,
+            c4Confirmed: true,
+            startedAt: st.activeCall.type === "LOCK_DROPPED_C4" ? st.activeCall.startedAt : world.gameTime,
+            lockUntil: world.gameTime + 1.5
+        };
+        st.directives = nextDirs;
+        return;
+    }
+
+    // =========================================================================
+    // STAGE 1: PRE-PLANT CT CALLER (HOLD_AND_SEARCH / DELAY_AND_SUPPORT / FALL_BACK_WAIT / PINCH_NOW / AWP)
+    // =========================================================================
+    const reports = gatherCTCollectorReports();
+    const ctAWPCall = evaluateTeamAWPCall("CT", ctBots);
+
+    // Binary AWP_ATTACK commits pinch squad first while leaving anchors on site
+    if (ctAWPCall && ctAWPCall.mode === "AWP_ATTACK" && Object.keys(ctAWPCall.directives).length > 0) {
+        const awpDirs = { ...ctAWPCall.directives };
+        for (let i = 0; i < ctBots.length; i++) {
+            if (!awpDirs[ctBots[i].id]) {
+                awpDirs[ctBots[i].id] = {
+                    role: "ANCHOR_HOLD",
+                    targetSite: ctBots[i].assignedCTStrat?.site || "A",
+                    focusPos: null,
+                    enemyCount: 0
+                };
+            }
+        }
+        st.activeCall = {
+            type: "AWP_ATTACK",
+            targetSite: ctAWPCall.cluster.sector,
+            focusPos: ctAWPCall.awpPos,
+            enemyCount: Math.max(1, reports[ctAWPCall.cluster.sector]?.count || 1),
+            c4Confirmed: Boolean(reports[ctAWPCall.cluster.sector]?.c4Confirmed),
+            startedAt: st.activeCall.type === "AWP_ATTACK" ? st.activeCall.startedAt : world.gameTime,
+            lockUntil: world.gameTime + 2.4
+        };
+        st.directives = awpDirs;
+        return;
+    }
+
+    const callerArch = st.callerRef.archetype || "SUPPORT";
+    const coverTiming = (world.ctActiveTeamCall?.round === matchState.roundNumber)
+        ? (world.ctActiveTeamCall.coverTiming || "CONTACT_COLLAPSE")
+        : "CONTACT_COLLAPSE";
+
+    const sectorScores = ["A", "B", "MID"].map(key => {
+        const r = reports[key];
+        const score = (r.c4Confirmed ? 140 : 0) +
+            (r.count * 34) +
+            (r.isRushOrStall ? 32 : 0) +
+            (r.activeFight ? 24 : 0);
+        return { key, report: r, score };
+    }).sort((a, b) => b.score - a.score);
+
+    const hottest = sectorScores[0];
+    const prevCall = st.activeCall;
+    const prevSectorRep = prevCall.targetSite ? reports[prevCall.targetSite] : null;
+    const prevStillActive = Boolean(prevSectorRep && prevSectorRep.count > 0);
+    const lockActive = world.gameTime < (prevCall.lockUntil || 0);
+
+    const urgentOverride = hottest.score > 0 && (
+        hottest.report.c4Confirmed ||
+        (!prevStillActive && (hottest.report.count >= 2 || hottest.report.isRushOrStall))
+    );
+
+    let chosenSite = prevCall.targetSite;
+    let chosenRep = prevSectorRep;
+
+    if (!lockActive || urgentOverride || !prevStillActive) {
+        if (hottest.score > 0) {
+            chosenSite = hottest.key;
+            chosenRep = hottest.report;
+        } else {
+            chosenSite = null;
+            chosenRep = null;
+        }
+    }
+
+    // 1A. HOLD_AND_SEARCH (No enemy contact -> hold frontline-valid angles + Caller-authorized 1-man INFO_PROBE on silence)
+    if (!chosenSite || !chosenRep || !chosenRep.focusPos) {
+        if (!st.noInfoSince || prevCall.type !== "HOLD_AND_SEARCH") {
+            st.noInfoSince = world.gameTime;
+        }
+        const silenceSec = world.gameTime - st.noInfoSince;
+        const ctPosture = getActiveCTCall()?.posture || "PASSIVE_HOLD";
+        const probeThreshold = ctPosture === "INFO_PUSH" ? 7.0 : (ctPosture === "PASSIVE_HOLD" ? 14.5 : 11.0);
+
+        let activeProber = ctBots.find(b => b.isCTInfoPushing) || null;
+        if (!activeProber && ctBots.length >= 2 && roundElapsed >= 11.0 && silenceSec >= probeThreshold) {
+            const siteCounts = { A: 0, B: 0, MID: 0 };
+            (world.livingCT || []).forEach(c => {
+                if (c && !c.isDead) {
+                    const s = c.assignedCTStrat?.site || getCTSectorForPoint(c.x, c.y);
+                    if (siteCounts[s] !== undefined) siteCounts[s]++;
+                }
+            });
+            // Never leave a bombsite empty: only probe from MID, or from Site B when 2+ CTs cover B
+            const probeCandidates = ctBots.filter(b => {
+                const s = b.assignedCTStrat?.site || "A";
+                if (s !== "MID" && s !== "B") return false;
+                if (s === "B" && siteCounts.B < 2) return false;
+                if (!b.hasReachedAssignedSite || b.getEquippedKey?.() === "AWP") return false;
+                return world.gameTime >= (b.ctInfoPushCooldown || 0);
+            });
+            activeProber = probeCandidates[0] || null;
+        }
+
+        const nextDirs = {};
+        for (let i = 0; i < ctBots.length; i++) {
+            const b = ctBots[i];
+            const homeSite = b.assignedCTStrat?.site || "A";
+            if (activeProber && b === activeProber) {
+                nextDirs[b.id] = { role: "INFO_PROBE", targetSite: homeSite, focusPos: null };
+            } else {
+                nextDirs[b.id] = { role: "ANCHOR_HOLD", targetSite: homeSite, focusPos: null, enforceFrontline: true };
+            }
+        }
+        if (ctAWPCall && ctAWPCall.mode === "AWP_PREVENT") {
+            for (const botId in ctAWPCall.directives) {
+                nextDirs[botId] = ctAWPCall.directives[botId];
+            }
+        }
+
+        st.activeCall = {
+            type: "HOLD_AND_SEARCH",
+            targetSite: null,
+            focusPos: null,
+            enemyCount: 0,
+            c4Confirmed: false,
+            startedAt: prevCall.type === "HOLD_AND_SEARCH" ? prevCall.startedAt : world.gameTime,
+            lockUntil: 0
+        };
+        st.directives = nextDirs;
+        return;
+    }
+
+    st.noInfoSince = null;
+
+    // 1B / 1C / 1D: Active Contact -> DELAY_AND_SUPPORT vs. FALL_BACK_WAIT vs. PINCH_NOW
+    const focusPos = chosenRep.focusPos;
+    const enemyCount = Math.max(1, chosenRep.count);
+    const isHeavyOrC4 = chosenRep.c4Confirmed || chosenRep.isRushOrStall || enemyCount >= 2;
+
+    const allLivingCT = (world.livingCT || []).filter(c => c && !c.isDead);
+    const onSiteCTs = allLivingCT.filter(c => {
+        const mySite = c.assignedCTStrat?.site || getCTSectorForPoint(c.x, c.y);
+        const physicallyAtSite = c.isBot ? Boolean(c.hasReachedAssignedSite) : (getCTSectorForPoint(c.x, c.y) === chosenSite);
+        return Math.hypot(c.x - focusPos.x, c.y - focusPos.y) <= 480 || (physicallyAtSite && mySite === chosenSite);
+    });
+    const offSiteBots = ctBots
+        .filter(b => !onSiteCTs.includes(b))
+        .sort((a, b) => Math.hypot(focusPos.x - a.x, focusPos.y - a.y) - Math.hypot(focusPos.x - b.x, focusPos.y - b.y));
+
+    const pinchDist = callerArch === "ENTRY" ? 490 : 420;
+    const ctsWithinPinchRange = onSiteCTs.filter(c => Math.hypot(c.x - focusPos.x, c.y - focusPos.y) <= pinchDist).length;
+    const backupArrivedNearFocus = ctsWithinPinchRange >= 2;
+    const friendlyFlashPopping = (world.teamUtilityReservations || []).some(r =>
+        r && r.team === "CT" && r.type === "FLASH" &&
+        Math.hypot(r.x - focusPos.x, r.y - focusPos.y) <= 420 &&
+        world.gameTime >= ((r.detonateAt || r.expiresAt) - 0.10) &&
+        world.gameTime <= ((r.detonateAt || r.expiresAt) + 1.50)
+    );
+
+    const onSiteDelayUtilBot = onSiteCTs.find(c =>
+        c.isBot && c.getEquippedKey?.() !== "AWP" &&
+        (c.hasMolotov || c.hasSmoke || c.hasHE) &&
+        world.gameTime >= (c._ctUtilDelayCooldown || 0)
+    ) || null;
+    const onSiteHealthy = onSiteCTs.some(c => (c.health || 100) >= 55);
+    const soloWeakAnchor = onSiteCTs.length <= 1 && (!onSiteDelayUtilBot || !onSiteHealthy || enemyCount >= 3);
+    const hasIncomingHelp = offSiteBots.length > 0;
+
+    let callType = "LOCAL_REINFORCE";
+    if (backupArrivedNearFocus || friendlyFlashPopping) {
+        callType = "PINCH_NOW";
+    } else if (isHeavyOrC4) {
+        if (soloWeakAnchor && hasIncomingHelp) {
+            callType = "FALL_BACK_WAIT";
+        } else if (hasIncomingHelp) {
+            callType = "DELAY_AND_SUPPORT";
+        } else {
+            callType = "FULL_ROTATE";
+        }
+    }
+
+    // Hysteresis: keep FALL_BACK_WAIT / DELAY_AND_SUPPORT / PINCH_NOW steady on the same site until backup arrives or lock expires
+    if (lockActive && prevCall.targetSite === chosenSite && !friendlyFlashPopping) {
+        if ((prevCall.type === "FALL_BACK_WAIT" || prevCall.type === "DELAY_AND_SUPPORT") && !backupArrivedNearFocus && hasIncomingHelp) {
+            callType = prevCall.type;
+        } else if (prevCall.type === "PINCH_NOW" && ctsWithinPinchRange >= 1) {
+            callType = "PINCH_NOW";
+        }
+    }
+
+    const lockChanged = prevCall.targetSite !== chosenSite || prevCall.type !== callType;
+    st.activeCall = {
+        type: callType,
+        targetSite: chosenSite,
+        focusPos,
+        enemyCount,
+        c4Confirmed: chosenRep.c4Confirmed,
+        startedAt: lockChanged ? world.gameTime : prevCall.startedAt,
+        lockUntil: lockChanged ? (world.gameTime + (isHeavyOrC4 ? 2.8 : 2.2)) : prevCall.lockUntil
+    };
+
+    const pullAllCTs = chosenRep.c4Confirmed ||
+        enemyCount >= 3 ||
+        (chosenRep.isRushOrStall && coverTiming === "EARLY_AUDIO_CHEAT");
+    const maxRotatorsToPull = pullAllCTs
+        ? offSiteBots.length
+        : (isHeavyOrC4
+            ? Math.max(1, offSiteBots.length - 1)
+            : (coverTiming === "MULTI_CONFIRM" || callerArch === "ANCHOR" ? 1 : Math.min(2, offSiteBots.length)));
+
+    const rotators = offSiteBots.slice(0, maxRotatorsToPull);
+    const holders = offSiteBots.slice(maxRotatorsToPull);
+
+    const nextDirs = {};
+
+    // 1. On-site CTs: FALL_BACK_WAIT (solo weak anchor) | UTIL_DELAY + FIRE_SUPPRESS_HOLD (delay & support) | PINCH_SWING
+    for (let i = 0; i < onSiteCTs.length; i++) {
+        const c = onSiteCTs[i];
+        if (!c.isBot) continue;
+
+        if (callType === "FALL_BACK_WAIT") {
+            nextDirs[c.id] = {
+                role: "FALL_BACK_WAIT",
+                targetSite: chosenSite,
+                focusPos,
+                enemyCount,
+                waitForAllies: true
+            };
+        } else if (callType === "PINCH_NOW") {
+            nextDirs[c.id] = {
+                role: "PINCH_SWING",
+                targetSite: chosenSite,
+                focusPos,
+                enemyCount,
+                waitForAllies: false
+            };
+        } else if (callType === "DELAY_AND_SUPPORT") {
+            const role = (onSiteDelayUtilBot && c === onSiteDelayUtilBot)
+                ? "UTIL_DELAY"
+                : ((c.health || 100) < 45 ? "FALL_BACK_WAIT" : "FIRE_SUPPRESS_HOLD");
+            nextDirs[c.id] = {
+                role,
+                targetSite: chosenSite,
+                focusPos,
+                enemyCount,
+                waitForAllies: role === "FALL_BACK_WAIT"
+            };
+        } else {
+            nextDirs[c.id] = {
+                role: c.getEquippedKey?.() === "AWP" ? "ANCHOR_HOLD" : "FIRE_SUPPRESS_HOLD",
+                targetSite: chosenSite,
+                focusPos,
+                enemyCount,
+                waitForAllies: false
+            };
+        }
+    }
+
+    // 2. Pulled rotators: collapse for numbers (or swing immediately on PINCH_NOW)
+    for (let i = 0; i < rotators.length; i++) {
+        const rBot = rotators[i];
+        if (chosenSite === "A" || chosenSite === "B") {
+            commitCTSiteRotation(rBot, chosenSite, 9.0);
+        }
+        nextDirs[rBot.id] = {
+            role: callType === "PINCH_NOW" ? "PINCH_SWING" : "COLLAPSE_HELP",
+            targetSite: chosenSite,
+            focusPos,
+            enemyCount,
+            waitForAllies: false
+        };
+    }
+
+    // 3. Opposite-site anchors: cheat halfway toward Mid/CT Spawn on 2-man hits or stay locked home against fakes
+    for (let i = 0; i < holders.length; i++) {
+        const hBot = holders[i];
+        const homeSite = hBot.assignedCTStrat?.site || "A";
+        const shouldCheat = (isHeavyOrC4 || coverTiming === "EARLY_AUDIO_CHEAT") &&
+            coverTiming !== "MULTI_CONFIRM" &&
+            CT_CHEAT_ANCHORS[homeSite];
+        if (shouldCheat) {
+            const cheatDef = CT_CHEAT_ANCHORS[homeSite];
+            const snapHold = navCellToWorld(worldToNavCell(cheatDef.holdPos.x, cheatDef.holdPos.y));
+            nextDirs[hBot.id] = {
+                role: "CHEAT_MID",
+                targetSite: homeSite,
+                focusPos,
+                cheatPos: snapHold,
+                cheatWatchPos: cheatDef.watchPos,
+                enemyCount
+            };
+        } else {
+            nextDirs[hBot.id] = {
+                role: "ANCHOR_HOLD",
+                targetSite: homeSite,
+                focusPos: null,
+                enemyCount: 0,
+                enforceFrontline: true
+            };
+        }
+    }
+
+    if (ctAWPCall && ctAWPCall.mode === "AWP_PREVENT") {
+        for (const botId in ctAWPCall.directives) {
+            const pDir = ctAWPCall.directives[botId];
+            const curDir = nextDirs[botId];
+            if (!curDir || curDir.role === "ANCHOR_HOLD" || pDir.role === "AWP_PREVENT_UTIL") {
+                nextDirs[botId] = pDir;
+            }
+        }
+    }
+
+    st.directives = nextDirs;
+}
         const awpCallPost = evaluateTeamAWPCall("CT", ctBots);
         st.activeCall = {
             type: awpCallPost ? awpCallPost.mode : "RETAKE_EXEC",
@@ -2401,6 +3009,51 @@ function gatherTCollectorReports() {
     return { sectors, markedList };
 }
 
+const T_ATTACK_PRONGS = {
+    A: [
+        { id: "A_LONG",   lanes: ["A_LONG", "A_GAP"],  stagePos: { x: 1410, y: 180 },  watchPos: { x: 1860, y: 180 },  cutoffSmoke: { x: 2225, y: 420 }, flushSpot: { x: 2220, y: 175 } },
+        { id: "A_SHORT",  lanes: ["A_SHORT"],          stagePos: { x: 1715, y: 542 },  watchPos: { x: 2038, y: 465 },  cutoffSmoke: { x: 2225, y: 420 }, flushSpot: { x: 2048, y: 215 } },
+        { id: "MID_TO_A", lanes: ["MID", "A_SHORT"],   stagePos: { x: 1290, y: 1080 }, watchPos: { x: 1490, y: 1080 }, cutoffSmoke: { x: 1490, y: 1080 }, flushSpot: { x: 1755, y: 675 }, usesMid: true }
+    ],
+    B: [
+        { id: "MAZE_MAIN", lanes: ["MAZE_MID", "MAZE_BOT"],        stagePos: { x: 1665, y: 1715 }, watchPos: { x: 2050, y: 1712 }, cutoffSmoke: { x: 2310, y: 1435 }, flushSpot: { x: 2486, y: 1895 } },
+        { id: "MAZE_TOP",  lanes: ["MAZE_TOP"],                    stagePos: { x: 1665, y: 1525 }, watchPos: { x: 2040, y: 1561 }, cutoffSmoke: { x: 2310, y: 1435 }, flushSpot: { x: 2464, y: 1680 } },
+        { id: "MID_TO_B",  lanes: ["MID", "CONNECTOR", "B_DOORS"], stagePos: { x: 1290, y: 1080 }, watchPos: { x: 1733, y: 1420 }, cutoffSmoke: { x: 1490, y: 1080 }, flushSpot: { x: 2310, y: 1435 }, usesMid: true }
+    ]
+};
+
+function scoreTProngCleanliness(prong, siteKey, tBots) {
+    let score = 100;
+    const sp = prong.stagePos;
+    const avoidZones = (world.tAvoidNodes?.round === matchState.roundNumber) ? (world.tAvoidNodes.zones || []) : [];
+    const tAWPLock = world.awpClusterLocks?.T;
+    const awpPreventActive = Boolean(tAWPLock && tAWPLock.round === matchState.roundNumber && world.gameTime < tAWPLock.expiresAt && tAWPLock.mode === "AWP_PREVENT");
+
+    if (prong.usesMid && avoidZones.some(z => z && world.gameTime < z.expiresAt && z.sector === "MID")) score -= 650;
+    if (avoidZones.some(z => z && world.gameTime < z.expiresAt && Math.hypot(sp.x - z.x, sp.y - z.y) <= (z.radius || 300))) score -= 500;
+    if (awpPreventActive && prong.lanes.some(l => (tAWPLock.lanes || []).includes(l))) score -= 600;
+    if (world.firePatches.some(f => f && f.life > 0.5 && Math.hypot(sp.x - f.x, sp.y - f.y) < f.radius + 75)) score -= 240;
+    if (isInsideSmoke(sp.x, sp.y, 26)) score -= 120;
+
+    const deathZones = world.tacticalIntel?.deathZones?.T || [];
+    const deathsHere = deathZones.filter(dz => !dz.cleared && world.gameTime < dz.expiresAt && Math.hypot(sp.x - dz.x, sp.y - dz.y) < 190).length;
+    score -= deathsHere * 220;
+
+    // Favor prongs matching current squad proximity and round-level Mid split call
+    if (tBots.length > 0) {
+        let avgDist = 0;
+        for (let i = 0; i < tBots.length; i++) avgDist += Math.hypot(sp.x - tBots[i].x, sp.y - tBots[i].y);
+        score -= (avgDist / tBots.length) * 0.04;
+    }
+    const midCall = world.tActiveTeamCall?.round === matchState.roundNumber ? world.tActiveTeamCall.midAttackPlan : null;
+    if (prong.usesMid && !midCall) score -= 55;
+    if (prong.usesMid && midCall) score += 75;
+
+    // Slight per-round variety so Ts don't repeat the exact same prong every round
+    const roundSeed = Math.abs(Math.sin((matchState.roundNumber || 1) * 13.7 + sp.x * 0.017 + sp.y * 0.011)) * 45;
+    return score + roundSeed;
+}
+
 export function updateTCallerSystem() {
     if (world.gameMode === "PRACTICE" || matchState.roundPhase !== "COMBAT") return;
 
@@ -2443,17 +3096,198 @@ export function updateTCallerSystem() {
     const { sectors, markedList } = gatherTCollectorReports();
     st.markedThreats = markedList;
 
-    // Dropped C4: keep markedThreats live, yield movement to retriever logic
+    // =========================================================================
+    // STAGE 1.5: DROPPED C4 T CALLER (CLEAN_GRAB / ENGAGE / SUPPRESS / HARASS / PIVOT / ELIMINATION_OVERRIDE)
+    // =========================================================================
     if (c4State.isDropped) {
+        updateDesignatedRetriever();
+        const dropPos = { x: c4State.dropX, y: c4State.dropY };
+        const dropSector = getTSectorForPoint(dropPos.x, dropPos.y);
+        const curSite = T_STRATEGIES[world.currentTStrategyKey]?.targetSite || "A";
+        const pivotSite = dropSector === "A" ? "B" : (dropSector === "B" ? "A" : (curSite === "A" ? "B" : "A"));
+        const retriever = (c4State.c4Retriever && !c4State.c4Retriever.isDead && c4State.c4Retriever.isBot)
+            ? c4State.c4Retriever
+            : tBots.slice().sort((a, b) => Math.hypot(dropPos.x - a.x, dropPos.y - a.y) - Math.hypot(dropPos.x - b.x, dropPos.y - b.y))[0];
+
+        const dropThreats = markedList
+            .filter(m => m && !isSectorRecentlyCleared("T", m.x, m.y, 130) && Math.hypot(m.x - dropPos.x, m.y - dropPos.y) <= 680)
+            .sort((a, b) => Math.hypot(a.x - dropPos.x, a.y - dropPos.y) - Math.hypot(b.x - dropPos.x, b.y - dropPos.y));
+        const primaryThreat = dropThreats[0] || null;
+        const primaryPos = primaryThreat ? { x: primaryThreat.x, y: primaryThreat.y } : null;
+
+        const distNearestSite = Math.min(
+            Math.hypot(MAP.siteA.safeSpot.x - dropPos.x, MAP.siteA.safeSpot.y - dropPos.y),
+            Math.hypot(MAP.siteB.safeSpot.x - dropPos.x, MAP.siteB.safeSpot.y - dropPos.y)
+        );
+        const distRetrieverDrop = retriever ? Math.hypot(dropPos.x - retriever.x, dropPos.y - retriever.y) : 0;
+        const minPlantTimeNeeded = ((distRetrieverDrop + distNearestSite) / 190) + 3.6;
+        const aliveCTCount = (world.livingCT || []).length;
+        const isElimOverride = aliveCTCount > 0 && (
+            matchState.roundTimer < minPlantTimeNeeded ||
+            (aliveCTCount === 1 && markedList.length > 0)
+        );
+
+        const dropAWPCall = evaluateTeamAWPCall("T", tBots);
+        const ctCountNearDrop = Math.max(dropThreats.length, sectors[dropSector]?.count || 0);
+        const nonRetrievers = tBots.filter(b => b !== retriever);
+        const utilBot = nonRetrievers.find(b =>
+            b.getEquippedKey?.() !== "AWP" &&
+            (b.hasSmoke || b.hasFlash || b.hasMolotov || b.hasHE) &&
+            world.gameTime >= (b._tDropUtilCooldown || 0) &&
+            Math.hypot((primaryPos?.x ?? dropPos.x) - b.x, (primaryPos?.y ?? dropPos.y) - b.y) <= 800
+        ) || null;
+
+        let callType = "CLEAN_GRAB";
+        let subCall = "CLEAN_GRAB";
+        const nextDirs = {};
+
+        if (isElimOverride) {
+            callType = "ENGAGE";
+            subCall = "ELIMINATION_OVERRIDE";
+            const huntPos = primaryPos || (markedList[0] ? { x: markedList[0].x, y: markedList[0].y } : null);
+            for (let i = 0; i < tBots.length; i++) {
+                nextDirs[tBots[i].id] = {
+                    role: "DROP_ENGAGE",
+                    isElimOverride: true,
+                    targetSite: curSite,
+                    dropPos,
+                    focusPos: huntPos,
+                    markedPos: huntPos,
+                    sector: dropSector
+                };
+            }
+        } else if (!primaryPos && !(dropAWPCall && dropAWPCall.cluster.sector === dropSector)) {
+            callType = "CLEAN_GRAB";
+            subCall = "CLEAN_GRAB";
+            if (retriever) {
+                nextDirs[retriever.id] = {
+                    role: "DROP_GRAB",
+                    waitForClear: false,
+                    targetSite: curSite,
+                    dropPos,
+                    focusPos: dropPos,
+                    sector: dropSector
+                };
+            }
+            for (let i = 0; i < nonRetrievers.length; i++) {
+                nextDirs[nonRetrievers[i].id] = {
+                    role: "DROP_ESCORT_HOLD",
+                    escortIdx: i,
+                    targetSite: curSite,
+                    dropPos,
+                    focusPos: dropPos,
+                    sector: dropSector
+                };
+            }
+        } else {
+            const threatPos = primaryPos || dropAWPCall?.awpPos || dropPos;
+            const wantsPivotOnGrab = ctCountNearDrop >= 2 && tBots.length >= 3 && matchState.roundTimer > 28.0;
+            const canReclaimEngage = nonRetrievers.length >= 2 && (tBots.length >= ctCountNearDrop || Boolean(utilBot));
+            const wantsSuppress = Boolean(utilBot) && (Boolean(dropAWPCall) || ctCountNearDrop >= 2 || !canReclaimEngage);
+
+            if (wantsPivotOnGrab) {
+                callType = "PIVOT";
+                subCall = "PIVOT_RECOVER";
+                world.tPendingDropPivotSite = pivotSite;
+            } else if (wantsSuppress) {
+                callType = "SUPPRESS";
+                subCall = "UTIL_AND_FIRE_SUPPRESS";
+            } else if (canReclaimEngage) {
+                callType = "ENGAGE";
+                subCall = "RECLAIM_PACK";
+            } else {
+                callType = "HARASS";
+                subCall = "BAIT_FOR_GRAB";
+            }
+
+            if (dropAWPCall && dropAWPCall.mode === "AWP_ATTACK") {
+                for (const id in dropAWPCall.directives) {
+                    if (Number(id) !== retriever?.id) nextDirs[id] = dropAWPCall.directives[id];
+                }
+            }
+
+            if (utilBot && !nextDirs[utilBot.id]) {
+                nextDirs[utilBot.id] = {
+                    role: "DROP_SUPPRESS",
+                    targetSite: wantsPivotOnGrab ? pivotSite : curSite,
+                    dropPos,
+                    focusPos: threatPos,
+                    markedPos: threatPos,
+                    preferScreenSmoke: Boolean(dropAWPCall || callType === "SUPPRESS" || callType === "PIVOT"),
+                    sector: dropSector
+                };
+            }
+
+            const remainingHelpers = nonRetrievers.filter(b => !nextDirs[b.id]);
+            for (let i = 0; i < remainingHelpers.length; i++) {
+                const b = remainingHelpers[i];
+                if (callType === "PIVOT") {
+                    nextDirs[b.id] = {
+                        role: i === 0 ? "DROP_HARASS" : "DROP_PIVOT_STAGE",
+                        targetSite: pivotSite,
+                        pivotSite,
+                        dropPos,
+                        focusPos: threatPos,
+                        markedPos: threatPos,
+                        sector: dropSector
+                    };
+                } else if (callType === "SUPPRESS") {
+                    nextDirs[b.id] = {
+                        role: i === 0 ? "DROP_FIRE_SUPPRESS" : "DROP_HARASS",
+                        targetSite: curSite,
+                        dropPos,
+                        focusPos: threatPos,
+                        markedPos: threatPos,
+                        sector: dropSector
+                    };
+                } else if (callType === "ENGAGE") {
+                    nextDirs[b.id] = {
+                        role: "DROP_ENGAGE",
+                        targetSite: curSite,
+                        dropPos,
+                        focusPos: threatPos,
+                        markedPos: threatPos,
+                        sector: dropSector
+                    };
+                } else {
+                    nextDirs[b.id] = {
+                        role: "DROP_HARASS",
+                        targetSite: curSite,
+                        dropPos,
+                        focusPos: threatPos,
+                        markedPos: threatPos,
+                        sector: dropSector
+                    };
+                }
+            }
+
+            if (retriever) {
+                const dropExposedToThreat = getMapLineOfSight(dropPos.x, dropPos.y, threatPos.x, threatPos.y) &&
+                    !isInsideSmoke(dropPos.x, dropPos.y, 20);
+                nextDirs[retriever.id] = {
+                    role: "DROP_GRAB",
+                    waitForClear: Boolean(dropExposedToThreat && nonRetrievers.length >= 1 && matchState.roundTimer > 24.0),
+                    targetSite: wantsPivotOnGrab ? pivotSite : curSite,
+                    pivotSite: wantsPivotOnGrab ? pivotSite : null,
+                    dropPos,
+                    focusPos: threatPos,
+                    markedPos: threatPos,
+                    sector: dropSector
+                };
+            }
+        }
+
         st.activeCall = {
-            type: "RECOVER_C4",
-            targetSite: T_STRATEGIES[world.currentTStrategyKey]?.targetSite || "A",
-            markedPos: markedList[0] ? { x: markedList[0].x, y: markedList[0].y } : null,
-            sector: markedList[0]?.sector || null,
-            startedAt: st.activeCall.startedAt,
-            lockUntil: 0
+            type: callType,
+            subCall,
+            targetSite: callType === "PIVOT" ? pivotSite : curSite,
+            markedPos: primaryPos,
+            focusPos: primaryPos || dropPos,
+            sector: dropSector,
+            startedAt: st.activeCall.type === callType ? st.activeCall.startedAt : world.gameTime,
+            lockUntil: world.gameTime + 1.8
         };
-        st.directives = {};
+        st.directives = nextDirs;
         return;
     }
 
@@ -2540,22 +3374,765 @@ export function updateTCallerSystem() {
         }
 
         st.defuseCallStart = null;
+        const bombPos = { x: c4State.plantX, y: c4State.plantY };
+        const plantRect = plantSite === "B" ? MAP.siteB : MAP.siteA;
+
+        // If no CT can finish a defuse before detonation, yield cleanly to Priority 1 EXIT_BLAST / opposite-site push
+        const tLeaveClock = (world.livingCT || []).length === 0 ? 9.5 : (anyCTHasKit ? 4.4 : 8.8);
+        if (!defuseCanSucceed || c4State.timer <= tLeaveClock) {
+            st.activeCall = {
+                type: "EXIT_BLAST",
+                targetSite: plantSite === "A" ? "B" : "A",
+                markedPos: null,
+                focusPos: bombPos,
+                sector: plantSite,
+                startedAt: st.activeCall.type === "EXIT_BLAST" ? st.activeCall.startedAt : world.gameTime,
+                lockUntil: 0
+            };
+            st.directives = {};
+            return;
+        }
+
         const postPlantAWPCall = evaluateTeamAWPCall("T", tBots);
+        const siteCTThreats = markedList
+            .filter(m => m && !isSectorRecentlyCleared("T", m.x, m.y, 135) && Math.hypot(m.x - bombPos.x, m.y - bombPos.y) <= 860)
+            .sort((a, b) => Math.hypot(a.x - bombPos.x, a.y - bombPos.y) - Math.hypot(b.x - bombPos.x, b.y - bombPos.y));
+        const primaryCT = siteCTThreats[0] || null;
+        const threatPos = primaryCT ? { x: primaryCT.x, y: primaryCT.y } : null;
+
+        const ctEnteringSite = Boolean(
+            threatPos &&
+            ((plantRect && isInsideExpandedSite(threatPos.x, threatPos.y, plantRect)) ||
+                Math.hypot(threatPos.x - bombPos.x, threatPos.y - bombPos.y) <= 370)
+        );
+        const ctStagingOutside = Boolean(threatPos && !ctEnteringSite);
+        const friendlyFlashPopping = Boolean(
+            threatPos &&
+            (world.teamUtilityReservations || []).some(r =>
+                r && r.team === "T" && r.type === "FLASH" &&
+                Math.hypot(r.x - threatPos.x, r.y - threatPos.y) <= 440 &&
+                world.gameTime >= ((r.detonateAt || r.expiresAt) - 0.14) &&
+                world.gameTime <= ((r.detonateAt || r.expiresAt) + 1.65)
+            )
+        );
+
+        const isSilentClutchClock = (tBots.length === 1 && c4State.timer <= 22.0 && !ctEnteringSite) ||
+            (tBots.length <= 2 && c4State.timer <= 16.5 && !ctEnteringSite);
+        const sitePositionsCompromised = tBots.length >= 2 && c4State.timer > 10.5 && (
+            tBots.some(b =>
+                isInsideSmoke(b.x, b.y, 20) ||
+                world.firePatches.some(f => f && f.life > 0.5 && Math.hypot(f.x - b.x, f.y - b.y) < f.radius + 75)
+            ) ||
+            (world.tacticalIntel?.deathZones?.T || []).some(dz =>
+                !dz.cleared && world.gameTime < dz.expiresAt &&
+                Math.hypot(dz.x - bombPos.x, dz.y - bombPos.y) <= 380 &&
+                (world.gameTime - (dz.time || 0)) <= 4.0
+            )
+        );
+
+        const postUtilBot = tBots.find(b =>
+            b.getEquippedKey?.() !== "AWP" &&
+            (b.hasMolotov || b.hasSmoke || b.hasHE || b.hasFlash) &&
+            world.gameTime >= (b._tPostUtilCooldown || 0) &&
+            threatPos &&
+            Math.hypot(threatPos.x - b.x, threatPos.y - b.y) >= 165 &&
+            Math.hypot(threatPos.x - b.x, threatPos.y - b.y) <= 780
+        ) || null;
+
+        const prevPost = st.activeCall || {};
+        const postLockActive = world.gameTime < (prevPost.lockUntil || 0);
+        let postCallType = "HARASS";
+
+        if (postPlantAWPCall?.mode === "AWP_ATTACK" && Object.keys(postPlantAWPCall.directives || {}).length > 0) {
+            postCallType = "AWP_ATTACK";
+        } else if (isSilentClutchClock) {
+            postCallType = "PLAY_TIME";
+        } else if ((ctEnteringSite && tBots.length >= 2) || friendlyFlashPopping) {
+            postCallType = "ENGAGE";
+        } else if (postLockActive && ["SUPPRESS", "PIVOT", "HARASS", "PLAY_TIME"].includes(prevPost.type)) {
+            postCallType = prevPost.type;
+        } else if (sitePositionsCompromised && (world.gameTime - (st.lastPostPivotAt || -99)) >= 6.5) {
+            postCallType = "PIVOT";
+            st.lastPostPivotAt = world.gameTime;
+        } else if (ctStagingOutside && (postUtilBot || tBots.length >= 2)) {
+            postCallType = "SUPPRESS";
+        } else {
+            postCallType = "HARASS";
+        }
+
+        const callStartedAt = prevPost.type === postCallType ? prevPost.startedAt : world.gameTime;
+        const nextDirs = {};
+
+        if (postCallType === "AWP_ATTACK") {
+            Object.assign(nextDirs, postPlantAWPCall.directives);
+            for (let i = 0; i < tBots.length; i++) {
+                if (!nextDirs[tBots[i].id]) {
+                    nextDirs[tBots[i].id] = {
+                        role: "POST_HARASS",
+                        targetSite: plantSite,
+                        bombPos,
+                        focusPos: postPlantAWPCall.awpPos,
+                        markedPos: postPlantAWPCall.awpPos,
+                        startedAt: callStartedAt
+                    };
+                }
+            }
+        } else if (postCallType === "PLAY_TIME") {
+            for (let i = 0; i < tBots.length; i++) {
+                nextDirs[tBots[i].id] = {
+                    role: "POST_PLAY_TIME",
+                    targetSite: plantSite,
+                    bombPos,
+                    focusPos: threatPos || bombPos,
+                    markedPos: threatPos,
+                    startedAt: callStartedAt
+                };
+            }
+        } else if (postCallType === "ENGAGE" && threatPos) {
+            const byThreat = tBots.slice().sort((a, b) =>
+                Math.hypot(threatPos.x - a.x, threatPos.y - a.y) - Math.hypot(threatPos.x - b.x, threatPos.y - b.y)
+            );
+            const maxSwingers = Math.min(2, byThreat.length);
+            for (let i = 0; i < byThreat.length; i++) {
+                const b = byThreat[i];
+                const role = i < maxSwingers
+                    ? "POST_ENGAGE"
+                    : (postUtilBot && b === postUtilBot ? "POST_UTIL_SUPPRESS" : "POST_HARASS");
+                nextDirs[b.id] = {
+                    role,
+                    targetSite: plantSite,
+                    bombPos,
+                    focusPos: threatPos,
+                    markedPos: threatPos,
+                    leadId: byThreat[0]?.id ?? null,
+                    startedAt: callStartedAt
+                };
+            }
+        } else if (postCallType === "SUPPRESS" && threatPos) {
+            if (postUtilBot) {
+                nextDirs[postUtilBot.id] = {
+                    role: "POST_UTIL_SUPPRESS",
+                    targetSite: plantSite,
+                    bombPos,
+                    focusPos: threatPos,
+                    markedPos: threatPos,
+                    startedAt: callStartedAt
+                };
+            }
+            const rest = tBots.filter(b => !nextDirs[b.id]);
+            for (let i = 0; i < rest.length; i++) {
+                nextDirs[rest[i].id] = {
+                    role: i === 0 ? "POST_FIRE_SUPPRESS" : "POST_HARASS",
+                    targetSite: plantSite,
+                    bombPos,
+                    focusPos: threatPos,
+                    markedPos: threatPos,
+                    startedAt: callStartedAt
+                };
+            }
+        } else if (postCallType === "PIVOT") {
+            for (let i = 0; i < tBots.length; i++) {
+                nextDirs[tBots[i].id] = {
+                    role: "POST_PIVOT",
+                    targetSite: plantSite,
+                    bombPos,
+                    focusPos: threatPos || bombPos,
+                    markedPos: threatPos,
+                    startedAt: callStartedAt
+                };
+            }
+        } else {
+            for (let i = 0; i < tBots.length; i++) {
+                nextDirs[tBots[i].id] = {
+                    role: "POST_HARASS",
+                    targetSite: plantSite,
+                    bombPos,
+                    focusPos: threatPos,
+                    markedPos: threatPos,
+                    startedAt: callStartedAt
+                };
+            }
+        }
+
+        // Overlay AWP_PREVENT cluster safety (keeping PLAY_TIME silent unless a bot is exposed inside the prevented cluster)
+        if (postPlantAWPCall && postPlantAWPCall.mode === "AWP_PREVENT") {
+            for (const botId in postPlantAWPCall.directives) {
+                const pDir = postPlantAWPCall.directives[botId];
+                if (postCallType === "PLAY_TIME" && pDir.role !== "AWP_PREVENT_HOLD") continue;
+                nextDirs[botId] = pDir;
+            }
+        }
+
         st.activeCall = {
-            type: postPlantAWPCall ? postPlantAWPCall.mode : "POST_PLANT_HOLD",
+            type: postCallType,
             targetSite: plantSite,
-            markedPos: postPlantAWPCall ? postPlantAWPCall.awpPos : (markedList[0] ? { x: markedList[0].x, y: markedList[0].y } : null),
-            focusPos: postPlantAWPCall ? postPlantAWPCall.awpPos : null,
-            sector: postPlantAWPCall ? postPlantAWPCall.cluster.sector : (markedList[0]?.sector || null),
-            startedAt: st.activeCall.type === "POST_PLANT_HOLD" ? st.activeCall.startedAt : world.gameTime,
-            lockUntil: 0
+            markedPos: postPlantAWPCall ? postPlantAWPCall.awpPos : threatPos,
+            focusPos: postPlantAWPCall ? postPlantAWPCall.awpPos : (threatPos || bombPos),
+            sector: postPlantAWPCall ? postPlantAWPCall.cluster.sector : plantSite,
+            startedAt: callStartedAt,
+            lockUntil: prevPost.type === postCallType ? prevPost.lockUntil : (world.gameTime + 2.0)
         };
-        st.directives = postPlantAWPCall ? postPlantAWPCall.directives : {};
+        st.directives = nextDirs;
         return;
     }
 
     const roundElapsed = getRoundElapsed();
     const curTargetSite = T_STRATEGIES[world.currentTStrategyKey]?.targetSite || "A";
+    const oppSite = curTargetSite === "A" ? "B" : "A";
+    const allLivingT = (world.livingT || []).filter(t => t && !t.isDead);
+    const allCTs = [world.player, ...(world.bots || [])].filter(e => e && e.team === "CT");
+    const prevCall = st.activeCall || {};
+
+    const carrier = (c4State.planter && !c4State.planter.isDead)
+        ? c4State.planter
+        : ((c4State.carrier && !c4State.carrier.isDead) ? c4State.carrier : null);
+    const carrierActivelyPlanting = Boolean(
+        (c4State.planter && !c4State.planter.isDead) ||
+        carrier?.executePhase === "PLANT_LOCK"
+    );
+    const carrierNearA = Boolean(carrier && (
+        isInsideExpandedSite(carrier.x, carrier.y, MAP.siteA) ||
+        Math.hypot(MAP.siteA.safeSpot.x - carrier.x, MAP.siteA.safeSpot.y - carrier.y) <= 440
+    ));
+    const carrierNearB = Boolean(carrier && (
+        isInsideExpandedSite(carrier.x, carrier.y, MAP.siteB) ||
+        Math.hypot(MAP.siteB.safeSpot.x - carrier.x, MAP.siteB.safeSpot.y - carrier.y) <= 440
+    ));
+    const carrierPlantSite = carrierNearA ? "A" : (carrierNearB ? "B" : null);
+
+    // 1. ATTACK ENDGAME SUB-CALL: PROTECT_CARRIER (once carrier nears/enters site, whole squad protects the plant)
+    if (carrier && carrierPlantSite && allLivingT.length >= 2) {
+        const plantRect = carrierPlantSite === "B" ? MAP.siteB : MAP.siteA;
+        if (world.tDefaultState?.active) {
+            world.tDefaultState.active = false;
+            world.tDefaultState.released = true;
+        }
+        pincerState.phase = "SWING";
+        pincerState.breachInitiated = true;
+
+        const carrierThreat = markedList
+            .filter(m => m && (
+                Math.hypot(m.x - carrier.x, m.y - carrier.y) <= 540 ||
+                isInsideExpandedSite(m.x, m.y, plantRect)
+            ))
+            .sort((a, b) => Math.hypot(a.x - carrier.x, a.y - carrier.y) - Math.hypot(b.x - carrier.x, b.y - carrier.y))[0] || null;
+
+        st.activeCall = {
+            type: "ATTACK",
+            subCall: "PROTECT_CARRIER",
+            attackMode: "PACK",
+            targetSite: carrierPlantSite,
+            markedPos: carrierThreat ? { x: carrierThreat.x, y: carrierThreat.y } : null,
+            focusPos: carrierThreat ? { x: carrierThreat.x, y: carrierThreat.y } : null,
+            carrierPos: { x: carrier.x, y: carrier.y },
+            sector: carrierPlantSite,
+            startedAt: prevCall.subCall === "PROTECT_CARRIER" ? prevCall.startedAt : world.gameTime,
+            lockUntil: world.gameTime + 1.5
+        };
+
+        const nextDirs = {};
+        for (let i = 0; i < tBots.length; i++) {
+            const b = tBots[i];
+            if (b === carrier || b.hasC4) {
+                nextDirs[b.id] = {
+                    role: "PLANT_PUSH",
+                    targetSite: carrierPlantSite,
+                    markedPos: carrierThreat ? { x: carrierThreat.x, y: carrierThreat.y } : null,
+                    sector: carrierPlantSite
+                };
+            } else {
+                nextDirs[b.id] = {
+                    role: "PROTECT_CARRIER",
+                    targetSite: carrierPlantSite,
+                    carrierPos: { x: carrier.x, y: carrier.y },
+                    carrierPlanting: carrierActivelyPlanting,
+                    threatPos: carrierThreat ? { x: carrierThreat.x, y: carrierThreat.y } : null,
+                    sector: carrierPlantSite
+                };
+            }
+        }
+        st.directives = nextDirs;
+        return;
+    }
+
+    // Compact Default Trap Core or Solo Clutch / <= 20s Clock Commit
+    if (world.tDefaultState?.active || allLivingT.length <= 1 || matchState.roundTimer <= 20.0) {
+        st.activeCall = {
+            type: world.tDefaultState?.active ? "DEFAULT_PROBE" : "ATTACK",
+            subCall: world.tDefaultState?.active ? "DEFAULT_PROBE" : "URGENT_PACK",
+            attackMode: "PACK",
+            targetSite: curTargetSite,
+            markedPos: markedList[0] ? { x: markedList[0].x, y: markedList[0].y } : null,
+            sector: markedList[0]?.sector || curTargetSite,
+            startedAt: prevCall.startedAt || world.gameTime,
+            lockUntil: 0
+        };
+        st.directives = {};
+        return;
+    }
+
+    // 2. BINARY ANTI-AWP CALLER INTEGRATION (AWP_ATTACK -> ATTACK | AWP_PREVENT -> PIVOT_RETREAT / UTIL_SUPPRESS)
+    const tAWPCall = evaluateTeamAWPCall("T", tBots);
+    if (tAWPCall) {
+        if (tAWPCall.mode === "AWP_ATTACK" && Object.keys(tAWPCall.directives).length > 0) {
+            const nextDirs = { ...tAWPCall.directives };
+            for (let i = 0; i < tBots.length; i++) {
+                if (!nextDirs[tBots[i].id]) {
+                    nextDirs[tBots[i].id] = {
+                        role: "TRADE_TRAIN",
+                        targetSite: curTargetSite,
+                        focusPos: tAWPCall.awpPos,
+                        markedPos: tAWPCall.awpPos,
+                        sector: curTargetSite
+                    };
+                }
+            }
+            st.activeCall = {
+                type: "ATTACK",
+                subCall: "AWP_ATTACK",
+                attackMode: "SPLIT",
+                targetSite: curTargetSite,
+                markedPos: tAWPCall.awpPos,
+                focusPos: tAWPCall.awpPos,
+                sector: tAWPCall.cluster.sector,
+                startedAt: prevCall.subCall === "AWP_ATTACK" ? prevCall.startedAt : world.gameTime,
+                lockUntil: world.gameTime + 2.4
+            };
+            st.directives = nextDirs;
+            return;
+        }
+
+        const clusterBlocksCurrentSite = tAWPCall.cluster.sector === curTargetSite || tAWPCall.cluster.sector === "MID";
+        const canPivotOffAWP = clusterBlocksCurrentSite &&
+            matchState.roundTimer > 25.0 &&
+            !isTSquadOccupyingSite(curTargetSite) &&
+            (world.gameTime - (world.lastTRotationTime || -99)) >= 5.5;
+        if (canPivotOffAWP) {
+            const safeSite = tAWPCall.cluster.sector === "MID"
+                ? ((sectors.A?.count || 0) <= (sectors.B?.count || 0) ? "A" : "B")
+                : (tAWPCall.cluster.sector === "A" ? "B" : "A");
+            triggerTDisengageRetreat(tAWPCall.awpPos, tAWPCall.cluster.sector, safeSite);
+
+            const nextDirs = { ...tAWPCall.directives };
+            // Layer BAIT_AND_KITE decoy on old sector if 4+ Ts alive so CT rotators stay frozen while the pack pivots
+            const decoyCand = tBots.length >= 4
+                ? tBots.find(b => !b.hasC4 && !nextDirs[b.id] && isPointInTacticalSector(b.x, b.y, tAWPCall.cluster.sector))
+                : null;
+            if (decoyCand) {
+                nextDirs[decoyCand.id] = {
+                    role: "BAIT_AND_KITE",
+                    isPivotDecoy: true,
+                    targetSite: safeSite,
+                    focusPos: tAWPCall.awpPos,
+                    markedPos: tAWPCall.awpPos,
+                    sector: tAWPCall.cluster.sector,
+                    decoyUntil: world.gameTime + 3.2
+                };
+            }
+            for (let i = 0; i < tBots.length; i++) {
+                const b = tBots[i];
+                if (!nextDirs[b.id]) {
+                    nextDirs[b.id] = {
+                        role: isPointInTacticalSector(b.x, b.y, tAWPCall.cluster.sector) ? "RETREAT_DISENGAGE" : "ROTATE_OPEN_SITE",
+                        targetSite: safeSite,
+                        markedPos: tAWPCall.awpPos,
+                        focusPos: tAWPCall.awpPos,
+                        sector: tAWPCall.cluster.sector
+                    };
+                }
+            }
+            st.activeCall = {
+                type: "PIVOT_RETREAT",
+                subCall: "AWP_PREVENT",
+                attackMode: "PACK",
+                targetSite: safeSite,
+                markedPos: tAWPCall.awpPos,
+                focusPos: tAWPCall.awpPos,
+                sector: tAWPCall.cluster.sector,
+                startedAt: world.gameTime,
+                lockUntil: world.gameTime + 3.0
+            };
+            st.directives = nextDirs;
+            return;
+        }
+    }
+
+    // Keep an active PIVOT_RETREAT call locked for its disengage window (releasing the decoy bot once decoyUntil passes)
+    if (prevCall.type === "PIVOT_RETREAT" && world.gameTime < (prevCall.lockUntil || 0)) {
+        for (const id in (st.directives || {})) {
+            const d = st.directives[id];
+            if (d?.role === "BAIT_AND_KITE" && d.isPivotDecoy && world.gameTime >= (d.decoyUntil || 0)) {
+                st.directives[id] = { ...d, role: "ROTATE_OPEN_SITE", isPivotDecoy: false };
+            }
+        }
+        return;
+    }
+
+    const ctAtCur = sectors[curTargetSite]?.count || 0;
+    const ctAtOpp = sectors[oppSite]?.count || 0;
+
+    // =========================================================================
+    // MACRO CALL 2: PIVOT_RETREAT (Stacked / Utility-Walled / Stalled -> Pivot Core Pack + Bait/Kite Decoy)
+    // =========================================================================
+    let retreatSec = null;
+    let retreatPos = null;
+    const canCallRetreat = roundElapsed >= 4.0 &&
+        matchState.roundTimer > 25.0 &&
+        !isTSquadOccupyingSite() &&
+        (world.tAvoidNodes?.retreatsThisRound || 0) < 3 &&
+        (world.gameTime - (world.lastTRotationTime || -99)) >= 5.5;
+
+    if (canCallRetreat) {
+        if (ctAtCur >= 2 && ctAtOpp === 0 && roundElapsed >= 7.5 &&
+            !allCTs.some(c => c.isDead && isPointInTacticalSector(c.x, c.y, curTargetSite))) {
+            retreatSec = curTargetSite;
+            retreatPos = sectors[curTargetSite]?.focusPos || getCTPresenceCentroid(curTargetSite);
+        } else {
+            for (const secKey of ["MID", curTargetSite, oppSite]) {
+                const rep = sectors[secKey];
+                if (!rep || rep.count === 0 || !rep.focusPos) continue;
+                const tsInSec = allLivingT.filter(t => isPointInTacticalSector(t.x, t.y, secKey));
+                if (tsInSec.length === 0) continue;
+
+                const ctDiedHere = allCTs.some(c => c.isDead && isPointInTacticalSector(c.x, c.y, secKey));
+                if (ctDiedHere && rep.count < tsInSec.length) continue;
+
+                const tCasualties = world.corpses.filter(c => c.team === "T" && isPointInTacticalSector(c.x, c.y, secKey)).length;
+                const staleSec = world.tSectorStalemates?.timers?.[secKey] || 0;
+                const badMatchup = secKey === "MID"
+                    ? (rep.count >= 2 || (rep.count >= 1 && (rep.hasAWP || rep.utilWall || tCasualties >= 1 || staleSec >= 3.4)))
+                    : (rep.count >= 3 || (rep.count >= 2 && (rep.count >= tsInSec.length || rep.utilWall || tCasualties >= 1 || staleSec >= 4.6)));
+
+                if (badMatchup) {
+                    retreatSec = secKey;
+                    retreatPos = rep.focusPos;
+                    break;
+                }
+            }
+        }
+    }
+
+    if (retreatSec && retreatPos) {
+        const nextSite = retreatSec === "MID"
+            ? (sectors.A.count < sectors.B.count ? "A" : (sectors.B.count < sectors.A.count ? "B" : curTargetSite))
+            : (retreatSec === "A" ? "B" : "A");
+
+        triggerTDisengageRetreat(retreatPos, retreatSec, nextSite);
+
+        const nextDirs = {};
+        // Sub-call A: 1 non-carrier bot throws screening smoke/flash on the disengage if available
+        const screenBot = tBots.find(b => !b.hasC4 && b.getEquippedKey?.() !== "AWP" && (b.hasSmoke || b.hasFlash) &&
+            Math.hypot(retreatPos.x - b.x, retreatPos.y - b.y) <= 760 && world.gameTime >= (b._tUtilSuppressCooldown || 0)) || null;
+        if (screenBot) {
+            nextDirs[screenBot.id] = {
+                role: "UTIL_SUPPRESS",
+                targetSite: nextSite,
+                focusPos: retreatPos,
+                markedPos: retreatPos,
+                cutoffPos: retreatPos,
+                preferScreenSmoke: true,
+                sector: retreatSec
+            };
+        }
+
+        // Sub-call B: BAIT_AND_KITE noise-decoy (when 4+ Ts alive) freezes CT rotators for 3.2s while carrier + core rotate
+        const decoyBot = tBots.length >= 4
+            ? tBots.find(b => !b.hasC4 && !nextDirs[b.id] &&
+                (isPointInTacticalSector(b.x, b.y, retreatSec) || Math.hypot(retreatPos.x - b.x, retreatPos.y - b.y) <= 680))
+            : null;
+        if (decoyBot) {
+            nextDirs[decoyBot.id] = {
+                role: "BAIT_AND_KITE",
+                isPivotDecoy: true,
+                targetSite: nextSite,
+                focusPos: retreatPos,
+                markedPos: retreatPos,
+                sector: retreatSec,
+                decoyUntil: world.gameTime + 3.2
+            };
+        }
+
+        for (let i = 0; i < tBots.length; i++) {
+            const b = tBots[i];
+            if (nextDirs[b.id]) continue;
+            const nearHot = isPointInTacticalSector(b.x, b.y, retreatSec) ||
+                Math.hypot(retreatPos.x - b.x, retreatPos.y - b.y) <= 620;
+            nextDirs[b.id] = {
+                role: nearHot ? "RETREAT_DISENGAGE" : "ROTATE_OPEN_SITE",
+                targetSite: nextSite,
+                markedPos: retreatPos,
+                focusPos: retreatPos,
+                sector: retreatSec
+            };
+        }
+
+        st.activeCall = {
+            type: "PIVOT_RETREAT",
+            subCall: decoyBot ? "BAIT_AND_KITE" : "DISENGAGE",
+            attackMode: "PACK",
+            targetSite: nextSite,
+            markedPos: retreatPos,
+            focusPos: retreatPos,
+            sector: retreatSec,
+            startedAt: world.gameTime,
+            lockUntil: world.gameTime + 3.0
+        };
+        st.directives = nextDirs;
+        return;
+    }
+
+    // =========================================================================
+    // MACRO CALL 1: ATTACK (Man-Advantage Pack OR Conditional 3+2 Split + Supporting Sub-Calls)
+    // =========================================================================
+    const executeSite = curTargetSite;
+    const execSiteRect = executeSite === "B" ? MAP.siteB : MAP.siteA;
+    const rawProngs = T_ATTACK_PRONGS[executeSite] || T_ATTACK_PRONGS.A;
+    const rankedProngs = rawProngs
+        .map(p => ({ prong: p, score: scoreTProngCleanliness(p, executeSite, tBots) }))
+        .sort((a, b) => b.score - a.score);
+
+    // Keep the chosen attack prongs stable while attacking the same site unless a prong becomes blocked/avoided
+    const keepPrevAttackProngs = prevCall.type === "ATTACK" &&
+        prevCall.targetSite === executeSite &&
+        prevCall.primaryProngId &&
+        world.gameTime < (prevCall.prongLockUntil || 0);
+
+    let primaryProng = (keepPrevAttackProngs
+        ? rankedProngs.find(r => r.prong.id === prevCall.primaryProngId && r.score > -180)?.prong
+        : null) || rankedProngs[0].prong;
+    let secondaryProng = (keepPrevAttackProngs && prevCall.secondaryProngId
+        ? rankedProngs.find(r => r.prong.id === prevCall.secondaryProngId && r.prong.id !== primaryProng.id && r.score > -120)?.prong
+        : null) || rankedProngs.find(r => r.prong.id !== primaryProng.id && r.score > -120)?.prong || null;
+
+    // Conditional Split: only split when 4+ Ts are alive (3+2 pack), 2 clean prongs exist, and clock isn't urgent
+    const tCallStyle = world.tActiveTeamCall?.round === matchState.roundNumber ? world.tActiveTeamCall.callStyle : null;
+    const prefersPackOnly = tCallStyle === "FLASH_FLOOD" || matchState.roundTimer <= 26.0 || isTSquadOccupyingSite(executeSite);
+    const canSplit = Boolean(
+        !prefersPackOnly &&
+        tBots.length >= 4 &&
+        secondaryProng &&
+        (tCallStyle === "SYNC_PINCER" || tCallStyle === "MID_SPLIT" || ctAtCur >= 1 || rnd() < 0.45)
+    );
+    const attackMode = keepPrevAttackProngs
+        ? (prevCall.attackMode === "SPLIT" && tBots.length >= 4 && secondaryProng ? "SPLIT" : "PACK")
+        : (canSplit ? "SPLIT" : "PACK");
+
+    // Assign & latch prong membership so split teammates never swap prongs mid-run and U-turn
+    const prongOfBot = {};
+    let splitIds = new Set();
+    if (attackMode === "SPLIT" && secondaryProng) {
+        const prevSplitIds = (keepPrevAttackProngs && Array.isArray(prevCall.splitBotIds))
+            ? prevCall.splitBotIds.filter(id => tBots.some(b => b.id === id && !b.hasC4))
+            : [];
+        if (prevSplitIds.length >= 2) {
+            splitIds = new Set(prevSplitIds.slice(0, 2));
+        } else {
+            const nonCarriers = tBots
+                .filter(b => !b.hasC4 && !prevSplitIds.includes(b.id))
+                .sort((a, b) =>
+                    (Math.hypot(secondaryProng.stagePos.x - a.x, secondaryProng.stagePos.y - a.y) - (a.squadGroup === "BRAVO" ? 180 : 0)) -
+                    (Math.hypot(secondaryProng.stagePos.x - b.x, secondaryProng.stagePos.y - b.y) - (b.squadGroup === "BRAVO" ? 180 : 0))
+                );
+            splitIds = new Set([...prevSplitIds, ...nonCarriers.slice(0, 2 - prevSplitIds.length).map(b => b.id)]);
+        }
+        for (let i = 0; i < tBots.length; i++) {
+            prongOfBot[tBots[i].id] = splitIds.has(tBots[i].id) ? secondaryProng : primaryProng;
+        }
+    } else {
+        for (let i = 0; i < tBots.length; i++) {
+            prongOfBot[tBots[i].id] = primaryProng;
+        }
+    }
+
+    // Identify primary CT threat blocking our attack site/lanes
+    const siteThreat = markedList.find(m =>
+        m && !isSectorRecentlyCleared("T", m.x, m.y, 130) &&
+        (m.sector === executeSite ||
+            (execSiteRect && Math.hypot(m.x - execSiteRect.safeSpot.x, m.y - execSiteRect.safeSpot.y) <= 520))
+    ) || null;
+    const focusPos = siteThreat ? { x: siteThreat.x, y: siteThreat.y } : (execSiteRect ? { ...execSiteRect.safeSpot } : primaryProng.watchPos);
+
+    // Track SYNC_ATTACK timing (hold faster prong briefly <= 1.8s so both prongs + utility hit on the same beat)
+    const anyTInSiteOrFighting = tBots.some(b =>
+        (execSiteRect && isInsideExpandedSite(b.x, b.y, execSiteRect)) ||
+        Boolean(b.targetEnemy && !b.targetEnemy.isDead) ||
+        Boolean(b.lastHitBy && !b.lastHitBy.isDead && (world.gameTime - (b.lastHitTime || -99)) < 1.2)
+    );
+    const flashPoppingNow = (world.teamUtilityReservations || []).some(r =>
+        r && r.team === "T" && r.type === "FLASH" &&
+        Math.hypot(r.x - focusPos.x, r.y - focusPos.y) <= 540 &&
+        world.gameTime >= ((r.detonateAt || r.expiresAt) - 0.14) &&
+        world.gameTime <= ((r.detonateAt || r.expiresAt) + 1.65)
+    );
+
+    const p1Bots = tBots.filter(b => prongOfBot[b.id] === primaryProng);
+    const p2Bots = secondaryProng ? tBots.filter(b => prongOfBot[b.id] === secondaryProng) : [];
+    const p1NearStage = p1Bots.some(b => Math.hypot(primaryProng.stagePos.x - b.x, primaryProng.stagePos.y - b.y) <= 230);
+    const p2NearStage = p2Bots.length === 0 || p2Bots.some(b => Math.hypot(secondaryProng.stagePos.x - b.x, secondaryProng.stagePos.y - b.y) <= 250);
+
+    let syncStartedAt = (prevCall.type === "ATTACK" && prevCall.targetSite === executeSite)
+        ? (prevCall.syncStartedAt || null)
+        : null;
+    if (attackMode === "SPLIT" && (p1NearStage || p2NearStage) && !(p1NearStage && p2NearStage) && !syncStartedAt) {
+        syncStartedAt = world.gameTime;
+    }
+    const syncElapsed = syncStartedAt ? (world.gameTime - syncStartedAt) : 0;
+    const syncCommitted = Boolean(
+        prevCall.syncCommitted && prevCall.targetSite === executeSite ||
+        attackMode !== "SPLIT" ||
+        anyTInSiteOrFighting ||
+        flashPoppingNow ||
+        matchState.roundTimer <= 26.0 ||
+        (p1NearStage && p2NearStage) ||
+        syncElapsed >= 1.85
+    );
+
+    const nextDirs = {};
+    const activeSubCalls = [];
+
+    // Sub-call 1: UTIL_SUPPRESS (1 non-carrier throws cutoff smoke, flush molly, or pop-flash ahead of the pack)
+    const utilTarget = siteThreat ? { x: siteThreat.x, y: siteThreat.y } : primaryProng.flushSpot;
+    const utilCandidates = tBots
+        .filter(b => !b.hasC4 && b.getEquippedKey?.() !== "AWP" &&
+            (b.hasSmoke || b.hasFlash || b.hasMolotov || b.hasHE) &&
+            world.gameTime >= (b._tUtilSuppressCooldown || 0) &&
+            Math.hypot(utilTarget.x - b.x, utilTarget.y - b.y) >= 160 &&
+            Math.hypot(utilTarget.x - b.x, utilTarget.y - b.y) <= 780)
+        .sort((a, b) => (a.archetype === "SUPPORT" ? -180 : 0) - (b.archetype === "SUPPORT" ? -180 : 0) ||
+            Math.hypot(utilTarget.x - a.x, utilTarget.y - a.y) - Math.hypot(utilTarget.x - b.x, utilTarget.y - b.y));
+    const utilSupporter = utilCandidates[0] || null;
+    if (utilSupporter) {
+        const uProng = prongOfBot[utilSupporter.id];
+        nextDirs[utilSupporter.id] = {
+            role: "UTIL_SUPPRESS",
+            targetSite: executeSite,
+            focusPos: utilTarget,
+            markedPos: utilTarget,
+            cutoffPos: uProng.cutoffSmoke,
+            prongId: uProng.id,
+            prongLanes: uProng.lanes,
+            stagePos: uProng.stagePos,
+            sector: executeSite
+        };
+        activeSubCalls.push("UTIL_SUPPRESS");
+    }
+
+    // Sub-call 2: FIRE_SUPPRESS (when a CT blocker is marked & 3+ Ts alive, 1 bot pins the CT angle while the pack advances/wraps)
+    if (siteThreat && tBots.length >= 3) {
+        const suppressor = tBots
+            .filter(b => !b.hasC4 && !nextDirs[b.id] &&
+                Math.hypot(siteThreat.x - b.x, siteThreat.y - b.y) >= 135 &&
+                Math.hypot(siteThreat.x - b.x, siteThreat.y - b.y) <= 640 &&
+                (b.getEquippedKey?.() === "AWP" || b.getCurrentClip?.() > 8))
+            .sort((a, b) => {
+                const aLOS = getMapLineOfSight(a.x, a.y, siteThreat.x, siteThreat.y) ? -220 : 0;
+                const bLOS = getMapLineOfSight(b.x, b.y, siteThreat.x, siteThreat.y) ? -220 : 0;
+                return (Math.hypot(siteThreat.x - a.x, siteThreat.y - a.y) + aLOS) -
+                    (Math.hypot(siteThreat.x - b.x, siteThreat.y - b.y) + bLOS);
+            })[0] || null;
+        if (suppressor) {
+            const sProng = prongOfBot[suppressor.id];
+            nextDirs[suppressor.id] = {
+                role: "FIRE_SUPPRESS",
+                targetSite: executeSite,
+                focusPos: { x: siteThreat.x, y: siteThreat.y },
+                markedPos: { x: siteThreat.x, y: siteThreat.y },
+                prongId: sProng.id,
+                prongLanes: sProng.lanes,
+                sector: executeSite
+            };
+            activeSubCalls.push("FIRE_SUPPRESS");
+        }
+    }
+
+    // Sub-call 3: BAIT_AND_KITE (shoulder-bait an AWP / tight CT angle while pack closes or split syncs)
+    if (siteThreat && !syncCommitted && tBots.length >= 3) {
+        const baitBot = tBots
+            .filter(b => !b.hasC4 && !nextDirs[b.id] && b.getEquippedKey?.() !== "AWP" &&
+                Math.hypot(siteThreat.x - b.x, siteThreat.y - b.y) <= 460)
+            .sort((a, b) => Math.hypot(siteThreat.x - a.x, siteThreat.y - a.y) - Math.hypot(siteThreat.x - b.x, siteThreat.y - b.y))[0] || null;
+        if (baitBot) {
+            const bProng = prongOfBot[baitBot.id];
+            nextDirs[baitBot.id] = {
+                role: "BAIT_AND_KITE",
+                isPivotDecoy: false,
+                targetSite: executeSite,
+                focusPos: { x: siteThreat.x, y: siteThreat.y },
+                markedPos: { x: siteThreat.x, y: siteThreat.y },
+                prongId: bProng.id,
+                prongLanes: bProng.lanes,
+                sector: executeSite
+            };
+            activeSubCalls.push("BAIT_AND_KITE");
+        }
+    }
+
+    // Sub-call 4 & 5: SYNC_ATTACK (SYNC_STAGE -> SYNC_SWING) & TRADE_TRAIN (cohesive man-advantage pack)
+    const packLeaders = {};
+    for (const prong of [primaryProng, secondaryProng].filter(Boolean)) {
+        const members = tBots.filter(b => prongOfBot[b.id] === prong);
+        const lead = members.find(b => !b.hasC4 && b.archetype === "ENTRY") ||
+            members.find(b => !b.hasC4) || members[0] || null;
+        if (lead) packLeaders[prong.id] = lead;
+    }
+
+    for (let i = 0; i < tBots.length; i++) {
+        const b = tBots[i];
+        if (nextDirs[b.id]) continue;
+        const myProng = prongOfBot[b.id];
+        const distToStage = Math.hypot(myProng.stagePos.x - b.x, myProng.stagePos.y - b.y);
+        const mustHoldForSync = attackMode === "SPLIT" && !syncCommitted && distToStage <= 180;
+        const role = mustHoldForSync
+            ? "SYNC_STAGE"
+            : (attackMode === "SPLIT" && syncCommitted ? "SYNC_SWING" : "TRADE_TRAIN");
+
+        if (role === "SYNC_STAGE" && !activeSubCalls.includes("SYNC_ATTACK")) activeSubCalls.push("SYNC_ATTACK");
+        nextDirs[b.id] = {
+            role,
+            targetSite: executeSite,
+            focusPos,
+            markedPos: siteThreat ? { x: siteThreat.x, y: siteThreat.y } : null,
+            prongId: myProng.id,
+            prongLanes: myProng.lanes,
+            stagePos: myProng.stagePos,
+            watchPos: myProng.watchPos,
+            leadId: packLeaders[myProng.id]?.id ?? null,
+            attackMode,
+            sector: executeSite
+        };
+    }
+
+    // Preserve AWP_PREVENT utility/overwatch overlay if an off-lane AWPer is active without blocking the main attack
+    if (tAWPCall && tAWPCall.mode === "AWP_PREVENT" &&
+        (tAWPCall.cluster.sector === executeSite || tAWPCall.cluster.sector === "MID")) {
+        for (const botId in tAWPCall.directives) {
+            if (tAWPCall.directives[botId].role === "AWP_PREVENT_UTIL" ||
+                tAWPCall.directives[botId].role === "AWP_PREVENT_OVERWATCH") {
+                nextDirs[botId] = tAWPCall.directives[botId];
+            }
+        }
+    }
+
+    st.activeCall = {
+        type: "ATTACK",
+        subCall: activeSubCalls[0] || (attackMode === "SPLIT" ? "SYNC_ATTACK" : "TRADE_TRAIN"),
+        subCalls: activeSubCalls,
+        attackMode,
+        targetSite: executeSite,
+        primaryProngId: primaryProng.id,
+        secondaryProngId: attackMode === "SPLIT" && secondaryProng ? secondaryProng.id : null,
+        splitBotIds: Array.from(splitIds),
+        syncStartedAt,
+        syncCommitted,
+        markedPos: siteThreat ? { x: siteThreat.x, y: siteThreat.y } : null,
+        focusPos,
+        sector: executeSite,
+        startedAt: (prevCall.type === "ATTACK" && prevCall.targetSite === executeSite) ? prevCall.startedAt : world.gameTime,
+        prongLockUntil: keepPrevAttackProngs ? prevCall.prongLockUntil : (world.gameTime + 4.5),
+        lockUntil: 0
+    };
+    st.directives = nextDirs;
+}
     const oppSite = curTargetSite === "A" ? "B" : "A";
     const allLivingT = (world.livingT || []).filter(t => t && !t.isDead);
     const allCTs = [world.player, ...(world.bots || [])].filter(e => e && e.team === "CT");
@@ -2980,7 +4557,7 @@ export function updateTCallerSystem() {
 }
 
 export function getTCallerDirective(bot) {
-    if (!bot || !bot.isBot || bot.team !== "T" || c4State.isDropped) return null;
+    if (!bot || !bot.isBot || bot.team !== "T") return null;
     const st = world.tCallerState;
     if (!st || st.round !== matchState.roundNumber || !st.directives) return null;
     return st.directives[bot.id] || null;
@@ -3026,13 +4603,22 @@ export function assignSquadTacticalOrders() {
         const objectiveLocked = assignObjectiveOrders(team, scheduler);
 
         if (!objectiveLocked) {
+            // Only assign background coordinator orders to bots not currently holding an active Caller directive
+            const callerDirs = team === "CT"
+                ? (world.ctCallerState?.round === matchState.roundNumber ? world.ctCallerState.directives : null)
+                : (world.tCallerState?.round === matchState.roundNumber ? world.tCallerState.directives : null);
+            const hasFreeUncommandedBots = aliveBots.some(b => {
+                const r = callerDirs?.[b.id]?.role;
+                return !r || r === "ANCHOR_HOLD";
+            });
+
             assignAWPOrders(team, scheduler);
-            assignAntiAWPPinchOrders(team, aliveBots, scheduler);
-            const pivotedForDeadArea = team === "T" && assignTSuperDeadAreaOrders(aliveBots, scheduler);
-            if (!pivotedForDeadArea) {
-                assignSuspicionOrders(team, scheduler);
-                assignPredictedCutoffOrders(team, scheduler);
-                assignDefaultExecuteOrders(team, aliveTeam.length, scheduler);
+            if (hasFreeUncommandedBots) {
+                const pivotedForDeadArea = team === "T" && assignTSuperDeadAreaOrders(aliveBots, scheduler);
+                if (!pivotedForDeadArea) {
+                    assignSuspicionOrders(team, scheduler);
+                    assignPredictedCutoffOrders(team, scheduler);
+                }
             }
         }
         world.tacticalIntel.squadOrders[team] = teamOrders;
@@ -5751,7 +7337,7 @@ function tryTUnifiedExecuteUtility(bot) {
     return false;
 }
 
-function tryCTRetakeUtility(bot) {
+export function tryCTRetakeUtility(bot) {
     if (bot.team !== "CT" || !c4State.isPlanted || hasUsableAWP(bot)) return false;
 
     if (tryCTRetakePathwayUtility(bot)) return true;
@@ -6633,8 +8219,21 @@ export function tryExecuteTacticalUtility(bot, dt, closestEnemy) {
         activeRoleNow === "PINCH_SWING" ||
         activeRoleNow === "COLLAPSE_HELP" ||
         activeRoleNow === "PROTECT_CARRIER" ||
+        activeRoleNow === "TRADE_TRAIN" ||
+        activeRoleNow === "SYNC_SWING" ||
+        activeRoleNow === "UTIL_SUPPRESS" ||
+        activeRoleNow === "FIRE_SUPPRESS" ||
+        activeRoleNow === "BAIT_AND_KITE" ||
+        activeRoleNow === "UTIL_DELAY" ||
+        activeRoleNow === "FIRE_SUPPRESS_HOLD" ||
+        activeRoleNow === "RETAKE_UTIL_FLUSH" ||
+        activeRoleNow === "RETAKE_SWING" ||
+        activeRoleNow === "RETAKE_FLOOD" ||
         activeRoleNow === "COVER_DEFUSER" ||
+        activeRoleNow === "TEAM_SAVE" ||
         activeRoleNow === "POST_PLANT_TRADE" ||
+        activeRoleNow?.startsWith("DROP_") ||
+        activeRoleNow?.startsWith("POST_") ||
         activeRoleNow?.startsWith("AWP_ATTACK_") ||
         activeRoleNow?.startsWith("AWP_PREVENT_") ||
         activeRoleNow?.startsWith("DEFUSE_")
@@ -7187,81 +8786,47 @@ function getNodeDynamicCost(bot, nodeId, node, targetSiteKey, roundElapsed) {
         penalty += 1250;
     }
 
-    // 5. Mid Courtyard & Mid Doors attack affinity (coordinated Mid-to-A / Mid-to-B splits)
-    const midPlan = (world.tActiveTeamCall?.round === matchState.roundNumber)
-        ? world.tActiveTeamCall.midAttackPlan
-        : null;
-    const botAssignedMidProng = Boolean(
-        midPlan && (
-            bot.squadGroup === "BRAVO" ||
-            midPlan === "FULL_MID_A" ||
-            midPlan === "FULL_MID_B"
-        )
-    );
-
-    if (botAssignedMidProng) {
-        if (node.isMidCourtyard || node.isMidDoor) {
-            penalty -= 340;
-        }
-        if (targetSiteKey === "A" && (nodeId === "CATWALK_STAIRS" || nodeId === "A_SHORT_CATWALK" || nodeId === "A_SHORT_DOOR")) {
-            penalty -= 240;
-        } else if (targetSiteKey === "B" && (nodeId === "MID_CONNECTOR" || nodeId === "B_DOORS_OUT" || nodeId === "MAZE_E_TOP")) {
-            penalty -= 240;
-        }
-    } else if (node.isMidDoor && roundElapsed < 9.0) {
-        // Non-Mid calls avoid wandering into Mid Doors alone during the opening 9s
-        penalty += 220;
-    }
-
-    // 6. Natural multi-angle squad split: penalize lanes already claimed by teammates
-    let laneAllies = 0;
-    const aliveTs = world.livingT || [];
-    for (let i = 0; i < aliveTs.length; i++) {
-        const m = aliveTs[i];
-        if (!m || m === bot || m.isDead) continue;
-        const mPlan = m.dynamicNodePlan;
-        const mUsesNode = Boolean(mPlan?.nodeIds && mPlan.nodeIds.includes(nodeId));
-        if (mUsesNode || Math.hypot(m.x - node.x, m.y - node.y) < 165) {
-            laneAllies++;
-        }
-    }
-    if (node.lane !== "SPINE" && node.lane !== "SITE_A" && node.lane !== "SITE_B") {
-        // Allow 2-3 Ts to group through Mid Courtyard / Mid Doors together during a Mid attack
-        const crowdWeight = (botAssignedMidProng && (node.isMidCourtyard || node.isMidDoor)) ? 95 : 260;
-        penalty += laneAllies * crowdWeight;
-    }
-
-    // 7. Prong affinity so ALPHA & BRAVO naturally hit from opposite angles
-    if (!botAssignedMidProng) {
-        if (targetSiteKey === "A") {
-            if (bot.squadGroup === "BRAVO" && (node.lane === "A_SHORT" || node.lane === "A_GAP")) penalty -= 190;
-            if (bot.squadGroup === "ALPHA" && node.lane === "A_LONG") penalty -= 120;
-        } else {
-            if (bot.squadGroup === "BRAVO" && (node.lane === "MAZE_TOP" || node.lane === "CONNECTOR" || node.lane === "B_DOORS")) penalty -= 180;
-            if (bot.squadGroup === "ALPHA" && (node.lane === "MAZE_MID" || node.lane === "MAZE_BOT")) penalty -= 120;
-        }
-    }
-
-    // 8. Unified Caller COLLAPSE_HELP / PINCH_SWING lane bias: route closing Ts onto a second angle around the blocker
+    // 5. Caller-driven prong cohesion: keep teammates on the same ATTACK prong grouped as a man-advantage trade train
     const tCallerDir = (world.tCallerState?.round === matchState.roundNumber)
         ? world.tCallerState.directives?.[bot.id]
         : null;
-    const tFocus = tCallerDir?.focusPos || tCallerDir?.markedPos;
-    if ((tCallerDir?.role === "COLLAPSE_HELP" || tCallerDir?.role === "PINCH_SWING") && tFocus) {
-        const dMark = Math.hypot(node.x - tFocus.x, node.y - tFocus.y);
-        if (tCallerDir.avoidLane && node.lane === tCallerDir.avoidLane) {
-            penalty += 420;
+    const callerProngLanes = Array.isArray(tCallerDir?.prongLanes) ? tCallerDir.prongLanes : null;
+    const callerUsesMid = Boolean(callerProngLanes && callerProngLanes.includes("MID"));
+
+    if (callerProngLanes) {
+        if (callerProngLanes.includes(node.lane)) {
+            penalty -= 420;
+        } else if (node.lane !== "SPINE" && node.lane !== "SITE_A" && node.lane !== "SITE_B") {
+            penalty += 240;
         }
-        if (dMark < 175) {
-            penalty += 280;
-        } else if (dMark >= 210 && dMark <= 540 && node.lane !== tCallerDir.avoidLane) {
-            penalty -= 180;
+        if (callerUsesMid && (node.isMidCourtyard || node.isMidDoor)) {
+            penalty -= 260;
+        }
+    } else if (node.isMidDoor && roundElapsed < 9.0) {
+        penalty += 220;
+    }
+
+    // 6. Keep pack together: zero penalty for up to 3 teammates in the same prong lane (only light overflow in tight Maze)
+    if (node.lane !== "SPINE" && node.lane !== "SITE_A" && node.lane !== "SITE_B") {
+        let sameLaneAllies = 0;
+        const aliveTs = world.livingT || [];
+        for (let i = 0; i < aliveTs.length; i++) {
+            const m = aliveTs[i];
+            if (!m || m === bot || m.isDead) continue;
+            if (m.dynamicNodePlan?.nodeIds?.includes(nodeId)) sameLaneAllies++;
+        }
+        const inOwnCallerProng = Boolean(callerProngLanes && callerProngLanes.includes(node.lane));
+        if (!inOwnCallerProng) {
+            penalty += sameLaneAllies * 110;
+        } else if (sameLaneAllies >= 4 && node.lane.startsWith("MAZE_")) {
+            penalty += 90;
         }
     }
 
-    // 9. Per-bot per-round lane variation so pathways never feel static
-    const laneHash = Math.abs(Math.sin((matchState.roundNumber || 1) * 19.3 + (bot.id || 1) * 7.1 + node.x * 0.013)) * 160;
-    penalty += laneHash;
+    // 7. Squad-shared per-round prong variation (keyed by round + prongId, NOT bot.id, so pack stays cohesive)
+    const prongSeed = tCallerDir?.prongId ? tCallerDir.prongId.charCodeAt(0) : 1;
+    const sharedLaneHash = Math.abs(Math.sin((matchState.roundNumber || 1) * 19.3 + prongSeed * 5.7 + node.x * 0.013)) * 85;
+    penalty += sharedLaneHash;
 
     return Math.max(0, penalty);
 }
@@ -7556,24 +9121,29 @@ export function updateTDefaultHoldState() {
         });
     }
 
-    // Spread remaining Ts across distinct map-control default anchors (A Long, A Short, Mid, Maze)
+    // Keep remaining Ts (including Carrier) grouped as a compact 2-3 man core near the target site (never a 5-way CT spread)
     const remaining = aliveTBots.filter(b => !assignedIds.has(b.id));
-    const usedAnchors = new Set();
-    remaining.forEach(bot => {
-        const prev = st.assignments[bot.id];
-        if (prev && !prev.isTrap && !usedAnchors.has(prev.id)) {
-            usedAnchors.add(prev.id);
-            return;
-        }
-        const avail = T_DEFAULT_HOLD_ANCHORS
-            .filter(a => !usedAnchors.has(a.id))
-            .sort((a, b) => Math.hypot(a.holdPos.x - bot.x, a.holdPos.y - bot.y) - Math.hypot(b.holdPos.x - bot.x, b.holdPos.y - bot.y));
-        const pickAnchor = avail[0] || T_DEFAULT_HOLD_ANCHORS[bot.id % T_DEFAULT_HOLD_ANCHORS.length];
-        usedAnchors.add(pickAnchor.id);
+    const targetSector = T_STRATEGIES[world.currentTStrategyKey]?.targetSite || "A";
+    const coreAnchors = T_DEFAULT_HOLD_ANCHORS.filter(a => a.sector === targetSector);
+    const anchorPool = coreAnchors.length > 0 ? coreAnchors : T_DEFAULT_HOLD_ANCHORS.slice(0, 2);
+
+    remaining.forEach((bot, idx) => {
+        const baseAnchor = anchorPool[idx % anchorPool.length];
+        // Slight lateral offset when 2 bots share a core anchor so they hold a tight trade pair without overlapping
+        const pairOffset = idx >= anchorPool.length ? 58 : 0;
+        const watchAng = Math.atan2(baseAnchor.watchPos.y - baseAnchor.holdPos.y, baseAnchor.watchPos.x - baseAnchor.holdPos.x);
+        const perp = watchAng + ((idx % 2 === 0 ? 1 : -1) * (Math.PI / 2));
+        const rawX = baseAnchor.holdPos.x + Math.cos(perp) * pairOffset;
+        const rawY = baseAnchor.holdPos.y + Math.sin(perp) * pairOffset;
+        const snapPos = navCellToWorld(worldToNavCell(rawX, rawY));
+        const finalHold = !checkWallCollision(snapPos.x, snapPos.y, (bot.radius || 18) + 4)
+            ? snapPos
+            : { ...baseAnchor.holdPos };
+
         st.assignments[bot.id] = {
-            id: pickAnchor.id,
-            holdPos: { ...pickAnchor.holdPos },
-            watchPos: { ...pickAnchor.watchPos },
+            id: `${baseAnchor.id}_${idx}`,
+            holdPos: finalHold,
+            watchPos: { ...baseAnchor.watchPos },
             isTrap: false
         };
     });
@@ -7792,10 +9362,11 @@ export function evaluateAdaptiveTStrategy() {
     if ((world.tAvoidNodes.retreatsThisRound || 0) >= 3) return;
     if (world.gameTime - (world.lastTRotationTime || -99) < 5.5) return;
     if (isTSquadOccupyingSite(currentTargetSite) || isTSquadOccupyingSite()) return;
+    // T Caller owns mid-round ATTACK vs. PIVOT_RETREAT decisions once active
     const lockedTCall = world.tCallerState?.round === matchState.roundNumber
         ? world.tCallerState.activeCall?.type
         : null;
-    if (["COVER_CARRIER_PLANT", "AWP_ATTACK", "AWP_PREVENT", "STALL_AND_COLLAPSE", "PINCH_NOW", "RETREAT_AND_PIVOT"].includes(lockedTCall)) {
+    if (["ATTACK", "PIVOT_RETREAT", "COVER_CARRIER_PLANT", "AWP_ATTACK", "AWP_PREVENT", "STALL_AND_COLLAPSE", "PINCH_NOW", "RETREAT_AND_PIVOT"].includes(lockedTCall)) {
         return;
     }
 
@@ -8445,13 +10016,20 @@ function isBotInTwinEngageContext(bot, threatPos = null) {
     const callerRole = bot.team === "CT"
         ? getCTCallerDirective(bot)?.role
         : getTCallerDirective(bot)?.role;
-    if (callerRole === "PINCH_SWING" ||
-        callerRole === "COLLAPSE_HELP" ||
-        callerRole === "AWP_ATTACK_PINCH" ||
-        callerRole === "PROTECT_CARRIER" ||
-        callerRole?.startsWith("DEFUSE_")) {
-        return true;
-    }
+        if (callerRole === "PINCH_SWING" ||
+            callerRole === "COLLAPSE_HELP" ||
+            callerRole === "AWP_ATTACK_PINCH" ||
+            callerRole === "PROTECT_CARRIER" ||
+            callerRole === "TRADE_TRAIN" ||
+            callerRole === "SYNC_SWING" ||
+            callerRole === "DROP_ENGAGE" ||
+            callerRole === "POST_ENGAGE" ||
+            callerRole === "RETAKE_SWING" ||
+            callerRole === "RETAKE_FLOOD" ||
+            callerRole === "COVER_DEFUSER" ||
+            callerRole?.startsWith("DEFUSE_")) {
+            return true;
+        }
     if (bot.tradeTarget && !bot.tradeTarget.isDead && (bot.tradeTimer || 0) > 0) return true;
     if (bot.targetEnemy && !bot.targetEnemy.isDead) return true;
     if (threatPos && Math.hypot(threatPos.x - bot.x, threatPos.y - bot.y) <= 420) return true;
