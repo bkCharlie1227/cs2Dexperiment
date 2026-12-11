@@ -27,6 +27,7 @@
 import {
     checkWallCollision,
     getMapLineOfSight,
+    getLineOfSight,
     hasThickWallBetween,
     isInsideSmoke,
     isPointInFire,
@@ -536,8 +537,13 @@ function isAbilitySaneRightNow(bot, abilityKey, ctx, now) {
     }
 
     if (abilityKey === APOCALYPSE_ABILITIES.HUNTER_INSTINCT) {
-        // Hard guardrail: only cast when holding a loaded firearm with an actual visible target in range
+        // Hard guardrail: requires REAL vision (not Sixth Sense fake vision through smoke) + loaded firearm
         if (!ctx.visualTarget || bot.isReloading || (bot.equipTimer || 0) > 0) return false;
+        if (isInsideSmoke(bot.x, bot.y, 12) ||
+            isInsideSmoke(ctx.visualTarget.x, ctx.visualTarget.y, 12) ||
+            !getLineOfSight(bot.x, bot.y, ctx.visualTarget.x, ctx.visualTarget.y)) {
+            return false;
+        }
         const wep = bot.getWeapon ? bot.getWeapon() : null;
         if (!wep || ['knife', 'grenade', 'c4'].includes(wep.category)) return false;
         if ((bot.getCurrentClip?.() || 0) <= 0) return false;
