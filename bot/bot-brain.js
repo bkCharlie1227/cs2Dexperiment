@@ -1332,8 +1332,8 @@ function findKiteBackCoverSpot(bot, threatPos, siteKey) {
             if (allyAnchor) {
                 const dClaim = Math.hypot(cand.x - allyAnchor.x, cand.y - allyAnchor.y);
                 if (dClaim < 165) score -= 420 + (165 - dClaim) * 2.5;
-                const candAng = Math.atan2(cand.y - enemyPos.y, cand.x - enemyPos.x);
-                const allyAng = Math.atan2(allyAnchor.y - enemyPos.y, allyAnchor.x - enemyPos.x);
+                const candAng = Math.atan2(cand.y - threatPos.y, cand.x - threatPos.x);
+                const allyAng = Math.atan2(allyAnchor.y - threatPos.y, allyAnchor.x - threatPos.x);
                 if (Math.abs(normalizeAngle(candAng - allyAng)) >= 0.55) {
                     score += 95;
                 }
@@ -6870,8 +6870,8 @@ function getImmediateSiteSupportPeek(bot, enemyPos, maxSearchRadius = 250) {
             if (allyAnchor) {
                 const dClaim = Math.hypot(cand.x - allyAnchor.x, cand.y - allyAnchor.y);
                 if (dClaim < 160) score -= 340 + (160 - dClaim) * 2.2;
-                const candAng = Math.atan2(cand.y - threatPos.y, cand.x - threatPos.x);
-                const allyAng = Math.atan2(allyAnchor.y - threatPos.y, allyAnchor.x - threatPos.x);
+                const candAng = Math.atan2(cand.y - enemyPos.y, cand.x - enemyPos.x);
+                const allyAng = Math.atan2(allyAnchor.y - enemyPos.y, allyAnchor.x - enemyPos.x);
                 if (Math.abs(normalizeAngle(candAng - allyAng)) >= 0.55) {
                     score += 95;
                 }
@@ -7148,14 +7148,18 @@ export function updateBotAI(bot, dt) {
         const isNewAlertEpisode = world.gameTime >= (bot._nearbySoundAlertUntil || 0);
         bot._nearbySoundAlertUntil = world.gameTime + 1.25;
 
-        bot.holdStartTime = null;
-        bot.hasHeldWaypoint = false;
-        bot.isHoldingCrossfire = false;
-        bot.isWallHuggingHold = false;
-        bot.isADPeeking = false;
-        bot.isScoped = false;
+        const urgentHasContact = urgentNearbySound.dist <= 200 ||
+            Boolean(resolveSoundContactPoint(bot, urgentNearbySound.x, urgentNearbySound.y, 0, 0, 380));
         bot.isolatedRearCheckRemaining = 0;
-        bot.nearbySoundFocusUntil = world.gameTime + 0.85;
+        if (urgentHasContact) {
+            bot.holdStartTime = null;
+            bot.hasHeldWaypoint = false;
+            bot.isHoldingCrossfire = false;
+            bot.isWallHuggingHold = false;
+            bot.isADPeeking = false;
+            bot.isScoped = false;
+            bot.nearbySoundFocusUntil = world.gameTime + 0.85;
+        }
 
         // Only clear pocket holds & apply reaction delay ONCE per alert episode (prevents 60Hz pocket re-rolling)
         if (isNewAlertEpisode) {
@@ -8297,7 +8301,7 @@ export function updateBotAI(bot, dt) {
         (isInsideSmoke(bot.x, bot.y, 14) || isInsideSmoke(sCue.x, sCue.y, 24))
     );
 
-    if (heardEnemyStepCue && !holdFireInsteadOfBlindShot && !isUnarmedC4Carrier && !isBombImminent && !bot.isDefusing) {
+    if (heardEnemyStepCue && !holdFireInsteadOfBlindShot && !tDefuseContestNow && !inUrgentCallerDirective && !isUnarmedC4Carrier && !isBombImminent && !bot.isDefusing) {
         const wep = bot.getWeapon?.();
         const canStepTestGun = wep &&
             wep.category !== "sniper" &&
@@ -8779,8 +8783,14 @@ export function updateBotAI(bot, dt) {
             bot.spotPeekPreAimUntil = world.gameTime + 0.55;
 
             const stopDist = pushingBombDirectly ? 30 : 14;
+            const awpWillBrakeAndSnipeBomb = bot.getEquippedKey() === "AWP" &&
+                lineToBombSmoked && hasDirectBombLOS && distToPlantedC4 > 220 && distToPlantedC4 <= 720 &&
+                !bot.isReloading && (bot.equipTimer || 0) <= 0 && bot.getCurrentClip() > 0;
 
-            if (distToDest > stopDist) {
+            if (awpWillBrakeAndSnipeBomb) {
+                bot._p5aStuckTimer = 0;
+                brakeBot(bot, dt);
+            } else if (distToDest > stopDist) {
                 const moveAng = Math.atan2(moveDest.y - bot.y, moveDest.x - bot.x);
                 bot.forwardProgressAngle = moveAng;
                 const moveSpd = useSilentCheck ? 115 : 205;
@@ -9298,14 +9308,294 @@ export function updateBotAI(bot, dt) {
         }
     }
 
-    // 6A. Planted C4 Retake / Post-Plant Defense (yields non-defuser/non-contesting bots to Caller AWP_ATTACK / AWP_PREVENT in 6B-CALLER)
-    const yieldPostPlantToAWPCaller = Boolean(
-        c4State.isPlanted &&
-        (isCallerAWPAttack || isCallerAWPPrevent) &&
-        !(bot.team === "CT" && (bot === c4State.designatedDefuser || ctTactic === "DEFUSE_BOMB" || ctTactic === "STICK_DEFUSE" || ctTactic === "FAKE_DEFUSE" || ctTactic === "SAVE_GEAR")) &&
-        !(bot.team === "T" && hasActiveDefuseInfoForT(bot))
+    // 6-CALLER (PRIORITY #1 MACRO): UNIFIED CT & T CALLER DIRECTIVE EXECUTOR (RUNS BEFORE 6A, 6D, 6E, 6F, 6G)
+    bot.isFastCrossingAWP = Boolean(bot._longRangeSprintUntil && world.gameTime < bot._longRangeSprintUntil);
+    world.awpSwarmSignals = world.awpSwarmSignals.filter(s => world.gameTime - s.time < 14.0 && !s.awper.isDead);
+
+    const ctDefuserLockedOnObjective = Boolean(
+        bot.team === "CT" && c4State.isPlanted && (
+            bot === c4State.designatedDefuser ||
+            ctTactic === "DEFUSE_BOMB" ||
+            ctTactic === "STICK_DEFUSE" ||
+            ctTactic === "FAKE_DEFUSE" ||
+            ctTactic === "SAVE_GEAR"
+        )
     );
-    if (!destinationPos && c4State.isPlanted && !yieldPostPlantToAWPCaller) {
+    const callerCanRunNow = Boolean(
+        !destinationPos &&
+        activeCallerDir &&
+        activeCallerRole !== "PROTECT_CARRIER" &&
+        !tDefuseContestNow &&
+        !ctDefuserLockedOnObjective &&
+        !isUnarmedC4Carrier &&
+        !isSoloTClutch &&
+        !isTClockUnder20s &&
+        !(c4State.isDropped && (bot.team === "T" || c4State.ctSeenDropped)) &&
+        !(bot.team === "T" && bot.hasC4 && inAnySiteBox)
+    );
+
+    if (callerCanRunNow) {
+        const role = activeCallerRole;
+        const focus = activeCallerDir.focusPos || activeCallerDir.markedPos || activeCallerDir.awpPos || null;
+        const mySite = bot.team === "CT" ? (bot.assignedCTStrat?.site || "A") : (bot.assignedSite || "A");
+
+        if (activeCallerDir.boltWindowOpen) {
+            bot.isFastCrossingAWP = true;
+        }
+
+        // --- A. BINARY ANTI-AWP SOLUTION 1: AWP_ATTACK (Synchronized Multi-Angle + Utility) ---
+        if (role === "AWP_ATTACK_UTIL" && focus) {
+            goalPriority = 90;
+            bot.isPatrolling = false;
+            bot.isFollowingPlanRoute = false;
+            if (tryCounterAWPUtility(bot, focus, true) || tryAreaEffectUtilityOnSpot(bot, focus, false)) {
+                brakeBot(bot, dt);
+                updateBotHeadOrientation(bot, Math.atan2(focus.y - bot.y, focus.x - bot.x), false, true, dt);
+                return;
+            }
+            const utilCover = findTacticalCover(bot, focus.x, focus.y);
+            destinationPos = utilCover;
+            desiredLookAngle = Math.atan2(focus.y - bot.y, focus.x - bot.x);
+            wantsToHoldPosition = Math.hypot(utilCover.x - bot.x, utilCover.y - bot.y) <= 18;
+        } else if (role === "AWP_ATTACK_PINCH" && focus) {
+            goalPriority = 90;
+            bot.isPatrolling = false;
+            bot.isFollowingPlanRoute = false;
+            bot.isSilentWalking = false;
+            bot.spotPeekPreAimUntil = world.gameTime + 0.55;
+
+            const flashWin = getFriendlyFlashWindow(bot, focus.x, focus.y);
+            const holdForSync = (activeCallerDir.attackPhase === "UTIL_STAGE" && !activeCallerDir.boltWindowOpen && flashWin !== "SWING_NOW") ||
+                flashWin === "WAIT_FOR_POP";
+
+            if (holdForSync) {
+                const stageCover = findTacticalCover(bot, focus.x, focus.y);
+                destinationPos = stageCover;
+                desiredLookAngle = Math.atan2(focus.y - bot.y, focus.x - bot.x);
+                wantsToHoldPosition = Math.hypot(stageCover.x - bot.x, stageCover.y - bot.y) <= 18;
+            } else {
+                const corridorWrap = Math.hypot(focus.x - bot.x, focus.y - bot.y) > 360
+                    ? getCTMultiAngleApproachPlan(bot, focus, dt)
+                    : null;
+                const leadBot = (bot.team === "CT" ? world.livingCT : world.livingT)
+                    .find(m => m && !m.isDead && m.id === activeCallerDir.leadId) || bot;
+                const crossAngle = !corridorWrap ? findCrossfireSupportAngle(bot, focus, leadBot !== bot ? leadBot : null) : null;
+                destinationPos = corridorWrap
+                    ? corridorWrap.dest
+                    : (crossAngle
+                        ? { x: crossAngle.x, y: crossAngle.y }
+                        : findMultiAngleSupportPosition(bot, focus.x, focus.y, leadBot, activeCallerDir.pinchSide || 1));
+                wantsToHoldPosition = Boolean(corridorWrap?.hold);
+                desiredLookAngle = corridorWrap
+                    ? corridorWrap.lookAngle
+                    : (getForwardCornerPreAimAngle(bot, destinationPos.x, destinationPos.y) ?? Math.atan2(focus.y - bot.y, focus.x - bot.x));
+            }
+        } else if (role === "AWP_ATTACK_TRADE_AWP" && focus) {
+            goalPriority = 88;
+            bot.isPatrolling = false;
+            bot.isFollowingPlanRoute = false;
+            const tradeSpot = findCrossfireSupportAngle(bot, focus, null) || { x: bot.x, y: bot.y };
+            destinationPos = { x: tradeSpot.x, y: tradeSpot.y };
+            desiredLookAngle = Math.atan2(focus.y - bot.y, focus.x - bot.x);
+            wantsToHoldPosition = Math.hypot(destinationPos.x - bot.x, destinationPos.y - bot.y) <= 22;
+            if (wantsToHoldPosition && hasAWPScopeLineClearance(bot, desiredLookAngle)) {
+                bot.isScoped = true;
+                bot.scopeLevel = 2;
+            }
+
+        // --- B. BINARY ANTI-AWP SOLUTION 2: AWP_PREVENT (Deny Utility + Avoid Whole Cluster + Wait for Choke) ---
+        } else if (role === "AWP_PREVENT_UTIL" && focus) {
+            let threwDeny = false;
+            if (tryCounterAWPUtility(bot, focus, true)) {
+                threwDeny = true;
+            } else if (Array.isArray(activeCallerDir.denialPoints)) {
+                for (let dIdx = 0; dIdx < activeCallerDir.denialPoints.length; dIdx++) {
+                    const dp = activeCallerDir.denialPoints[dIdx];
+                    if (tryAreaEffectUtilityOnSpot(bot, dp, true)) {
+                        threwDeny = true;
+                        break;
+                    }
+                }
+            }
+            bot._awpPreventUtilCooldown = world.gameTime + (threwDeny ? 4.0 : 0.65);
+            if (threwDeny) {
+                brakeBot(bot, dt);
+                updateBotHeadOrientation(bot, Math.atan2(focus.y - bot.y, focus.x - bot.x), false, true, dt);
+                return;
+            }
+            // Out of throw range -> fall straight into 6A (post-plant) or safe pre-plant positioning
+        } else if (role === "AWP_PREVENT_HOLD" && focus) {
+            goalPriority = 86;
+            bot.isPatrolling = false;
+            bot.isFollowingPlanRoute = false;
+            const zoneTable = (bot.team === "T" && c4State.isPlanted) ? T_POST_PLANT_ZONES : AREA_CONTROL_ZONES;
+            const safePocket = updateAreaControlZone(bot, activeCallerDir.targetSite || mySite, dt, zoneTable);
+            if (safePocket && !isPointInPreventedAWPCluster(bot.team, safePocket.dest.x, safePocket.dest.y)) {
+                destinationPos = safePocket.dest;
+                desiredLookAngle = safePocket.lookAngle ?? getForwardCornerPreAimAngle(bot, safePocket.dest.x, safePocket.dest.y);
+                wantsToHoldPosition = safePocket.hold;
+                bot.isADPeeking = Boolean(safePocket.isADPeeking);
+                bot.isHoldingCrossfire = safePocket.hold || bot.isADPeeking;
+            } else {
+                const safeCover = snapToWallHugPos(findTacticalCover(bot, focus.x, focus.y).x, findTacticalCover(bot, focus.x, focus.y).y, bot.radius, 1.8);
+                destinationPos = safeCover;
+                desiredLookAngle = getForwardCornerPreAimAngle(bot, safeCover.x, safeCover.y) ?? Math.atan2(focus.y - bot.y, focus.x - bot.x);
+                wantsToHoldPosition = Math.hypot(safeCover.x - bot.x, safeCover.y - bot.y) <= 20;
+            }
+        } else if (role === "AWP_PREVENT_OVERWATCH" && focus) {
+            goalPriority = 84;
+            bot.isPatrolling = false;
+            bot.isFollowingPlanRoute = false;
+            const watchPt = (Array.isArray(activeCallerDir.denialPoints) && activeCallerDir.denialPoints[0])
+                ? activeCallerDir.denialPoints[0]
+                : focus;
+            const owCover = findCrossfireSupportAngle(bot, watchPt, null) || findTacticalCover(bot, focus.x, focus.y);
+            destinationPos = { x: owCover.x, y: owCover.y };
+            desiredLookAngle = Math.atan2(watchPt.y - bot.y, watchPt.x - bot.x);
+            wantsToHoldPosition = Math.hypot(destinationPos.x - bot.x, destinationPos.y - bot.y) <= 22;
+            if (wantsToHoldPosition && hasAWPScopeLineClearance(bot, desiredLookAngle)) {
+                bot.isScoped = true;
+                bot.scopeLevel = 1;
+            }
+
+        // --- C. UNIFIED CT & T SQUAD CALLER DIRECTIVES (FALL_BACK_WAIT / PINCH_SWING / COLLAPSE_HELP / CHEAT_MID / RETREAT) ---
+        } else if (role === "RETREAT_DISENGAGE" || role === "ROTATE_OPEN_SITE") {
+            const escapeRoute = resolveDynamicTNodePath(bot, activeCallerDir.targetSite || bot.assignedSite || "A");
+            if (escapeRoute && escapeRoute.length > 0) {
+                let stepIdx = Math.min(escapeRoute.length - 1, Math.max(0, bot.planIndex || 0));
+                while (stepIdx < escapeRoute.length - 1 && Math.hypot(escapeRoute[stepIdx].x - bot.x, escapeRoute[stepIdx].y - bot.y) < 75) {
+                    stepIdx++;
+                }
+                bot.planIndex = stepIdx;
+                bot.maxPlanIndex = Math.max(bot.maxPlanIndex || 0, stepIdx);
+                goalPriority = 86;
+                bot.isPatrolling = false;
+                bot.isFollowingPlanRoute = true;
+                destinationPos = { x: escapeRoute[stepIdx].x, y: escapeRoute[stepIdx].y };
+                desiredLookAngle = getForwardCornerPreAimAngle(bot, destinationPos.x, destinationPos.y) ??
+                    Math.atan2(destinationPos.y - bot.y, destinationPos.x - bot.x);
+            }
+        } else if (role === "FALL_BACK_WAIT" && focus) {
+            goalPriority = 86;
+            bot.isPatrolling = false;
+            bot.isFollowingPlanRoute = false;
+            const stallPlan = updateDefensiveLineResponse(bot, focus, activeCallerDir.targetSite || mySite, dt);
+            if (stallPlan) {
+                destinationPos = stallPlan.dest;
+                desiredLookAngle = stallPlan.lookAngle;
+                wantsToHoldPosition = stallPlan.hold;
+                bot.isADPeeking = Boolean(stallPlan.isADPeeking);
+                bot.isKitingRetreat = Boolean(stallPlan.isRetreating);
+                bot.isHoldingCrossfire = stallPlan.hold || bot.isADPeeking;
+                bot.isWallHuggingHold = stallPlan.mode === "KITE_BAIT" && !bot.isKitingRetreat;
+                bot.spotPeekPreAimUntil = world.gameTime + 0.50;
+            } else {
+                const fbCover = findKiteBackCoverSpot(bot, focus, activeCallerDir.targetSite || mySite) ||
+                    snapToWallHugPos(findTacticalCover(bot, focus.x, focus.y).x, findTacticalCover(bot, focus.x, focus.y).y, bot.radius, 1.8);
+                destinationPos = fbCover;
+                desiredLookAngle = Math.atan2(focus.y - bot.y, focus.x - bot.x);
+                wantsToHoldPosition = Math.hypot(fbCover.x - bot.x, fbCover.y - bot.y) <= 20;
+                bot.isHoldingCrossfire = wantsToHoldPosition;
+                bot.isWallHuggingHold = true;
+            }
+        } else if (role === "PINCH_SWING" && focus) {
+            goalPriority = 86;
+            bot.kiteBaitState = null;
+            bot.isPatrolling = false;
+            bot.isFollowingPlanRoute = false;
+            bot.spotPeekPreAimUntil = world.gameTime + 0.50;
+            const pinchMate = (bot.team === "CT" ? world.livingCT : world.livingT)
+                .filter(m => m && m !== bot && !m.isDead)
+                .sort((a, b) => Math.hypot(focus.x - a.x, focus.y - a.y) - Math.hypot(focus.x - b.x, focus.y - b.y))[0] || null;
+            const pinchApproach = getCTMultiAngleApproachPlan(bot, focus, dt);
+            const pinchCross = !pinchApproach ? findCrossfireSupportAngle(bot, focus, pinchMate) : null;
+            if (pinchApproach) {
+                destinationPos = pinchApproach.dest;
+                desiredLookAngle = pinchApproach.lookAngle;
+                wantsToHoldPosition = pinchApproach.hold;
+                bot.isHoldingCrossfire = pinchApproach.hold;
+            } else if (pinchCross) {
+                destinationPos = { x: pinchCross.x, y: pinchCross.y };
+                desiredLookAngle = pinchCross.lookAngle;
+                wantsToHoldPosition = false;
+            } else {
+                destinationPos = findMultiAngleSupportPosition(bot, focus.x, focus.y, pinchMate || bot, (bot.id % 2 === 0 ? 1 : -1));
+                desiredLookAngle = Math.atan2(focus.y - bot.y, focus.x - bot.x);
+            }
+        } else if (role === "COLLAPSE_HELP" && focus) {
+            goalPriority = 84;
+            bot.isPatrolling = false;
+            bot.isFollowingPlanRoute = false;
+            bot.spotPeekPreAimUntil = world.gameTime + 0.45;
+            const ctCoverStyle = (bot.team === "CT" && world.ctActiveTeamCall?.round === matchState.roundNumber)
+                ? (world.ctActiveTeamCall.coverStyle || 'CHOKE_UTIL_PINCH')
+                : 'CHOKE_UTIL_PINCH';
+            if ((bot.team === "T" || ctCoverStyle === 'CHOKE_UTIL_PINCH') &&
+                bot.getEquippedKey() !== "AWP" &&
+                (bot.hasFlash || bot.hasMolotov || bot.hasHE || bot.hasSmoke)) {
+                if (tryAreaEffectUtilityOnSpot(bot, focus, Boolean(activeCallerDir.isAWP))) {
+                    brakeBot(bot, dt);
+                    return;
+                }
+            }
+            const colApproach = getCTMultiAngleApproachPlan(bot, focus, dt);
+            if (colApproach) {
+                destinationPos = colApproach.dest;
+                desiredLookAngle = colApproach.lookAngle;
+                wantsToHoldPosition = colApproach.hold;
+                bot.isHoldingCrossfire = colApproach.hold;
+            } else {
+                const colMate = (bot.team === "CT" ? world.livingCT : world.livingT)
+                    .filter(m => m && m !== bot && !m.isDead)
+                    .sort((a, b) => Math.hypot(focus.x - a.x, focus.y - a.y) - Math.hypot(focus.x - b.x, focus.y - b.y))[0] || null;
+                const colCross = findCrossfireSupportAngle(bot, focus, colMate);
+                const rawCol = colCross
+                    ? { x: colCross.x, y: colCross.y }
+                    : findMultiAngleSupportPosition(bot, focus.x, focus.y, colMate || bot, (bot.id % 2 === 0 ? 1 : -1));
+                destinationPos = snapToWallHugPos(rawCol.x, rawCol.y, bot.radius, 1.8);
+                desiredLookAngle = colCross
+                    ? colCross.lookAngle
+                    : (getForwardCornerPreAimAngle(bot, destinationPos.x, destinationPos.y) ?? Math.atan2(focus.y - bot.y, focus.x - bot.x));
+            }
+        } else if (role === "CHEAT_MID" && activeCallerDir.cheatPos) {
+            goalPriority = 80;
+            bot.isPatrolling = false;
+            bot.isFollowingPlanRoute = false;
+            const cheatAnchor = snapToWallHugPos(activeCallerDir.cheatPos.x, activeCallerDir.cheatPos.y, bot.radius, 1.8);
+            const cheatWatch = getActiveGazeHoldAngle(bot) ??
+                Math.atan2((activeCallerDir.cheatWatchPos?.y ?? 1080) - bot.y, (activeCallerDir.cheatWatchPos?.x ?? 1490) - bot.x);
+            desiredLookAngle = cheatWatch;
+            if (Math.hypot(cheatAnchor.x - bot.x, cheatAnchor.y - bot.y) <= 28) {
+                bot.isHoldingCrossfire = true;
+                bot.isWallHuggingHold = true;
+                if (bot.getEquippedKey() === "AWP") {
+                    destinationPos = cheatAnchor;
+                    wantsToHoldPosition = true;
+                    if (hasAWPScopeLineClearance(bot, cheatWatch)) {
+                        bot.isScoped = true;
+                        bot.scopeLevel = 1;
+                    }
+                } else {
+                    bot.isADPeeking = true;
+                    destinationPos = getDefenseADStrafeDest(bot, cheatAnchor, cheatWatch, dt, 18, false);
+                    wantsToHoldPosition = false;
+                }
+            } else {
+                destinationPos = cheatAnchor;
+                desiredLookAngle = getForwardCornerPreAimAngle(bot, cheatAnchor.x, cheatAnchor.y) ?? cheatWatch;
+            }
+        } else if (role === "SUPPORT_UTIL" && focus && bot.getEquippedKey() !== "AWP" &&
+            (bot.hasSmoke || bot.hasFlash || bot.hasMolotov || bot.hasHE)) {
+            const dMark = Math.hypot(focus.x - bot.x, focus.y - bot.y);
+            if (dMark >= 165 && dMark <= 780 && tryAreaEffectUtilityOnSpot(bot, focus, false)) {
+                brakeBot(bot, dt);
+                return;
+            }
+        }
+    }
+
+    // 6A. Planted C4 Retake / Post-Plant Defense (runs cleanly when Caller did not assign a move/action above)
+    if (!destinationPos && c4State.isPlanted) {
         goalPriority = 100;
         bot.isFollowingPlanRoute = false;
 
@@ -9644,8 +9934,13 @@ export function updateBotAI(bot, dt) {
                 const threatCloseToMyLane = liveRetakeThreat &&
                     Math.hypot(liveRetakeThreat.x - bot.x, liveRetakeThreat.y - bot.y) <= 680;
 
-                const defuserTimeNeeded = (c4State.designatedDefuser && c4State.designatedDefuser.hasDefuseKit) ? 5.0 : 10.0;
-                const huntAWPActive = Boolean(knownPostPlantAWP && c4State.timer > (defuserTimeNeeded + 4.8));
+                    const ctAWPPreventActive = Boolean(
+                        world.awpClusterLocks?.CT?.round === matchState.roundNumber &&
+                        world.gameTime < world.awpClusterLocks.CT.expiresAt &&
+                        world.awpClusterLocks.CT.mode === "AWP_PREVENT"
+                    );
+                    const defuserTimeNeeded = (c4State.designatedDefuser && c4State.designatedDefuser.hasDefuseKit) ? 5.0 : 10.0;
+                    const huntAWPActive = Boolean(knownPostPlantAWP && !ctAWPPreventActive && c4State.timer > (defuserTimeNeeded + 4.8));
 
                 const threatRightOnFlanker = Boolean(
                     liveRetakeThreat &&
@@ -10492,282 +10787,6 @@ const blindPushLatched = Boolean(
                         bot.scopeLevel = 1;
                     }
                 }
-            }
-        }
-    }
-
-    // 6B-CALLER: UNIFIED CT & T CALLER DIRECTIVE EXECUTOR (ALWAYS HIGHER PRIORITY THAN 6D, 6E, 6F, 6G)
-    bot.isFastCrossingAWP = Boolean(bot._longRangeSprintUntil && world.gameTime < bot._longRangeSprintUntil);
-    world.awpSwarmSignals = world.awpSwarmSignals.filter(s => world.gameTime - s.time < 14.0 && !s.awper.isDead);
-
-    const callerCanRunNow = Boolean(
-        !destinationPos &&
-        activeCallerDir &&
-        !isUnarmedC4Carrier &&
-        !isSoloTClutch &&
-        !isTClockUnder20s &&
-        !(c4State.isDropped && (bot.team === "T" || c4State.ctSeenDropped)) &&
-        !(bot.team === "T" && bot.hasC4 && inAnySiteBox) &&
-        !(bot.team === "CT" && c4State.isPlanted && bot === c4State.designatedDefuser)
-    );
-
-    if (callerCanRunNow) {
-        const role = activeCallerRole;
-        const focus = activeCallerDir.focusPos || activeCallerDir.markedPos || activeCallerDir.awpPos || null;
-        const mySite = bot.team === "CT" ? (bot.assignedCTStrat?.site || "A") : (bot.assignedSite || "A");
-
-        if (activeCallerDir.boltWindowOpen) {
-            bot.isFastCrossingAWP = true;
-        }
-
-        // --- A. BINARY ANTI-AWP SOLUTION 1: AWP_ATTACK (Synchronized Multi-Angle + Utility) ---
-        if (role === "AWP_ATTACK_UTIL" && focus) {
-            goalPriority = 90;
-            bot.isPatrolling = false;
-            bot.isFollowingPlanRoute = false;
-            if (tryCounterAWPUtility(bot, focus, true) || tryAreaEffectUtilityOnSpot(bot, focus, false)) {
-                brakeBot(bot, dt);
-                updateBotHeadOrientation(bot, Math.atan2(focus.y - bot.y, focus.x - bot.x), false, true, dt);
-                return;
-            }
-            const utilCover = findTacticalCover(bot, focus.x, focus.y);
-            destinationPos = utilCover;
-            desiredLookAngle = Math.atan2(focus.y - bot.y, focus.x - bot.x);
-            wantsToHoldPosition = Math.hypot(utilCover.x - bot.x, utilCover.y - bot.y) <= 18;
-        } else if (role === "AWP_ATTACK_PINCH" && focus) {
-            goalPriority = 90;
-            bot.isPatrolling = false;
-            bot.isFollowingPlanRoute = false;
-            bot.isSilentWalking = false;
-            bot.spotPeekPreAimUntil = world.gameTime + 0.55;
-
-            const flashWin = getFriendlyFlashWindow(bot, focus.x, focus.y);
-            const holdForSync = (activeCallerDir.attackPhase === "UTIL_STAGE" && !activeCallerDir.boltWindowOpen && flashWin !== "SWING_NOW") ||
-                flashWin === "WAIT_FOR_POP";
-
-            if (holdForSync) {
-                const stageCover = findTacticalCover(bot, focus.x, focus.y);
-                destinationPos = stageCover;
-                desiredLookAngle = Math.atan2(focus.y - bot.y, focus.x - bot.x);
-                wantsToHoldPosition = Math.hypot(stageCover.x - bot.x, stageCover.y - bot.y) <= 18;
-            } else {
-                const corridorWrap = Math.hypot(focus.x - bot.x, focus.y - bot.y) > 360
-                    ? getCTMultiAngleApproachPlan(bot, focus, dt)
-                    : null;
-                const leadBot = (bot.team === "CT" ? world.livingCT : world.livingT)
-                    .find(m => m && !m.isDead && m.id === activeCallerDir.leadId) || bot;
-                const crossAngle = !corridorWrap ? findCrossfireSupportAngle(bot, focus, leadBot !== bot ? leadBot : null) : null;
-                destinationPos = corridorWrap
-                    ? corridorWrap.dest
-                    : (crossAngle
-                        ? { x: crossAngle.x, y: crossAngle.y }
-                        : findMultiAngleSupportPosition(bot, focus.x, focus.y, leadBot, activeCallerDir.pinchSide || 1));
-                wantsToHoldPosition = Boolean(corridorWrap?.hold);
-                desiredLookAngle = corridorWrap
-                    ? corridorWrap.lookAngle
-                    : (getForwardCornerPreAimAngle(bot, destinationPos.x, destinationPos.y) ?? Math.atan2(focus.y - bot.y, focus.x - bot.x));
-            }
-        } else if (role === "AWP_ATTACK_TRADE_AWP" && focus) {
-            goalPriority = 88;
-            bot.isPatrolling = false;
-            bot.isFollowingPlanRoute = false;
-            const tradeSpot = findCrossfireSupportAngle(bot, focus, null) || { x: bot.x, y: bot.y };
-            destinationPos = { x: tradeSpot.x, y: tradeSpot.y };
-            desiredLookAngle = Math.atan2(focus.y - bot.y, focus.x - bot.x);
-            wantsToHoldPosition = Math.hypot(destinationPos.x - bot.x, destinationPos.y - bot.y) <= 22;
-            if (wantsToHoldPosition && hasAWPScopeLineClearance(bot, desiredLookAngle)) {
-                bot.isScoped = true;
-                bot.scopeLevel = 2;
-            }
-
-        // --- B. BINARY ANTI-AWP SOLUTION 2: AWP_PREVENT (Deny Utility + Avoid Whole Cluster + Wait for Choke) ---
-        } else if (role === "AWP_PREVENT_UTIL" && focus) {
-            let threwDeny = false;
-            if (tryCounterAWPUtility(bot, focus, true)) {
-                threwDeny = true;
-            } else if (Array.isArray(activeCallerDir.denialPoints)) {
-                for (let dIdx = 0; dIdx < activeCallerDir.denialPoints.length; dIdx++) {
-                    const dp = activeCallerDir.denialPoints[dIdx];
-                    if (tryAreaEffectUtilityOnSpot(bot, dp, true)) {
-                        threwDeny = true;
-                        break;
-                    }
-                }
-            }
-            bot._awpPreventUtilCooldown = world.gameTime + 4.0;
-            if (threwDeny) {
-                brakeBot(bot, dt);
-                updateBotHeadOrientation(bot, Math.atan2(focus.y - bot.y, focus.x - bot.x), false, true, dt);
-                return;
-            }
-            // If out of throw range/angle, fall through smoothly to safe cluster-avoiding movement
-        } else if (role === "AWP_PREVENT_HOLD" && focus) {
-            goalPriority = 86;
-            bot.isPatrolling = false;
-            bot.isFollowingPlanRoute = false;
-            const zoneTable = (bot.team === "T" && c4State.isPlanted) ? T_POST_PLANT_ZONES : AREA_CONTROL_ZONES;
-            const safePocket = updateAreaControlZone(bot, activeCallerDir.targetSite || mySite, dt, zoneTable);
-            if (safePocket && !isPointInPreventedAWPCluster(bot.team, safePocket.dest.x, safePocket.dest.y)) {
-                destinationPos = safePocket.dest;
-                desiredLookAngle = safePocket.lookAngle ?? getForwardCornerPreAimAngle(bot, safePocket.dest.x, safePocket.dest.y);
-                wantsToHoldPosition = safePocket.hold;
-                bot.isADPeeking = Boolean(safePocket.isADPeeking);
-                bot.isHoldingCrossfire = safePocket.hold || bot.isADPeeking;
-            } else {
-                const safeCover = snapToWallHugPos(findTacticalCover(bot, focus.x, focus.y).x, findTacticalCover(bot, focus.x, focus.y).y, bot.radius, 1.8);
-                destinationPos = safeCover;
-                desiredLookAngle = getForwardCornerPreAimAngle(bot, safeCover.x, safeCover.y) ?? Math.atan2(focus.y - bot.y, focus.x - bot.x);
-                wantsToHoldPosition = Math.hypot(safeCover.x - bot.x, safeCover.y - bot.y) <= 20;
-            }
-        } else if (role === "AWP_PREVENT_OVERWATCH" && focus) {
-            goalPriority = 84;
-            bot.isPatrolling = false;
-            bot.isFollowingPlanRoute = false;
-            const watchPt = (Array.isArray(activeCallerDir.denialPoints) && activeCallerDir.denialPoints[0])
-                ? activeCallerDir.denialPoints[0]
-                : focus;
-            const owCover = findCrossfireSupportAngle(bot, watchPt, null) || findTacticalCover(bot, focus.x, focus.y);
-            destinationPos = { x: owCover.x, y: owCover.y };
-            desiredLookAngle = Math.atan2(watchPt.y - bot.y, watchPt.x - bot.x);
-            wantsToHoldPosition = Math.hypot(destinationPos.x - bot.x, destinationPos.y - bot.y) <= 22;
-            if (wantsToHoldPosition && hasAWPScopeLineClearance(bot, desiredLookAngle)) {
-                bot.isScoped = true;
-                bot.scopeLevel = 1;
-            }
-
-        // --- C. UNIFIED CT & T SQUAD CALLER DIRECTIVES (FALL_BACK_WAIT / PINCH_SWING / COLLAPSE_HELP / CHEAT_MID / RETREAT) ---
-        } else if (role === "RETREAT_DISENGAGE" || role === "ROTATE_OPEN_SITE") {
-            const escapeRoute = resolveDynamicTNodePath(bot, activeCallerDir.targetSite || bot.assignedSite || "A");
-            if (escapeRoute && escapeRoute.length > 0) {
-                let stepIdx = Math.min(escapeRoute.length - 1, Math.max(0, bot.planIndex || 0));
-                while (stepIdx < escapeRoute.length - 1 && Math.hypot(escapeRoute[stepIdx].x - bot.x, escapeRoute[stepIdx].y - bot.y) < 75) {
-                    stepIdx++;
-                }
-                bot.planIndex = stepIdx;
-                bot.maxPlanIndex = Math.max(bot.maxPlanIndex || 0, stepIdx);
-                goalPriority = 86;
-                bot.isPatrolling = false;
-                bot.isFollowingPlanRoute = true;
-                destinationPos = { x: escapeRoute[stepIdx].x, y: escapeRoute[stepIdx].y };
-                desiredLookAngle = getForwardCornerPreAimAngle(bot, destinationPos.x, destinationPos.y) ??
-                    Math.atan2(destinationPos.y - bot.y, destinationPos.x - bot.x);
-            }
-        } else if (role === "FALL_BACK_WAIT" && focus) {
-            goalPriority = 86;
-            bot.isPatrolling = false;
-            bot.isFollowingPlanRoute = false;
-            const stallPlan = updateDefensiveLineResponse(bot, focus, activeCallerDir.targetSite || mySite, dt);
-            if (stallPlan) {
-                destinationPos = stallPlan.dest;
-                desiredLookAngle = stallPlan.lookAngle;
-                wantsToHoldPosition = stallPlan.hold;
-                bot.isADPeeking = Boolean(stallPlan.isADPeeking);
-                bot.isKitingRetreat = Boolean(stallPlan.isRetreating);
-                bot.isHoldingCrossfire = stallPlan.hold || bot.isADPeeking;
-                bot.isWallHuggingHold = stallPlan.mode === "KITE_BAIT" && !bot.isKitingRetreat;
-                bot.spotPeekPreAimUntil = world.gameTime + 0.50;
-            } else {
-                // Guaranteed Caller stall fallback so the bot never slips down into 6D/6E/6F while FALL_BACK_WAIT is active
-                const fbCover = findKiteBackCoverSpot(bot, focus, activeCallerDir.targetSite || mySite) ||
-                    snapToWallHugPos(findTacticalCover(bot, focus.x, focus.y).x, findTacticalCover(bot, focus.x, focus.y).y, bot.radius, 1.8);
-                destinationPos = fbCover;
-                desiredLookAngle = Math.atan2(focus.y - bot.y, focus.x - bot.x);
-                wantsToHoldPosition = Math.hypot(fbCover.x - bot.x, fbCover.y - bot.y) <= 20;
-                bot.isHoldingCrossfire = wantsToHoldPosition;
-                bot.isWallHuggingHold = true;
-            }
-        } else if (role === "PINCH_SWING" && focus) {
-            goalPriority = 86;
-            bot.kiteBaitState = null;
-            bot.isPatrolling = false;
-            bot.isFollowingPlanRoute = false;
-            bot.spotPeekPreAimUntil = world.gameTime + 0.50;
-            const pinchMate = (bot.team === "CT" ? world.livingCT : world.livingT)
-                .filter(m => m && m !== bot && !m.isDead)
-                .sort((a, b) => Math.hypot(focus.x - a.x, focus.y - a.y) - Math.hypot(focus.x - b.x, focus.y - b.y))[0] || null;
-            const pinchApproach = getCTMultiAngleApproachPlan(bot, focus, dt);
-            const pinchCross = !pinchApproach ? findCrossfireSupportAngle(bot, focus, pinchMate) : null;
-            if (pinchApproach) {
-                destinationPos = pinchApproach.dest;
-                desiredLookAngle = pinchApproach.lookAngle;
-                wantsToHoldPosition = pinchApproach.hold;
-                bot.isHoldingCrossfire = pinchApproach.hold;
-            } else if (pinchCross) {
-                destinationPos = { x: pinchCross.x, y: pinchCross.y };
-                desiredLookAngle = pinchCross.lookAngle;
-                wantsToHoldPosition = false;
-            } else {
-                destinationPos = findMultiAngleSupportPosition(bot, focus.x, focus.y, pinchMate || bot, (bot.id % 2 === 0 ? 1 : -1));
-                desiredLookAngle = Math.atan2(focus.y - bot.y, focus.x - bot.x);
-            }
-        } else if (role === "COLLAPSE_HELP" && focus) {
-            goalPriority = 84;
-            bot.isPatrolling = false;
-            bot.isFollowingPlanRoute = false;
-            bot.spotPeekPreAimUntil = world.gameTime + 0.45;
-            const ctCoverStyle = (bot.team === "CT" && world.ctActiveTeamCall?.round === matchState.roundNumber)
-                ? (world.ctActiveTeamCall.coverStyle || 'CHOKE_UTIL_PINCH')
-                : 'CHOKE_UTIL_PINCH';
-            if ((bot.team === "T" || ctCoverStyle === 'CHOKE_UTIL_PINCH') &&
-                bot.getEquippedKey() !== "AWP" &&
-                (bot.hasFlash || bot.hasMolotov || bot.hasHE || bot.hasSmoke)) {
-                if (tryAreaEffectUtilityOnSpot(bot, focus, Boolean(activeCallerDir.isAWP))) {
-                    brakeBot(bot, dt);
-                    return;
-                }
-            }
-            const colApproach = getCTMultiAngleApproachPlan(bot, focus, dt);
-            if (colApproach) {
-                destinationPos = colApproach.dest;
-                desiredLookAngle = colApproach.lookAngle;
-                wantsToHoldPosition = colApproach.hold;
-                bot.isHoldingCrossfire = colApproach.hold;
-            } else {
-                const colMate = (bot.team === "CT" ? world.livingCT : world.livingT)
-                    .filter(m => m && m !== bot && !m.isDead)
-                    .sort((a, b) => Math.hypot(focus.x - a.x, focus.y - a.y) - Math.hypot(focus.x - b.x, focus.y - b.y))[0] || null;
-                const colCross = findCrossfireSupportAngle(bot, focus, colMate);
-                const rawCol = colCross
-                    ? { x: colCross.x, y: colCross.y }
-                    : findMultiAngleSupportPosition(bot, focus.x, focus.y, colMate || bot, (bot.id % 2 === 0 ? 1 : -1));
-                destinationPos = snapToWallHugPos(rawCol.x, rawCol.y, bot.radius, 1.8);
-                desiredLookAngle = colCross
-                    ? colCross.lookAngle
-                    : (getForwardCornerPreAimAngle(bot, destinationPos.x, destinationPos.y) ?? Math.atan2(focus.y - bot.y, focus.x - bot.x));
-            }
-        } else if (role === "CHEAT_MID" && activeCallerDir.cheatPos) {
-            goalPriority = 80;
-            bot.isPatrolling = false;
-            bot.isFollowingPlanRoute = false;
-            const cheatAnchor = snapToWallHugPos(activeCallerDir.cheatPos.x, activeCallerDir.cheatPos.y, bot.radius, 1.8);
-            const cheatWatch = getActiveGazeHoldAngle(bot) ??
-                Math.atan2((activeCallerDir.cheatWatchPos?.y ?? 1080) - bot.y, (activeCallerDir.cheatWatchPos?.x ?? 1490) - bot.x);
-            desiredLookAngle = cheatWatch;
-            if (Math.hypot(cheatAnchor.x - bot.x, cheatAnchor.y - bot.y) <= 28) {
-                bot.isHoldingCrossfire = true;
-                bot.isWallHuggingHold = true;
-                if (bot.getEquippedKey() === "AWP") {
-                    destinationPos = cheatAnchor;
-                    wantsToHoldPosition = true;
-                    if (hasAWPScopeLineClearance(bot, cheatWatch)) {
-                        bot.isScoped = true;
-                        bot.scopeLevel = 1;
-                    }
-                } else {
-                    bot.isADPeeking = true;
-                    destinationPos = getDefenseADStrafeDest(bot, cheatAnchor, cheatWatch, dt, 18, false);
-                    wantsToHoldPosition = false;
-                }
-            } else {
-                destinationPos = cheatAnchor;
-                desiredLookAngle = getForwardCornerPreAimAngle(bot, cheatAnchor.x, cheatAnchor.y) ?? cheatWatch;
-            }
-        } else if (role === "SUPPORT_UTIL" && focus && bot.getEquippedKey() !== "AWP" &&
-            (bot.hasSmoke || bot.hasFlash || bot.hasMolotov || bot.hasHE)) {
-            const dMark = Math.hypot(focus.x - bot.x, focus.y - bot.y);
-            if (dMark >= 165 && dMark <= 780 && tryAreaEffectUtilityOnSpot(bot, focus, false)) {
-                brakeBot(bot, dt);
-                return;
             }
         }
     }
@@ -13592,8 +13611,9 @@ const canPushThroughSmoke = (isPrePlantTSmokeEval || (isCTPrePlantDefender && !i
         bot.isADPeeking = Boolean(idlePatrol.isADPeeking);
     }
 
-    // Universal Expert+ Never-Stand-Still Override (both CT & T): only AWP holders, planters, and defusers may stand still
+    // Universal Expert+ Never-Stand-Still Override (skips bots already running A-D footwork this frame so defenseADState never double-ticks)
     const canExpertMicroHold = Boolean(getDifficultyConfig().allowPrefire) &&
+        !bot.isADPeeking &&
         bot.getEquippedKey() !== "AWP" &&
         !bot.isDefusing &&
         bot.executePhase !== "PLANT_LOCK" &&
