@@ -9151,8 +9151,24 @@ export function updateBotAI(bot, dt) {
         (bot.team === "CT" ? roundElapsed >= 2.5 : roundElapsed >= 4.5)
     );
 
-    // Caller-owned roles run their own coordinated utility inside 5A / 6A-T / 6B-CALLER — generic P5 utility never hijacks them
-    if (!awpNeedsCoverNow && !urgentNearbySound && !inUrgentCallerDirective && canUseProactiveUtility && tryExecuteTacticalUtility(bot, dt, null)) {
+    // Allow proactive suspicion/danger-zone utility during normal Caller movement (only block during dedicated util/retreat/save/stealth/defuse roles)
+    const callerBlocksP5Util = Boolean(
+        activeCallerRole === "PROTECT_CARRIER" ||
+        activeCallerRole === "FALL_BACK_WAIT" ||
+        activeCallerRole === "RETREAT_DISENGAGE" ||
+        activeCallerRole === "ROTATE_OPEN_SITE" ||
+        activeCallerRole === "UTIL_SUPPRESS" ||
+        activeCallerRole === "UTIL_DELAY" ||
+        activeCallerRole === "RETAKE_UTIL_FLUSH" ||
+        activeCallerRole === "TEAM_SAVE" ||
+        activeCallerRole === "POST_PLAY_TIME" ||
+        activeCallerRole === "DROP_GRAB" ||
+        activeCallerRole === "DROP_SUPPRESS" ||
+        isCallerAWPAttack ||
+        isCallerAWPPrevent ||
+        activeCallerRole?.startsWith("DEFUSE_")
+    );
+    if (!awpNeedsCoverNow && !urgentNearbySound && !callerBlocksP5Util && canUseProactiveUtility && tryExecuteTacticalUtility(bot, dt, null)) {
         brakeBot(bot, dt);
         return;
     }
@@ -9883,16 +9899,87 @@ export function updateBotAI(bot, dt) {
                 bot.maxPlanIndex = Math.max(bot.maxPlanIndex || 0, idx);
                 nextPt = getSpreadAttackWaypoint(bot, packRoute[idx], idx >= packRoute.length - 2);
             }
-            bot.isFollowingPlanRoute = true;
-            bot.isSilentWalking = false;
-            destinationPos = { x: nextPt.x, y: nextPt.y };
-            const markedInSight = focus && Math.hypot(focus.x - bot.x, focus.y - bot.y) <= 560 &&
-                getMapLineOfSight(bot.x, bot.y, focus.x, focus.y);
-            desiredLookAngle = markedInSight
-                ? Math.atan2(focus.y - bot.y, focus.x - bot.x)
-                : (getForwardCornerPreAimAngle(bot, destinationPos.x, destinationPos.y) ??
-                    Math.atan2(destinationPos.y - bot.y, destinationPos.x - bot.x));
-            if (markedInSight) bot.spotPeekPreAimUntil = world.gameTime + 0.45;
+            // Proactive danger-zone & suspicion response while advancing in the pack (non-carrier flushes/slices; everyone pre-aims)
+            const bbDanger = getTacticalBlackboardThreat(bot);
+            const susDanger = getRelevantSuspiciousSpot(bot);
+            const rawDanger = (bbDanger && bbDanger.tier >= 2) ? bbDanger : (susDanger || bbDanger);
+            const dangerSpot = (rawDanger &&
+                !isSectorRecentlyCleared("T", rawDanger.x, rawDanger.y, 130) &&
+                !isTSideLaneDistraction(bot, rawDanger) &&
+                Math.hypot(rawDanger.x - bot.x, rawDanger.y - bot.y) <= 680)
+                ? rawDanger
+                : null;
+
+            if (dangerSpot && !bot.hasC4 && bot.getEquippedKey() !== "AWP" &&
+                !bot.pendingUtilityThrow && !bot.postThrowHoldState &&
+                world.gameTime >= (bot._dangerFlushCooldown || 0) &&
+                Math.hypot(dangerSpot.x - bot.x, dangerSpot.y - bot.y) >= 165) {
+                bot._dangerFlushCooldown = world.gameTime + 0.65;
+                if (tryAreaEffectUtilityOnSpot(bot, dangerSpot, (dangerSpot.kills || 0) >= 3)) {
+                    brakeBot(bot, dt);
+                    updateBotHeadOrientation(bot, Math.atan2(dangerSpot.y - bot.y, dangerSpot.x - bot.x), false, true, dt);
+                    return;
+                }
+            }
+
+            const canSliceSuspiciousCorner = !bot.hasC4 &&
+                matchState.roundTimer > 22.0 &&
+                !bot.smokePushCommitted &&
+                !isInsideSmoke(bot.x, bot.y, 16) &&
+                !(siteRect && isInsideExpandedSite(bot.x, bot.y, siteRect));
+            const packCornerPeek = canSliceSuspiciousCorner
+                ? updateTAttackCornerPeek(bot, nextPt, false, dt)
+                : null;
+
+            if (packCornerPeek) {
+                destinationPos = packCornerPeek.dest;
+                desiredLookAngle = packCornerPeek.lookAngle;
+                wantsToHoldPosition = packCornerPeek.hold;
+                bot.isQuickCornerPeeking = true;
+                bot.isFollowingPlanRoute = false;
+                bot.spotPeekPreAimUntil = world.gameTime + 0.55;
+                if (getDifficultyConfig().allowPrefire && packCornerPeek.shouldBurstFire && packCornerPeek.burstFocusPos &&
+                    !bot.isSilentWalking && roundElapsed >= 3.5) {
+                    const wep = bot.getWeapon();
+                    const bTgt = packCornerPeek.burstFocusPos;
+                    if (wep && wep.category !== "sniper" && wep.category !== "knife" && wep.category !== "grenade" &&
+                        bot.getCurrentClip() > 6 && Math.abs(normalizeAngle(packCornerPeek.lookAngle - bot.angle)) < 0.18 &&
+                        (getMapLineOfSight(bot.x, bot.y, bTgt.x, bTgt.y) || canBulletPenetrateTo(bot.x, bot.y, bTgt.x, bTgt.y, wep.piercingPower))) {
+                        const clipBefore = bot.getCurrentClip();
+                        bot.isPrefiringProbe = true;
+                        performAttack(bot, bTgt.x, bTgt.y, false);
+                        bot.isPrefiringProbe = false;
+                        if (bot.getCurrentClip() < clipBefore && bot.tAttackPeekState) {
+                            bot.tAttackPeekState.burstShotsDone++;
+                        }
+                    }
+                }
+            } else {
+                bot.isFollowingPlanRoute = true;
+                bot.isSilentWalking = false;
+                destinationPos = { x: nextPt.x, y: nextPt.y };
+                const markedInSight = focus && Math.hypot(focus.x - bot.x, focus.y - bot.y) <= 560 &&
+                    getMapLineOfSight(bot.x, bot.y, focus.x, focus.y);
+                const dangerInSight = dangerSpot && Math.hypot(dangerSpot.x - bot.x, dangerSpot.y - bot.y) <= 560 &&
+                    getMapLineOfSight(bot.x, bot.y, dangerSpot.x, dangerSpot.y);
+                const dangerSeam = (dangerSpot && !dangerInSight)
+                    ? getCornerPeekPrefireTarget(bot, dangerSpot.x, dangerSpot.y, 0, 0)
+                    : null;
+
+                if (markedInSight) {
+                    desiredLookAngle = Math.atan2(focus.y - bot.y, focus.x - bot.x);
+                    bot.spotPeekPreAimUntil = world.gameTime + 0.45;
+                } else if (dangerInSight) {
+                    desiredLookAngle = Math.atan2(dangerSpot.y - bot.y, dangerSpot.x - bot.x);
+                    bot.spotPeekPreAimUntil = world.gameTime + 0.55;
+                } else if (dangerSeam) {
+                    desiredLookAngle = Math.atan2(dangerSeam.y - bot.y, dangerSeam.x - bot.x);
+                    bot.spotPeekPreAimUntil = world.gameTime + 0.50;
+                } else {
+                    desiredLookAngle = getForwardCornerPreAimAngle(bot, destinationPos.x, destinationPos.y) ??
+                        Math.atan2(destinationPos.y - bot.y, destinationPos.x - bot.x);
+                }
+            }
         }
     // --- E. CT PRE-PLANT CALLER SUB-CALLS (INFO_PROBE / UTIL_DELAY / FIRE_SUPPRESS_HOLD / DROP_C4_CHOKE) ---
         } else if (role === "INFO_PROBE") {
