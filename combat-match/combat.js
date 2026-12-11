@@ -47,6 +47,10 @@ import {
     isGoldApexBot,
     recordApocalypseAbilityEvent
 } from '../bot/bot-evolution.js';
+import {
+    maybeAutoArmBotPrimeUtility,
+    consumePrimeUtilityOnThrow
+} from '../apocalypse-abilities.js';
 
 /* ==========================================================================
    ACOUSTIC & THREAT BROADCASTS
@@ -533,9 +537,13 @@ export function performAttack(attacker, targetX, targetY, isRightClick = false) 
             spawnY = attacker.y + Math.sin(throwAngle) * spawnDist;
         }
 
+        if (attacker.isBot && !attacker.primeUtilityCharged) {
+            maybeAutoArmBotPrimeUtility(attacker, thrownKey);
+        }
         const isPrimeUtility = Boolean(attacker.primeUtilityCharged);
         if (isPrimeUtility) {
             attacker.primeUtilityCharged = false;
+            consumePrimeUtilityOnThrow(attacker, thrownKey);
         }
 
         world.grenades.push({
@@ -755,7 +763,7 @@ export function performAttack(attacker, targetX, targetY, isRightClick = false) 
         }
     }
     const hunterActive = Boolean((attacker.hunterInstinctUntil || 0) > world.gameTime);
-    if (hunterActive && attacker.isBot) {
+    if (hunterActive && (attacker.isBot || attacker === world.player)) {
         recordApocalypseAbilityEvent(attacker, 'HUNTER_SHOT', { count: 1 });
     }
     const homingHalfFov = isScopedAWP
@@ -866,7 +874,7 @@ function detonateHEGrenade(g, dt) {
         }
     }
 
-    if (g.isPrimeUtility && g.owner?.isBot) {
+    if (g.isPrimeUtility && g.owner && (g.owner.isBot || g.owner === world.player)) {
         let enemyDmg = 0;
         for (let j = 0; j < world.allCharacters.length; j++) {
             const ent = world.allCharacters[j];
@@ -930,13 +938,13 @@ function detonateFlashbang(g) {
             const isFacing = angleDiff < Math.PI * 0.55;
             const duration = (isFacing ? 3.5 : 0.3) * (1 - d / flashFalloff) * primeScale;
             ent.blindTimer = Math.max(ent.blindTimer || 0, duration);
-            if (g.isPrimeUtility && g.owner?.isBot && !ent.isApocalypseClone && duration > 0.6) {
+            if (g.isPrimeUtility && g.owner && (g.owner.isBot || g.owner === world.player) && !ent.isApocalypseClone && duration > 0.6) {
                 if (ent.team !== g.owner.team) g._primeEnemyBlinds = (g._primeEnemyBlinds || 0) + 1;
                 else if (ent !== g.owner) g._primeAllyBlinded = true;
             }
         }
     }
-    if (g.isPrimeUtility && g.owner?.isBot) {
+    if (g.isPrimeUtility && g.owner && (g.owner.isBot || g.owner === world.player)) {
         recordApocalypseAbilityEvent(g.owner, 'PRIME_UTIL_IMPACT', {
             score: Math.min(0.70, (g._primeEnemyBlinds || 0) * 0.36),
             allyBlinded: Boolean(g._primeAllyBlinded)
@@ -970,11 +978,15 @@ function detonateSmokeGrenade(g) {
             extinguishedFire++;
         }
     }
-    if (g.isPrimeUtility && g.owner?.isBot) {
+    if (g.isPrimeUtility && g.owner && (g.owner.isBot || g.owner === world.player)) {
         const enemies = g.owner.team === "CT" ? world.livingT : world.livingCT;
-        const nearEnemy = enemies.some(e => e && !e.isDead && Math.hypot(e.x - g.x, e.y - g.y) <= smokeRad + 220);
+        const blockedEnemySight = enemies.some(e =>
+            e && !e.isDead &&
+            Math.hypot(e.x - g.x, e.y - g.y) <= smokeRad + 180 &&
+            getMapLineOfSight(g.x, g.y, e.x, e.y)
+        );
         recordApocalypseAbilityEvent(g.owner, 'PRIME_UTIL_IMPACT', {
-            score: (extinguishedFire > 0 ? 0.50 : 0) + (nearEnemy ? 0.35 : 0.05)
+            score: (extinguishedFire > 0 ? 0.50 : 0) + (blockedEnemySight ? 0.36 : 0.02)
         });
     }
 }
@@ -1109,7 +1121,7 @@ export function updateGrenades(dt) {
                 if (isPointInFire(ent.x, ent.y, fire)) {
                     const killed = ent.takeDamage(fireDmg, fire.owner, false, "MOLOTOV");
                     if (!ent.isApocalypseClone) {
-                        if (fire.isPrimeUtility && fire.owner?.isBot && ent.team !== fire.owner.team) {
+                        if (fire.isPrimeUtility && fire.owner && (fire.owner.isBot || fire.owner === world.player) && ent.team !== fire.owner.team) {
                             recordApocalypseAbilityEvent(fire.owner, 'PRIME_UTIL_IMPACT', {
                                 score: killed ? 0.45 : 0.16
                             });
