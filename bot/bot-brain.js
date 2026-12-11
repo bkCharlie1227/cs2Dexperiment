@@ -1663,12 +1663,26 @@ const CT_EXTENDED_INFO_ROUTES = {
         }
     ],
     MID: [
-        // Safe inside-bunker check of Mid Doors seam (never walks out past Mid Doors)
+        // Push through Mid Doors into Mid Courtyard & T West Courtyard (A Short flank)
         {
-            name: "MID_BUNKER_SEAM_CHECK",
+            name: "MID_DOORS_COURTYARD_PUSH",
             waypoints: [
-                { x: 1490, y: 1145 },
-                { x: 1425, y: 1080 }
+                { x: 1435, y: 1080 },
+                { x: 1290, y: 1080 },
+                { x: 1120, y: 1080 },
+                { x: 870, y: 880 },
+                { x: 1350, y: 545 }
+            ]
+        },
+        // Push through Mid Doors into Mid Courtyard & Upper Tunnel flank
+        {
+            name: "MID_DOORS_TUNNEL_FLANK",
+            waypoints: [
+                { x: 1435, y: 1080 },
+                { x: 1290, y: 1080 },
+                { x: 1120, y: 1080 },
+                { x: 870, y: 1120 },
+                { x: 870, y: 1480 }
             ]
         }
     ]
