@@ -1098,33 +1098,38 @@ function getDefenseADStrafeDest(bot, anchorPos, watchAngle, dt, strafeRadius = 3
     };
 
     const isExpertPlus = Boolean(getDifficultyConfig().allowPrefire);
+    const testStride = (fOff, rOff, checkLOS) => {
+        const pt = testPoint(fOff, rOff, checkLOS);
+        if (!pt) return null;
+        return Math.hypot(pt.x - bot.x, pt.y - bot.y) >= 16 ? pt : null;
+    };
 
     const pickStepTarget = (st) => {
         const r = rnd();
         const dir = st.dir;
         let cand = null;
 
-        if (r < 0.42) {
-            // 1. Crisp A-D counter-strafe to opposite side (full excursion)
-            const depthJitter = (rnd() - 0.5) * fwdRadius * 0.9;
-            cand = testPoint(depthJitter, dir * effectiveRadius, requireLOS) ||
-                testPoint(0, dir * effectiveRadius * 0.72, requireLOS);
-            st.pauseDur = isExpertPlus ? (0.02 + rnd() * 0.03) : (0.14 + rnd() * 0.16);
-            st.maxMoveDur = 0.52;
-        } else if (r < 0.68) {
-            // 2. Diagonal depth-shift arc (W/S + A/D breaks enemy fixed-depth crosshair placement)
+        if (r < 0.45) {
+            // 1. Smooth A-D counter-strafe to opposite side
+            const depthJitter = (rnd() - 0.5) * fwdRadius * 0.8;
+            cand = testStride(depthJitter, dir * effectiveRadius, requireLOS) ||
+                testStride(0, dir * effectiveRadius * 0.75, requireLOS);
+            st.pauseDur = isExpertPlus ? (0.07 + rnd() * 0.05) : (0.14 + rnd() * 0.16);
+            st.maxMoveDur = 0.56;
+        } else if (r < 0.75) {
+            // 2. Diagonal depth-shift arc (W/S + A/D breaks fixed-depth crosshair placement)
             const fSign = rnd() < 0.5 ? 1 : -1;
-            cand = testPoint(fSign * fwdRadius, dir * effectiveRadius * 0.85, requireLOS) ||
-                testPoint(-fSign * fwdRadius, dir * effectiveRadius * 0.85, requireLOS) ||
-                testPoint(0, dir * effectiveRadius * 0.75, requireLOS);
-            st.pauseDur = isExpertPlus ? (0.02 + rnd() * 0.03) : (0.16 + rnd() * 0.18);
-            st.maxMoveDur = 0.58;
-        } else if (r < 0.88 || isExpertPlus) {
-            // 3. Quick shoulder-bait jiggle (Expert+ never runs the stillness fake)
-            cand = testPoint(0, dir * effectiveRadius * 1.12, requireLOS) ||
-                testPoint(0, dir * effectiveRadius * 0.80, false);
-            st.pauseDur = isExpertPlus ? (0.01 + rnd() * 0.02) : (0.04 + rnd() * 0.06);
-            st.maxMoveDur = 0.34;
+            cand = testStride(fSign * fwdRadius, dir * effectiveRadius * 0.85, requireLOS) ||
+                testStride(-fSign * fwdRadius, dir * effectiveRadius * 0.85, requireLOS) ||
+                testStride(0, dir * effectiveRadius * 0.75, requireLOS);
+            st.pauseDur = isExpertPlus ? (0.08 + rnd() * 0.05) : (0.16 + rnd() * 0.18);
+            st.maxMoveDur = 0.62;
+        } else if (r < 0.90 || isExpertPlus) {
+            // 3. Controlled shoulder-bait step (never vibrates at <16px)
+            cand = testStride(0, dir * effectiveRadius, requireLOS) ||
+                testStride(0, dir * effectiveRadius * 0.80, false);
+            st.pauseDur = isExpertPlus ? (0.06 + rnd() * 0.04) : (0.06 + rnd() * 0.06);
+            st.maxMoveDur = 0.44;
         } else {
             // 4. Brief stillness fake on anchor (Easy/Hard only)
             cand = anchorPos;
@@ -1133,9 +1138,16 @@ function getDefenseADStrafeDest(bot, anchorPos, watchAngle, dt, strafeRadius = 3
         }
 
         if (!cand) {
-            cand = testPoint(0, -dir * effectiveRadius * 0.65, requireLOS) ||
-                testPoint(0, dir * effectiveRadius * 0.45, false) ||
+            cand = testStride(0, -dir * effectiveRadius * 0.80, requireLOS) ||
+                testStride(fwdRadius * 0.85, 0, false) ||
+                testStride(-fwdRadius * 0.85, 0, false) ||
+                testPoint(0, -dir * effectiveRadius * 0.65, false) ||
                 anchorPos;
+        }
+        // If wall geometry prevents a >=14px stride, hold calm rather than vibrating in a 6px slot
+        const strideLen = Math.hypot(cand.x - bot.x, cand.y - bot.y);
+        if (strideLen < 14) {
+            st.pauseDur = Math.max(st.pauseDur, 0.22);
         }
         st.target = cand;
         st.moveTimer = 0;
@@ -1151,9 +1163,9 @@ function getDefenseADStrafeDest(bot, anchorPos, watchAngle, dt, strafeRadius = 3
             dir: (bot.id % 2 === 0) ? 1 : -1,
             target: anchorPos,
             moveTimer: 0,
-            maxMoveDur: 0.45,
+            maxMoveDur: 0.54,
             pauseTimer: 0,
-            pauseDur: 0.16,
+            pauseDur: isExpertPlus ? 0.08 : 0.16,
             atTarget: false
         };
         pickStepTarget(bot.defenseADState);
@@ -1163,14 +1175,14 @@ function getDefenseADStrafeDest(bot, anchorPos, watchAngle, dt, strafeRadius = 3
     const distToStep = Math.hypot(st.target.x - bot.x, st.target.y - bot.y);
     st.moveTimer += dt;
 
-    if (distToStep <= 9 || st.moveTimer >= (st.maxMoveDur || 0.50)) {
+    if ((distToStep <= 9 && st.moveTimer >= 0.18) || st.moveTimer >= (st.maxMoveDur || 0.56)) {
         st.atTarget = true;
     }
 
     if (st.atTarget) {
         st.pauseTimer += dt;
-        if (st.pauseTimer >= (st.pauseDur || 0.16)) {
-            // 75% snap-reverse, 25% same-side micro-reposition to stay unpredictable
+        if (st.pauseTimer >= (st.pauseDur || 0.10)) {
+            // 75% smooth reverse, 25% same-side reposition
             if (rnd() < 0.75) st.dir = -st.dir;
             pickStepTarget(st);
         }
@@ -2341,7 +2353,8 @@ function updateAreaControlZone(bot, zoneKey, dt, zoneTable = AREA_CONTROL_ZONES)
     const pocket = st.pocket;
     const distToPocket = Math.hypot(pocket.x - bot.x, pocket.y - bot.y);
 
-    if (!st.isPeeking && distToPocket > 36) {
+    // Keep tether wider than coverFootwork's max excursion (<= 34px) so A-D footwork never triggers a snap-back loop
+    if (!st.isPeeking && distToPocket > 56) {
         return {
             dest: { x: pocket.x, y: pocket.y },
             lookAngle: null,
@@ -2349,7 +2362,6 @@ function updateAreaControlZone(bot, zoneKey, dt, zoneTable = AREA_CONTROL_ZONES)
             isPeeking: false
         };
     }
-
     const isAWP = bot.getEquippedKey() === "AWP";
     const useADPeek = !isAWP;
     const activeGazeAngle = getActiveGazeHoldAngle(bot);
@@ -2460,17 +2472,17 @@ function updateAreaControlZone(bot, zoneKey, dt, zoneTable = AREA_CONTROL_ZONES)
             ? activeGazeAngle
             : (retakePeekPreAim ? retakePeekPreAim.aimAngle : laneWatchAng);
 
-        if (useADPeek && distToPeek <= 56) {
-            const adRadius = isPostPlantPassive ? 26 : 38;
-            const adDest = getDefenseADStrafeDest(bot, peekDest, effectivePeekLook, dt, adRadius, true);
-            return {
-                dest: adDest,
-                lookAngle: effectivePeekLook,
-                hold: false,
-                isPeeking: true,
-                isADPeeking: true
-            };
-        }
+            if (useADPeek && distToPeek <= 66) {
+                const adRadius = isPostPlantPassive ? 24 : 28;
+                const adDest = getDefenseADStrafeDest(bot, peekDest, effectivePeekLook, dt, adRadius, true);
+                return {
+                    dest: adDest,
+                    lookAngle: effectivePeekLook,
+                    hold: false,
+                    isPeeking: true,
+                    isADPeeking: true
+                };
+            }
 
         return {
             dest: peekDest,
@@ -2492,10 +2504,10 @@ function updateAreaControlZone(bot, zoneKey, dt, zoneTable = AREA_CONTROL_ZONES)
         ? activeGazeAngle
         : (retakeCoverPreAim ? retakeCoverPreAim.aimAngle : coverWatchAng);
 
-    // All non-AWP angle holders (both CT and T) keep subtle cover-aware WASD footwork without exposing their shoulder to LOS
-    if (!isAWP && distToPocket <= 34) {
+    // All non-AWP angle holders (both CT and T) keep smooth cover-aware WASD footwork within the 56px pocket tether
+    if (!isAWP && distToPocket <= 50) {
         const keepHiddenPt = { x: pocket.watchX, y: pocket.watchY };
-        const coverFootwork = getDefenseADStrafeDest(bot, { x: pocket.x, y: pocket.y }, effectiveCoverLook, dt, 24, false, keepHiddenPt);
+        const coverFootwork = getDefenseADStrafeDest(bot, { x: pocket.x, y: pocket.y }, effectiveCoverLook, dt, 20, false, keepHiddenPt);
         const movedFromAnchor = Math.hypot(coverFootwork.x - pocket.x, coverFootwork.y - pocket.y) > 2;
         return {
             dest: coverFootwork,
@@ -12015,25 +12027,33 @@ const blindPushLatched = Boolean(
                             commitCTSiteRotation(bot, targetSiteKey, 12.0);
                         }
                         const zoneControl = updateAreaControlZone(bot, holdZone, dt);
-                        const rawSupportPos = zoneControl
-                            ? zoneControl.dest
-                            : findTacticalCover(bot, intelX, intelY);
-                        const supportPos = snapToWallHugPos(rawSupportPos.x, rawSupportPos.y, bot.radius, 1.8);
-
-                        destinationPos = supportPos;
                         const lookAng = zoneControl
                             ? zoneControl.lookAngle
                             : (distToSpotted < 680 ? Math.atan2(intelY - bot.y, intelX - bot.x) : null);
 
-                        if (Math.hypot(supportPos.x - bot.x, supportPos.y - bot.y) <= 22) {
-                            wantsToHoldPosition = zoneControl ? zoneControl.hold : true;
-                            bot.isHoldingCrossfire = true;
-                            bot.isWallHuggingHold = true;
+                        if (zoneControl) {
+                            destinationPos = zoneControl.dest;
+                            wantsToHoldPosition = zoneControl.hold;
+                            bot.isADPeeking = Boolean(zoneControl.isADPeeking);
+                            bot.isHoldingCrossfire = zoneControl.hold || bot.isADPeeking;
+                            bot.isWallHuggingHold = !zoneControl.isPeeking;
+                            // Only latch macroGoal while still rotating from far away so arrived A-D holds never wall-hop
+                            if (Math.hypot(zoneControl.dest.x - bot.x, zoneControl.dest.y - bot.y) > 95) {
+                                bot.macroGoal = { type: "SUPPORT", x: zoneControl.dest.x, y: zoneControl.dest.y, lookAngle: lookAng, until: world.gameTime + 1.8 };
+                            }
                         } else {
-                            bot.isHoldingCrossfire = false;
+                            const rawSupportPos = findTacticalCover(bot, intelX, intelY);
+                            const supportPos = snapToWallHugPos(rawSupportPos.x, rawSupportPos.y, bot.radius, 1.8);
+                            destinationPos = supportPos;
+                            if (Math.hypot(supportPos.x - bot.x, supportPos.y - bot.y) <= 22) {
+                                wantsToHoldPosition = true;
+                                bot.isHoldingCrossfire = true;
+                                bot.isWallHuggingHold = true;
+                            } else {
+                                bot.isHoldingCrossfire = false;
+                                bot.macroGoal = { type: "SUPPORT", x: supportPos.x, y: supportPos.y, lookAngle: lookAng, until: world.gameTime + 1.8 };
+                            }
                         }
-
-                        bot.macroGoal = { type: "SUPPORT", x: supportPos.x, y: supportPos.y, lookAngle: lookAng, until: world.gameTime + 2.0 };
                         desiredLookAngle = lookAng;
                     }
                 }
@@ -13093,13 +13113,18 @@ const blindPushLatched = Boolean(
                         const prevPt = route[Math.max(0, bot.planIndex - 1)] || { x: bot.x, y: bot.y };
                         const routeAxis = Math.atan2(targetPt.y - prevPt.y, targetPt.x - prevPt.x);
                         const paceAng = routeAxis + ((bot.counterStrafeDir || 1) * Math.PI / 2);
-                        destinationPos = snapToWalkablePos(
+                        const paceCand = snapToWalkablePos(
                             targetPt.x + Math.cos(paceAng) * 48,
                             targetPt.y + Math.sin(paceAng) * 48,
                             bot.radius + 4
                         );
-                        if (Math.hypot(destinationPos.x - bot.x, destinationPos.y - bot.y) <= 22) {
-                            bot.counterStrafeDir = -(bot.counterStrafeDir || 1);
+                        if (Math.hypot(paceCand.x - targetPt.x, paceCand.y - targetPt.y) >= 24) {
+                            destinationPos = paceCand;
+                            if (Math.hypot(destinationPos.x - bot.x, destinationPos.y - bot.y) <= 22 &&
+                                world.gameTime >= (bot.strafeDirLockUntil || 0)) {
+                                bot.counterStrafeDir = -(bot.counterStrafeDir || 1);
+                                bot.strafeDirLockUntil = world.gameTime + 0.45;
+                            }
                         }
                     }
                 }
@@ -13111,8 +13136,9 @@ const blindPushLatched = Boolean(
                 destinationPos = siteAreaPlan.dest;
                 desiredLookAngle = siteAreaPlan.lookAngle;
                 wantsToHoldPosition = siteAreaPlan.hold;
-                bot.isHoldingCrossfire = siteAreaPlan.hold;
                 bot.isADPeeking = Boolean(siteAreaPlan.isADPeeking);
+                bot.isHoldingCrossfire = siteAreaPlan.hold || bot.isADPeeking;
+                bot.isWallHuggingHold = !siteAreaPlan.isPeeking;
                 bot.isPatrolling = false;
                 bot.isCrouching = false;
                 if (bot.getEquippedKey() === "AWP" && siteAreaPlan.hold && hasAWPScopeLineClearance(bot, siteAreaPlan.lookAngle)) {
