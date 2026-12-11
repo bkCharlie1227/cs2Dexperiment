@@ -115,6 +115,7 @@ import {
     getCTMultiAngleApproachPlan,
     recordCTChokeExperience,
     tryAreaEffectUtilityOnSpot,
+    tryUtilityForPurpose,
     executeSmokeSparkContainment,
     getTDefaultHoldPlan,
     resolveDynamicTNodePath,
