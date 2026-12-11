@@ -39,7 +39,8 @@ import { setPracticeHardCaughtTier } from '../hard-caught.js';
 import {
     getEvolutionUIStatus,
     runDoomEvolutionClean,
-    getApocalypseBrainUIStatus
+    getApocalypseBrainUIStatus,
+    getBotApocalypseAbilityKey
 } from '../bot/bot-evolution.js';
 
 /* ==========================================================================
@@ -1121,18 +1122,48 @@ export function updateHUD() {
         const showApocHud = isApocalypseMode();
         apocHud.classList.toggle('hidden', !showApocHud);
         if (showApocHud) {
-            const equipped = getPlayerEquippedAbilities();
-            const activeKey = getActivePlayerAbilityKey();
-            const pMeta = APOCALYPSE_ABILITY_META[activeKey];
-            const usedMap = player.apocalypseUsedAbilities || {};
+            const target = activeSpectateTarget;
+            const isLocalPlayer = target === player;
+            const now = world.gameTime;
+
+            let equipped = [];
+            if (isLocalPlayer) {
+                equipped = getPlayerEquippedAbilities();
+            } else if (Array.isArray(target.apocalypseAbilities) && target.apocalypseAbilities.length > 0) {
+                equipped = target.apocalypseAbilities;
+            } else {
+                const singleKey = target.apocalypseAbility || getBotApocalypseAbilityKey(target);
+                if (singleKey) equipped = [singleKey];
+            }
+
+            const usedMap = target.apocalypseUsedAbilities || (
+                !isLocalPlayer && target.apocalypseUsedThisRound
+                    ? Object.fromEntries(equipped.map(k => [k, true]))
+                    : {}
+            );
+
+            let activeKey = null;
+            if (isLocalPlayer) {
+                activeKey = getActivePlayerAbilityKey();
+            } else {
+                if (target.primeUtilityCharged && equipped.includes("PRIME_UTILITY")) activeKey = "PRIME_UTILITY";
+                else if ((target.hunterInstinctUntil || 0) > now && equipped.includes("HUNTER_INSTINCT")) activeKey = "HUNTER_INSTINCT";
+                else if ((target.adrenalineUntil || 0) > now && equipped.includes("ADRENALINE")) activeKey = "ADRENALINE";
+                else if ((target.sixthSenseCastUntil || 0) > now && equipped.includes("SIXTH_SENSE")) activeKey = "SIXTH_SENSE";
+                else activeKey = equipped.find(k => !usedMap[k]) || equipped[0] || null;
+            }
+
+            const pMeta = activeKey ? APOCALYPSE_ABILITY_META[activeKey] : null;
             const readyCount = equipped.filter(k => !usedMap[k]).length;
 
             const nameEl = document.getElementById('hud-apocalypse-ability-name');
             const slotsEl = document.getElementById('hud-apocalypse-ability-slots');
             const stateEl = document.getElementById('hud-apocalypse-ability-state');
 
-            if (nameEl && pMeta) {
-                nameEl.innerText = usedMap[activeKey] ? `${pMeta.name} (已用)` : pMeta.name;
+            if (nameEl) {
+                nameEl.innerText = pMeta
+                    ? (usedMap[activeKey] ? `${pMeta.name} (已用)` : pMeta.name)
+                    : "無異能";
             }
 
             if (slotsEl) {
@@ -1153,29 +1184,28 @@ export function updateHUD() {
             }
 
             if (stateEl) {
-                const now = world.gameTime;
                 const buffRem = Math.max(
                     0,
-                    (player.hunterInstinctUntil || 0) - now,
-                    (player.adrenalineUntil || 0) - now,
-                    (player.sixthSenseCastUntil || 0) - now
+                    (target.hunterInstinctUntil || 0) - now,
+                    (target.adrenalineUntil || 0) - now,
+                    (target.sixthSenseCastUntil || 0) - now
                 );
-                const gapRem = Math.max(0, (player.apocalypseCooldownUntil || 0) - now);
+                const gapRem = Math.max(0, (target.apocalypseCooldownUntil || 0) - now);
 
-                if (player.primeUtilityCharged) {
+                if (target.primeUtilityCharged) {
                     stateEl.innerText = "CHARGED";
                     stateEl.className = "px-2 py-0.5 rounded bg-amber-950/90 border border-amber-400 text-[10px] font-black text-amber-300 animate-pulse whitespace-nowrap";
                 } else if (buffRem > 0.05) {
                     stateEl.innerText = `ACTIVE ${buffRem.toFixed(1)}s`;
                     stateEl.className = "px-2 py-0.5 rounded bg-cyan-950/90 border border-cyan-400 text-[10px] font-black text-cyan-300 animate-pulse whitespace-nowrap";
-                } else if (readyCount === 0) {
+                } else if (equipped.length === 0 || readyCount === 0) {
                     stateEl.innerText = `USED (0/${equipped.length})`;
                     stateEl.className = "px-2 py-0.5 rounded bg-zinc-900/90 border border-zinc-600 text-[10px] font-black text-zinc-400 whitespace-nowrap";
                 } else if (gapRem > 0.05) {
                     stateEl.innerText = `CD ${gapRem.toFixed(1)}s`;
                     stateEl.className = "px-2 py-0.5 rounded bg-orange-950/90 border border-orange-400 text-[10px] font-black text-orange-300 whitespace-nowrap";
                 } else {
-                    stateEl.innerText = isPractice ? "READY (∞)" : `READY (${readyCount}/${equipped.length})`;
+                    stateEl.innerText = (isPractice && isLocalPlayer) ? "READY (∞)" : `READY (${readyCount}/${equipped.length})`;
                     stateEl.className = "px-2 py-0.5 rounded bg-emerald-950/90 border border-emerald-400 text-[10px] font-black text-emerald-300 whitespace-nowrap";
                 }
             }
