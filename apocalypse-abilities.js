@@ -401,6 +401,15 @@ function commitAbilityUsageAndCooldown(caster, abilityKey, now) {
 }
 
 const PRIME_UTILITY_HOLD_SEC = 10.0;
+export const APOCALYPSE_ROUND_START_LOCK_SEC = 5.0;
+
+export function getApocalypseRoundLockRemaining() {
+    if (world.gameMode === "PRACTICE") return 0;
+    if (matchState.roundPhase === "BUY_TIME") return APOCALYPSE_ROUND_START_LOCK_SEC;
+    if (matchState.roundPhase !== "COMBAT") return 0;
+    const elapsed = Math.max(0, 115 - (matchState.roundTimer ?? 115));
+    return Math.max(0, APOCALYPSE_ROUND_START_LOCK_SEC - elapsed);
+}
 
 export function hasAnyUtility(entity) {
     if (!entity) return false;
@@ -442,6 +451,7 @@ export function consumePrimeUtilityOnThrow(caster, thrownKey) {
 export function maybeAutoArmBotPrimeUtility(bot, thrownKey) {
     if (world.gameMode === "PRACTICE" || !isApocalypseMode() || !bot || !bot.isBot || bot.isDead) return false;
     if (matchState.roundPhase !== "COMBAT" || bot.primeUtilityCharged || !hasAnyUtility(bot)) return false;
+    if (getApocalypseRoundLockRemaining() > 0) return false;
 
     const now = world.gameTime;
     if ((bot.apocalypseCooldownUntil || 0) > now) return false;
@@ -463,7 +473,7 @@ export function maybeAutoArmBotPrimeUtility(bot, thrownKey) {
 
 export function activateApocalypseAbility(caster, abilityKey, triggerReason = "MANUAL", stanceObj = null, timingCategory = null) {
     if (!isApocalypseMode() || !caster || caster.isDead || caster.isApocalypseClone) return false;
-    if (matchState.roundPhase !== "COMBAT") return false;
+    if (matchState.roundPhase !== "COMBAT" || getApocalypseRoundLockRemaining() > 0) return false;
 
     const now = world.gameTime;
     if (!caster.apocalypseUsedAbilities) caster.apocalypseUsedAbilities = {};
@@ -575,6 +585,7 @@ export function tryActivatePlayerApocalypseAbility() {
     if (!isApocalypseMode()) return false;
     const player = world.player;
     if (!player || player.isDead || matchState.roundPhase !== "COMBAT") return false;
+    if (getApocalypseRoundLockRemaining() > 0) return false;
 
     const used = player.apocalypseUsedAbilities || {};
     let activeKey = getActivePlayerAbilityKey();
@@ -749,6 +760,7 @@ function isAbilitySaneRightNow(bot, abilityKey, ctx, now) {
 export function evaluateBotApocalypseAbility(bot, dt) {
     if (world.gameMode === "PRACTICE" || !isApocalypseMode() || !bot || !bot.isBot || bot.isDead) return false;
     if (matchState.roundPhase !== "COMBAT" || bot.apocalypseUsedThisRound) return false;
+    if (getApocalypseRoundLockRemaining() > 0) return false;
     if (bot.isDefusing || bot.executePhase === "PLANT_LOCK") return false;
 
     const now = world.gameTime;
