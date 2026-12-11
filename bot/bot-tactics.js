@@ -8,6 +8,7 @@ import {
     pincerState,
     ctPincerState,
     getDifficultyConfig,
+    apocalypseState,
     FIXED_VISION_RANGE,
     C4_DEFUSE_RANGE,
     TORSO_RADIUS,
@@ -9983,6 +9984,7 @@ export function evaluateMultiEnemyCombatContext(bot, primaryTarget) {
     const enemies = bot.team === "CT" ? world.livingT : world.livingCT;
     const toPrimaryAng = Math.atan2(primaryTarget.y - bot.y, primaryTarget.x - bot.x);
 
+    const sixthSenseActive = (apocalypseState.sixthSenseUntilByTeam?.[bot.team] || 0) > world.gameTime;
     const visibleCluster = [primaryTarget];
     for (let i = 0; i < enemies.length; i++) {
         const e = enemies[i];
@@ -9993,7 +9995,7 @@ export function evaluateMultiEnemyCombatContext(bot, primaryTarget) {
         const dBetween = Math.hypot(e.x - primaryTarget.x, e.y - primaryTarget.y);
         const angDiff = Math.abs(normalizeAngle(Math.atan2(e.y - bot.y, e.x - bot.x) - toPrimaryAng));
         if ((dBetween <= 245 || angDiff <= 0.62) &&
-            !isInsideSmoke(e.x, e.y, 12) &&
+            ((sixthSenseActive && !e.isApocalypseClone) || !isInsideSmoke(e.x, e.y, 12)) &&
             getMapLineOfSight(bot.x, bot.y, e.x, e.y)) {
             visibleCluster.push(e);
         }
@@ -10270,7 +10272,15 @@ export function getMuzzleUnblockStrafeAngle(bot, targetX, targetY) {
 }
 
 export function executeAWPTactics(bot, dt, activeTarget, aimAngle, distToTarget, aimPoint = null) {
-    const hasLOS = activeTarget ? getLineOfSight(bot.x, bot.y, activeTarget.x, activeTarget.y) : false;
+    const sixthSenseCaptured = Boolean(
+        activeTarget && !activeTarget.isApocalypseClone &&
+        (apocalypseState.sixthSenseUntilByTeam?.[bot.team] || 0) > world.gameTime
+    );
+    const hasLOS = activeTarget
+        ? (sixthSenseCaptured
+            ? getMapLineOfSight(bot.x, bot.y, activeTarget.x, activeTarget.y)
+            : getLineOfSight(bot.x, bot.y, activeTarget.x, activeTarget.y))
+        : false;
     const fireTargetX = aimPoint ? aimPoint.x : (activeTarget ? activeTarget.x : bot.x + Math.cos(aimAngle) * 300);
     const fireTargetY = aimPoint ? aimPoint.y : (activeTarget ? activeTarget.y : bot.y + Math.sin(aimAngle) * 300);
     const STANDOFF_SAFE_DISTANCE = 420;
