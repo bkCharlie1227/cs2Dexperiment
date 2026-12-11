@@ -795,7 +795,7 @@ export function evaluateBotApocalypseAbility(bot, dt) {
 
     // Small unbiased control-group holdout (14% while learning, 6% once calibrated) so baseline sees real castable moments
     if (!ctx.isEmergencyContact && now >= (bot._apocHoldoutCooldown || 0)) {
-        const baseSamples = getApocalypseBaselineSamples(decision.situation, decision.timingCategory);
+        const baseSamples = getApocalypseBaselineSamples(decision.situation, decision.timingCategory, bot.team);
         const holdoutRate = baseSamples < 6 ? 0.14 : 0.06;
         if (rnd() < holdoutRate) {
             bot._apocHoldoutCooldown = now + 8.0;
