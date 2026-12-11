@@ -31,6 +31,7 @@ import {
     lineIntersectsCircle,
     lineIntersectsRect,
     getMapLineOfSight,
+    getLineOfSight,
     getRayObstacleEndpoint,
     getCollisionNormal,
     createSmokeCloud,
@@ -434,11 +435,10 @@ function onApocalypseCombatKill(attacker, victim) {
 }
 
 function findHunterHomingTarget(shooter, originX, originY, aimAngle, visionRange, halfFov) {
-    if (!shooter) return null;
+    if (!shooter || isInsideSmoke(originX, originY, 12)) return null;
     const enemies = shooter.team === "CT" ? world.livingT : world.livingCT;
     const clones = getActiveEnemyClones(shooter.team);
     const pool = clones.length > 0 ? [...enemies, ...clones] : enemies;
-    const shooterInSmoke = isInsideSmoke(originX, originY, 12);
 
     let bestTarget = null;
     let bestScore = Infinity;
@@ -454,8 +454,9 @@ function findHunterHomingTarget(shooter, originX, originY, aimAngle, visionRange
         const angDiff = Math.abs(normalizeAngle(angToTarget - aimAngle));
         if (angDiff > halfFov) continue;
 
-        if (!getMapLineOfSight(originX, originY, target.x, target.y)) continue;
-        if (!shooterInSmoke && isInsideSmoke(target.x, target.y, 12)) continue;
+        // Real vision only: walls AND smoke clouds block Hunter's Instinct homing
+        if (isInsideSmoke(target.x, target.y, 12)) continue;
+        if (!getLineOfSight(originX, originY, target.x, target.y)) continue;
 
         const score = angDiff * 360 + dist * 0.25;
         if (score < bestScore) {
@@ -1306,12 +1307,16 @@ export function updateBullets(dt) {
             const vRange = b.homingVisionRange || b.visionRange || FIXED_VISION_RANGE;
             const curAng = Math.atan2(b.vy, b.vx);
             let hTarget = b.homingTarget;
+            const originX = b.startX ?? b.x;
+            const originY = b.startY ?? b.y;
             const validExisting = hTarget &&
                 !hTarget.isDead &&
                 !hTarget.fadingOut &&
-                Math.hypot(hTarget.x - (b.startX ?? b.x), hTarget.y - (b.startY ?? b.y)) <= vRange &&
-                getMapLineOfSight(b.x, b.y, hTarget.x, hTarget.y) &&
-                (!isInsideSmoke(hTarget.x, hTarget.y, 12) || isInsideSmoke(b.startX ?? b.x, b.startY ?? b.y, 12));
+                Math.hypot(hTarget.x - originX, hTarget.y - originY) <= vRange &&
+                !isInsideSmoke(originX, originY, 12) &&
+                !isInsideSmoke(hTarget.x, hTarget.y, 12) &&
+                getLineOfSight(originX, originY, hTarget.x, hTarget.y) &&
+                getMapLineOfSight(b.x, b.y, hTarget.x, hTarget.y);
 
             if (!validExisting) {
                 hTarget = findHunterHomingTarget(
