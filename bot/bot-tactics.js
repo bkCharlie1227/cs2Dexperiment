@@ -907,7 +907,7 @@ function assignSuspicionOrders(team, scheduler) {
 
     for (let i = 0; i < hotzones.length; i++) {
         const hz = hotzones[i];
-        if (team === "CT" && !c4State.isPlanted && hz.weaponCategory !== "sniper" && hz.x < 1380 && hz.y >= 820 && hz.y <= 1400) {
+        if (team === "CT" && !c4State.isPlanted && hz.weaponCategory !== "sniper" && hz.x < 760) {
             continue;
         }
         const isConfirmed = world.gameTime < (hz.confirmedUntil || 0) || (hz.kills || 0) >= 2;
@@ -920,9 +920,9 @@ function assignSuspicionOrders(team, scheduler) {
     }
     for (let i = 0; i < traces.length; i++) {
         const tr = traces[i];
-        // Pre-plant CTs ignore non-sniper gunfire traces outside CT lines, but still hunt confirmed sniper nests
+        // Pre-plant CTs ignore deep T-spawn traces, but can contest Mid Doors / Mid Courtyard freely
         if (team === "CT" && !c4State.isPlanted && tr.weaponCategory !== "sniper") {
-            const outsideCTLines = tr.x < 1380 || (tr.x < 2040 && tr.y > 1420);
+            const outsideCTLines = tr.x < 760 || (tr.x < 1200 && tr.y > 1480);
             if (outsideCTLines) continue;
         }
         const tier = (tr.hits >= 3 || tr.weaponCategory === "sniper") ? 2 : 1;
@@ -1021,7 +1021,7 @@ function assignPredictedCutoffOrders(team, scheduler) {
     if (team === "T") return;
     const predictedZones = (world.tacticalIntel.predictedZones[team] || []).filter(p => {
         if (team === "CT" && !c4State.isPlanted) {
-            return p.x >= 1410 && !(p.x < 2040 && p.y > 1420);
+            return p.x >= 840 && !(p.x < 1200 && p.y > 1480);
         }
         return true;
     });
@@ -1719,7 +1719,7 @@ function evaluateTeamAWPCall(team, teamBots) {
             : "AWP_PREVENT";
     } else if (team === "CT" && !c4State.isPlanted) {
         // Pre-plant CT owns the round clock -> PREVENT by default; only ATTACK if 3+ CTs alive, AWPer pushed into CT territory, and 2+ can pinch with util
-        const awpPushedIntoCT = awpInfo.x >= 1150;
+        const awpPushedIntoCT = awpInfo.x >= 860;
         const canPinchWithoutLeavingSitesEmpty = teamBots.length >= 3 && attackPool.length >= 2 && (hasTeamUtil || pinchEval.isOpenMultiAngle);
         mode = (awpPushedIntoCT && canPinchWithoutLeavingSitesEmpty) ? "AWP_ATTACK" : "AWP_PREVENT";
     } else {
@@ -4551,6 +4551,9 @@ const CT_APPROACH_CORRIDORS = [
 export function isHarmlessCourtyardMidSpam(bot, threatX, threatY, soundType = "firing_trace") {
     if (!bot || bot.team !== "CT" || c4State.isPlanted) return false;
     if (soundType !== "firing_trace") return false;
+
+    // Only distant site anchors (> 620px away) ignore blind Mid Courtyard spam; Mid CTs contest & push through Mid Doors
+    if (Math.hypot(threatX - bot.x, threatY - bot.y) <= 620) return false;
 
     // Shooter is in T-side Mid Courtyard / outer Mid spamming toward Mid Doors or B Doors
     const inCourtyardSpamZone = threatX >= 860 && threatX <= 1375 && threatY >= 800 && threatY <= 1390;
