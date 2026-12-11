@@ -537,15 +537,19 @@ export function performAttack(attacker, targetX, targetY, isRightClick = false) 
             spawnY = attacker.y + Math.sin(throwAngle) * spawnDist;
         }
 
+        if (attacker.primeUtilityCharged && (attacker.primeUtilityUntil || 0) <= world.gameTime) {
+            attacker.primeUtilityCharged = false;
+            attacker.primeUtilityUntil = 0;
+        }
         if (attacker.isBot && !attacker.primeUtilityCharged) {
             maybeAutoArmBotPrimeUtility(attacker, thrownKey);
         }
-        const isPrimeUtility = Boolean(attacker.primeUtilityCharged);
+        const isPrimeUtility = Boolean(attacker.primeUtilityCharged && (attacker.primeUtilityUntil || 0) > world.gameTime);
         if (isPrimeUtility) {
             attacker.primeUtilityCharged = false;
+            attacker.primeUtilityUntil = 0;
             consumePrimeUtilityOnThrow(attacker, thrownKey);
         }
-
         world.grenades.push({
             x: spawnX,
             y: spawnY,
