@@ -2747,6 +2747,16 @@ function scoreTProngCleanliness(prong, siteKey, tBots) {
     const deathsHere = deathZones.filter(dz => !dz.cleared && world.gameTime < dz.expiresAt && Math.hypot(sp.x - dz.x, sp.y - dz.y) < 190).length;
     score -= deathsHere * 220;
 
+    // Penalize prongs with proven multi-round killer hotzones so T Caller routes around killboxes unless cleared
+    const hotzones = world.tacticalIntel?.killerHotzones?.T || [];
+    for (let i = 0; i < hotzones.length; i++) {
+        const hz = hotzones[i];
+        if (!hz || isSpotTemporarilyCleared(hz) || isSectorRecentlyCleared("T", hz.x, hz.y, 130)) continue;
+        if (Math.hypot(sp.x - hz.x, sp.y - hz.y) < 260 || Math.hypot(prong.watchPos.x - hz.x, prong.watchPos.y - hz.y) < 220) {
+            score -= Math.min(480, (hz.kills || 1) * 140);
+        }
+    }
+
     // Favor prongs matching current squad proximity and round-level Mid split call
     if (tBots.length > 0) {
         let avgDist = 0;
@@ -3699,8 +3709,19 @@ export function updateTCallerSystem() {
     const nextDirs = {};
     const activeSubCalls = [];
 
-    // Sub-call 1: UTIL_SUPPRESS (1 non-carrier throws cutoff smoke, flush molly, or pop-flash ahead of the pack)
-    const utilTarget = siteThreat ? { x: siteThreat.x, y: siteThreat.y } : primaryProng.flushSpot;
+    // Sub-call 1: UTIL_SUPPRESS (target live blocker -> proven killer danger zone on this prong -> default site cubby)
+    const prongDangerZone = !siteThreat
+        ? (world.tacticalIntel?.killerHotzones?.T || [])
+            .filter(hz => hz && (hz.kills || 0) >= 2 &&
+                !isSpotTemporarilyCleared(hz) &&
+                !isSectorRecentlyCleared("T", hz.x, hz.y, 130) &&
+                (getTSectorForPoint(hz.x, hz.y) === executeSite ||
+                    Math.hypot(hz.x - primaryProng.stagePos.x, hz.y - primaryProng.stagePos.y) <= 360))
+            .sort((a, b) => (b.kills || 0) - (a.kills || 0))[0] || null
+        : null;
+    const utilTarget = siteThreat
+        ? { x: siteThreat.x, y: siteThreat.y }
+        : (prongDangerZone ? { x: prongDangerZone.x, y: prongDangerZone.y, kills: prongDangerZone.kills } : primaryProng.flushSpot);
     const utilCandidates = tBots
         .filter(b => !b.hasC4 && b.getEquippedKey?.() !== "AWP" &&
             (b.hasSmoke || b.hasFlash || b.hasMolotov || b.hasHE) &&
@@ -5892,8 +5913,10 @@ function tryFlushSuspiciousSpot(bot) {
     if (!spot) return false;
     if (!spot.isConfirmed && isSectorRecentlyCleared(bot.team, spot.x, spot.y, 130)) return false;
 
-    // Require current-round evidence (this round's kill/trace or a fresh sound/sighting) so old-round deaths don't waste utility
+    // Flush current-round threats OR proven multi-kill danger zones (>= 2 kills / tier >= 2) proactively before walking in
+    const isProvenDangerZone = (spot.kills || 0) >= 2 || (spot.tier || 0) >= 2;
     const isCurrentRoundThreat = spot.isConfirmed ||
+        isProvenDangerZone ||
         spot.source === "BALLISTIC_TRACE" ||
         spot.lastKillRound === matchState.roundNumber;
     if (!isCurrentRoundThreat && !hasCurrentRoundEvidenceAtSpot(bot, spot.x, spot.y, 340)) {
@@ -7511,8 +7534,6 @@ export function tryExecuteTacticalUtility(bot, dt, closestEnemy) {
         activeRoleNow === "PINCH_SWING" ||
         activeRoleNow === "COLLAPSE_HELP" ||
         activeRoleNow === "PROTECT_CARRIER" ||
-        activeRoleNow === "TRADE_TRAIN" ||
-        activeRoleNow === "SYNC_SWING" ||
         activeRoleNow === "UTIL_SUPPRESS" ||
         activeRoleNow === "FIRE_SUPPRESS" ||
         activeRoleNow === "BAIT_AND_KITE" ||
