@@ -2461,7 +2461,12 @@ export function updateCTCallerSystem() {
                 waitForAllies: false
             };
         } else if (callType === "DELAY_AND_SUPPORT") {
-            const role = (onSiteDelayUtilBot && c === onSiteDelayUtilBot)
+            const ctDelayDemand = evaluateUtilitySaturationDemand("CT", focusPos.x, focusPos.y, "MOLOTOV");
+            const canBotDelayUtil = c.getEquippedKey?.() !== "AWP" &&
+                (c.hasMolotov || c.hasHE || c.hasSmoke || c.hasFlash) &&
+                world.gameTime >= (c._ctUtilDelayCooldown || 0);
+            const allowMultiDelay = ctDelayDemand.maxAllowed >= 2 || enemyCount >= 2;
+            const role = ((allowMultiDelay && canBotDelayUtil) || (onSiteDelayUtilBot && c === onSiteDelayUtilBot))
                 ? "UTIL_DELAY"
                 : ((c.health || 100) < 45 ? "FALL_BACK_WAIT" : "FIRE_SUPPRESS_HOLD");
             nextDirs[c.id] = {
@@ -3728,24 +3733,32 @@ export function updateTCallerSystem() {
             world.gameTime >= (b._tUtilSuppressCooldown || 0) &&
             Math.hypot(utilTarget.x - b.x, utilTarget.y - b.y) >= 160 &&
             Math.hypot(utilTarget.x - b.x, utilTarget.y - b.y) <= 780)
-        .sort((a, b) => (a.archetype === "SUPPORT" ? -180 : 0) - (b.archetype === "SUPPORT" ? -180 : 0) ||
-            Math.hypot(utilTarget.x - a.x, utilTarget.y - a.y) - Math.hypot(utilTarget.x - b.x, utilTarget.y - b.y));
-    const utilSupporter = utilCandidates[0] || null;
-    if (utilSupporter) {
-        const uProng = prongOfBot[utilSupporter.id];
-        nextDirs[utilSupporter.id] = {
-            role: "UTIL_SUPPRESS",
-            targetSite: executeSite,
-            focusPos: utilTarget,
-            markedPos: utilTarget,
-            cutoffPos: uProng.cutoffSmoke,
-            prongId: uProng.id,
-            prongLanes: uProng.lanes,
-            stagePos: uProng.stagePos,
-            sector: executeSite
-        };
-        activeSubCalls.push("UTIL_SUPPRESS");
-    }
+            .sort((a, b) => {
+                const aFlush = (a.hasMolotov || a.hasHE) ? -260 : 0;
+                const bFlush = (b.hasMolotov || b.hasHE) ? -260 : 0;
+                const aSup = a.archetype === "SUPPORT" ? -120 : 0;
+                const bSup = b.archetype === "SUPPORT" ? -120 : 0;
+                return (aFlush + aSup + Math.hypot(utilTarget.x - a.x, utilTarget.y - a.y)) -
+                    (bFlush + bSup + Math.hypot(utilTarget.x - b.x, utilTarget.y - b.y));
+            });
+            const utilDemand = evaluateUtilitySaturationDemand("T", utilTarget.x, utilTarget.y, "MOLOTOV");
+            const maxUtilBots = Math.min(utilCandidates.length, utilDemand.maxAllowed);
+            for (let uIdx = 0; uIdx < maxUtilBots; uIdx++) {
+                const uBot = utilCandidates[uIdx];
+                const uProng = prongOfBot[uBot.id];
+                nextDirs[uBot.id] = {
+                    role: "UTIL_SUPPRESS",
+                    targetSite: executeSite,
+                    focusPos: utilTarget,
+                    markedPos: utilTarget,
+                    cutoffPos: uProng.cutoffSmoke,
+                    prongId: uProng.id,
+                    prongLanes: uProng.lanes,
+                    stagePos: uProng.stagePos,
+                    sector: executeSite
+                };
+            }
+            if (maxUtilBots > 0) activeSubCalls.push("UTIL_SUPPRESS");
 
     // Sub-call 2: FIRE_SUPPRESS (only assign when threat is confirmed AND bot actually has LOS or a visible corner seam)
     if (siteThreat && siteThreat.confirmed && tBots.length >= 3) {
@@ -3882,6 +3895,7 @@ export function getTMarkedThreats() {
 export function assignSquadTacticalOrders() {
     if (!world.tacticalIntel) return;
     syncEvolutionRoundState();
+    updateUtilityPurposeLearning();
     applyDoomCTOpeningAllocation();
     updateCTCallerSystem();
     updateTCallerSystem();
@@ -5159,36 +5173,38 @@ export function solveBotUtilityThrow(bot, wepKey, desiredX, desiredY, maxError =
     const wep = WEAPONS[wepKey];
     if (!bot || !wep || wep.category !== "grenade") return null;
 
-    // Spread heavy trajectory rollouts across frames so simultaneous team utility flushes never stutter
+    // Spread heavy trajectory rollouts across frames without starving Molotov -> HE fallbacks
     if (world._utilSolveTick !== world.gameTime) {
         world._utilSolveTick = world.gameTime;
         world._utilSolveCount = 0;
     }
-    if ((world._utilSolveCount || 0) >= 3) return null;
+    if ((world._utilSolveCount || 0) >= 12) return null;
     world._utilSolveCount++;
 
     const baseAngle = Math.atan2(desiredY - bot.y, desiredX - bot.x);
+    const targetDist = Math.max(120, Math.min(820, Math.hypot(desiredX - bot.x, desiredY - bot.y)));
     const angleOffsets = [0, -0.18, 0.18, -0.38, 0.38, -0.64, 0.64];
     const powerModes = [false, true];
     const teammates = bot.team === "CT" ? world.livingCT : world.livingT;
     const hasDirectTargetLOS = getMapLineOfSight(bot.x, bot.y, desiredX, desiredY);
+    const isSplashNade = wepKey === "MOLOTOV" || wepKey === "HEGRENADE";
 
     let bestSolution = null;
     let bestScore = Infinity;
 
     const evaluateAngle = (candAngle, isWallBank, anglePenalty) => {
-        // Direct throws reject walls within 96px; wall-bank throws only reject walls right in front of the thrower's face (<= 36px)
-        const wallCheckMax = isWallBank ? 36 : 96;
+        // Keep throw clearance tight to actual grenade radius (6px) so wall-hugging bots can still throw past corners
+        const wallCheckMax = isWallBank ? 32 : 48;
         for (let d = 16; d <= wallCheckMax; d += 16) {
             const wx = bot.x + Math.cos(candAngle) * d;
             const wy = bot.y + Math.sin(candAngle) * d;
-            if (checkWallCollision(wx, wy, isWallBank ? 8 : 10) || !getMapLineOfSight(bot.x, bot.y, wx, wy)) {
+            if (checkWallCollision(wx, wy, 6) || !getMapLineOfSight(bot.x, bot.y, wx, wy)) {
                 return;
             }
         }
 
-        const aimX = bot.x + Math.cos(candAngle) * 300;
-        const aimY = bot.y + Math.sin(candAngle) * 300;
+        const aimX = bot.x + Math.cos(candAngle) * targetDist;
+        const aimY = bot.y + Math.sin(candAngle) * targetDist;
 
         for (let p = 0; p < powerModes.length; p++) {
             const isExtended = powerModes[p];
@@ -5196,7 +5212,7 @@ export function solveBotUtilityThrow(bot, wepKey, desiredX, desiredY, maxError =
             if (!spot) continue;
 
             // Never accept a landing spot wedged inside/against a wall or separated from the target by a wall
-            if (checkWallCollision(spot.x, spot.y, 10)) continue;
+            if (checkWallCollision(spot.x, spot.y, 8)) continue;
             if (!getMapLineOfSight(spot.x, spot.y, desiredX, desiredY)) continue;
 
             const isDirectPathClear = getMapLineOfSight(bot.x, bot.y, spot.x, spot.y);
@@ -5204,7 +5220,8 @@ export function solveBotUtilityThrow(bot, wepKey, desiredX, desiredY, maxError =
             if (!isDirectPathClear && Math.hypot(spot.x - bot.x, spot.y - bot.y) < 115) continue;
 
             const landingError = Math.hypot(spot.x - desiredX, spot.y - desiredY);
-            const effectiveMaxErr = (isDirectPathClear || isWallBank) ? maxError : Math.min(maxError, 65);
+            const bounceCap = isSplashNade ? 115 : 75;
+            const effectiveMaxErr = (isDirectPathClear || isWallBank) ? maxError : Math.min(maxError, bounceCap);
             if (landingError > effectiveMaxErr) continue;
 
             // Ensure the grenade actually lands on the real enemy's side of any wall
@@ -5278,41 +5295,150 @@ export function calculateCircleOverlapRatio(x1, y1, r1, x2, y2, r2) {
     return intersectionArea / (Math.PI * r1 * r1);
 }
 
-export function isUtilityTargetClaimed(team, tx, ty, type, checkRadius = 220) {
+// Evaluates Danger + Suspicion + Area Importance to decide how many utilities a spot/choke deserves (no fixed cap of 1)
+export function evaluateUtilitySaturationDemand(team, tx, ty, wepKey = null) {
+    let danger = 0;
+    let suspicion = 0;
+    let importance = 0;
+
+    // 1. DANGER: killer hotzones, fresh teammate deaths, multi-enemy clusters, and enemy AWP presence
+    const hotzones = world.tacticalIntel?.killerHotzones?.[team] || [];
+    for (let i = 0; i < hotzones.length; i++) {
+        const hz = hotzones[i];
+        if (!hz || isSpotTemporarilyCleared(hz)) continue;
+        if (Math.hypot(hz.x - tx, hz.y - ty) <= 210) {
+            danger += Math.min(1.65, (hz.kills || 1) * 0.48);
+            if (hz.weaponCategory === "sniper") danger += 0.45;
+        }
+    }
+
+    const deathZones = world.tacticalIntel?.deathZones?.[team] || [];
+    let recentDeathsHere = 0;
+    for (let i = 0; i < deathZones.length; i++) {
+        const dz = deathZones[i];
+        if (dz && !dz.cleared && world.gameTime < dz.expiresAt && Math.hypot(dz.x - tx, dz.y - ty) <= 210) {
+            recentDeathsHere++;
+        }
+    }
+    danger += Math.min(1.6, recentDeathsHere * 0.65);
+
+    const intelMap = team === "CT" ? world.sharedEnemyIntelCT : world.sharedEnemyIntelT;
+    let liveEnemiesHere = 0;
+    for (const id in (intelMap || {})) {
+        const intel = intelMap[id];
+        if (!intel || !intel.enemy || intel.enemy.isDead || intel.isSpotCleared) continue;
+        if ((world.gameTime - intel.time) <= 4.5 && Math.hypot(intel.x - tx, intel.y - ty) <= 260) {
+            liveEnemiesHere++;
+            if (intel.enemy.primaryKey === "AWP") danger += 0.55;
+        }
+    }
+    danger += Math.min(1.5, liveEnemiesHere * 0.48);
+
+    const awpNear = getDeducedAWPTarget(team, tx, ty, 320);
+    if (awpNear || isPointInAWPSightline(team, tx, ty)) {
+        danger += 0.70;
+    }
+
+    // 2. SUSPICION: ballistic traces, squad distress signals, and fresh un-cleared audio
+    const traces = world.tacticalIntel?.ballisticTraces?.[team] || [];
+    for (let i = 0; i < traces.length; i++) {
+        const tr = traces[i];
+        if (tr && world.gameTime < tr.expiresAt && Math.hypot(tr.x - tx, tr.y - ty) <= 220) {
+            suspicion += (tr.hits >= 3 || tr.weaponCategory === "sniper") ? 0.65 : 0.35;
+        }
+    }
+    const distressNear = (world.squadHelpSignals || []).filter(sig =>
+        sig && sig.team === team && (world.gameTime - sig.time) <= 4.0 &&
+        (!sig.targetEnemy || !sig.targetEnemy.isDead) &&
+        Math.hypot((sig.approxPos || sig.enemyPos).x - tx, (sig.approxPos || sig.enemyPos).y - ty) <= 260
+    ).length;
+    suspicion += Math.min(0.95, distressNear * 0.45);
+    suspicion = Math.min(1.35, suspicion);
+
+    // 3. AREA IMPORTANCE: lethal funnel chokes, bombsite entries, C4 objective, and how many teammates are funneling toward it
+    const isCriticalChoke = T_BREACH_CHOKES.some(c => Math.hypot(c.x - tx, c.y - ty) <= 175);
+    if (isCriticalChoke) importance += 0.65;
+
+    const insideSite = isInsideExpandedSite(tx, ty, MAP.siteA) || isInsideExpandedSite(tx, ty, MAP.siteB);
+    if (insideSite) importance += 0.50;
+
+    if (c4State.isPlanted && Math.hypot(c4State.plantX - tx, c4State.plantY - ty) <= 320) {
+        importance += 0.80;
+    } else if (c4State.isDropped && Math.hypot(c4State.dropX - tx, c4State.dropY - ty) <= 280) {
+        importance += 0.75;
+    }
+
+    // Team-wipe choke multiplier: more teammates approaching/funneling through this choke = higher stakes
+    const allies = (team === "CT" ? world.livingCT : world.livingT) || [];
+    let funnelingAllies = 0;
+    for (let i = 0; i < allies.length; i++) {
+        const a = allies[i];
+        if (!a || a.isDead) continue;
+        if (Math.hypot(a.x - tx, a.y - ty) <= 640) funnelingAllies++;
+    }
+    if (funnelingAllies >= 2 && (isCriticalChoke || insideSite)) {
+        importance += Math.min(0.95, (funnelingAllies - 1) * 0.32);
+    }
+
+    // Scale with DOOM's evolved saturation bias (defaults to 1.0 outside DOOM)
+    const satBias = getEffectiveUtilityConfig(null)?.chokeSaturationBias ?? 1.0;
+    const totalScore = (danger + suspicion + importance) * satBias;
+
+    let maxAllowed = 1;
+    if (totalScore >= 2.50) maxAllowed = 99;      // Unlimited: team-wipe choke / killbox
+    else if (totalScore >= 1.70) maxAllowed = 3;  // Heavy saturation
+    else if (totalScore >= 0.90) maxAllowed = 2;  // Paired utility / double-nade
+
+    // HEs & Flashes stack directly on lethal spots more freely than overlapping Smokes
+    if ((wepKey === "HEGRENADE" || wepKey === "FLASH") && totalScore >= 1.25 && maxAllowed < 3) {
+        maxAllowed += 1;
+    }
+
+    return { danger, suspicion, importance, totalScore, maxAllowed };
+}
+
+export function isUtilityTargetClaimed(team, tx, ty, type, checkRadius = 220, maxAllowed = null) {
     world.teamUtilityReservations = world.teamUtilityReservations.filter(r => world.gameTime < r.expiresAt);
+    const limit = maxAllowed !== null
+        ? maxAllowed
+        : (team ? evaluateUtilitySaturationDemand(team, tx, ty, type).maxAllowed : 1);
 
     if (type === "SMOKE") {
         const newRadius = 210;
+        // High-danger/wide chokes allow adjacent smoke walls (only block near-identical pixel overlap > 0.74)
+        const overlapGate = limit >= 2 ? 0.74 : 0.50;
+        let overlapCount = 0;
 
         for (let i = 0; i < world.smokeClouds.length; i++) {
             const cloud = world.smokeClouds[i];
-            if (cloud.life > 1.5 && calculateCircleOverlapRatio(tx, ty, newRadius, cloud.x, cloud.y, cloud.radius) > 0.50) {
-                return true;
+            if (cloud.life > 1.5 && calculateCircleOverlapRatio(tx, ty, newRadius, cloud.x, cloud.y, cloud.radius) > overlapGate) {
+                overlapCount++;
             }
         }
         for (let i = 0; i < world.grenades.length; i++) {
             const g = world.grenades[i];
-            if (g.type === "SMOKE" && calculateCircleOverlapRatio(tx, ty, newRadius, g.x, g.y, g.isExtended ? 250 : 210) > 0.50) {
-                return true;
+            if (g.type === "SMOKE" && calculateCircleOverlapRatio(tx, ty, newRadius, g.x, g.y, g.isExtended ? 250 : 210) > overlapGate) {
+                overlapCount++;
             }
         }
         for (let i = 0; i < world.teamUtilityReservations.length; i++) {
             const res = world.teamUtilityReservations[i];
             if (res.type === "SMOKE" && (!team || res.team === team) &&
-                calculateCircleOverlapRatio(tx, ty, newRadius, res.x, res.y, 210) > 0.50) {
-                return true;
+                calculateCircleOverlapRatio(tx, ty, newRadius, res.x, res.y, 210) > overlapGate) {
+                overlapCount++;
             }
         }
-        return false;
+        return overlapCount >= (limit >= 2 ? 1 : 1) && (limit === 1 ? overlapCount >= 1 : overlapCount >= 2);
     }
 
+    let activeCount = 0;
     for (let i = 0; i < world.teamUtilityReservations.length; i++) {
         const res = world.teamUtilityReservations[i];
         if (res.type === type && (!team || res.team === team) && Math.hypot(res.x - tx, res.y - ty) < checkRadius) {
-            return true;
+            activeCount++;
         }
     }
-    return false;
+    return activeCount >= limit;
 }
 
 export function claimUtilityTarget(team, tx, ty, type, reservationDuration = 3.0) {
@@ -5438,6 +5564,22 @@ function releaseBotGrenade(bot, slotNum, targetX, targetY, isExtended, throwAngl
     bot._pendingCounterSpotId = null;
     bot._pendingCounterplayMeta = null;
     bot._pendingLineupId = null;
+    if (utilIntent === "BLOCK_VISION" || utilIntent === "ZONE_OUT") {
+        const pMem = ensureUtilityPurposeMemory();
+        pMem.pending.push({
+            team: bot.team,
+            bot,
+            purpose: utilIntent,
+            wepKey: key,
+            landX: landPt.x,
+            landY: landPt.y,
+            thrownAt: world.gameTime,
+            hpAtThrow: bot.health || 100,
+            hitDetected: false,
+            blindDetected: false
+        });
+        if (pMem.pending.length > 24) pMem.pending.shift();
+    }
     onEvoUtilityThrow(bot, key, landPt, utilCtx, utilIntent, counterSpotId, counterplayMeta, learnedLineupId);
 
     if (wepFlag && wepFlag !== "hasFlash") {
@@ -5693,9 +5835,10 @@ export function processPendingUtilityThrow(bot, dt, abortForCloseCombat = false)
 
 
 function tryPlannedThrow(bot, wepKey, slotNum, targetX, targetY, maxError, claimRadius, claimDuration, actualThreatPos = null) {
-    if (isUtilityTargetClaimed(bot.team, targetX, targetY, wepKey, claimRadius)) return false;
+    const demand = evaluateUtilitySaturationDemand(bot.team, targetX, targetY, wepKey);
+    if (isUtilityTargetClaimed(bot.team, targetX, targetY, wepKey, claimRadius, demand.maxAllowed)) return false;
 
-    // Anti-synergy guards: never extinguish friendly fire with smoke, or throw fire into smoke/existing fire
+    // Anti-synergy guards: never extinguish friendly fire with smoke; allow multi-molotov choke blanketing on dangerous areas
     if (wepKey === "SMOKE") {
         const extinguishesFriendlyFire = world.firePatches.some(f =>
             f.life > 1.2 &&
@@ -5704,9 +5847,10 @@ function tryPlannedThrow(bot, wepKey, slotNum, targetX, targetY, maxError, claim
         );
         if (extinguishesFriendlyFire) return false;
     } else if (wepKey === "MOLOTOV") {
-        // Molotovs thrown AFTER smoke are not extinguished, so allow throwing fire directly into smoke
+        // High-danger spots allow burning adjacent pockets/escape lanes (only reject identical-pixel overlap)
+        const minFireSpacing = demand.maxAllowed >= 2 ? 52 : 125;
         const alreadyBurning = world.firePatches.some(f =>
-            f.life > 2.0 && Math.hypot(f.x - targetX, f.y - targetY) < (f.radius + 35)
+            f.life > 2.0 && Math.hypot(f.x - targetX, f.y - targetY) < minFireSpacing
         );
         if (alreadyBurning) return false;
     }
@@ -5761,18 +5905,149 @@ function hasCurrentRoundEvidenceAtSpot(bot, x, y, radius = 340) {
 }
 
 // Throws utility from cover to affect/screen a suspected killer area instead of dry-peeking for exact-pixel aim
-export function tryAreaEffectUtilityOnSpot(bot, spot, preferScreenSmoke = false) {
+export const UTILITY_PURPOSE_POOLS = {
+    BLOCK_VISION: ["SMOKE", "FLASH"],
+    ZONE_OUT: ["MOLOTOV", "HEGRENADE"]
+};
+
+function ensureUtilityPurposeMemory() {
+    const curHalf = (matchState.roundNumber || 1) >= 16 ? 2 : 1;
+    if (!world.utilityPurposeStats ||
+        world.utilityPurposeStats.seed !== world.matchSeed ||
+        world.utilityPurposeStats.half !== curHalf) {
+        const makeTeam = () => ({
+            BLOCK_VISION: { SMOKE: 0.55, FLASH: 0.50 },
+            ZONE_OUT: { MOLOTOV: 0.55, HEGRENADE: 0.50 }
+        });
+        world.utilityPurposeStats = {
+            seed: world.matchSeed,
+            half: curHalf,
+            CT: makeTeam(),
+            T: makeTeam(),
+            pending: []
+        };
+    }
+    return world.utilityPurposeStats;
+}
+
+// Evaluates pending BLOCK_VISION / ZONE_OUT throws after 3.5s so each team learns which grenade performs each purpose best
+export function updateUtilityPurposeLearning() {
+    if (world.gameMode === "PRACTICE" || matchState.roundPhase !== "COMBAT") return;
+    const mem = ensureUtilityPurposeMemory();
+    if (!mem.pending || mem.pending.length === 0) return;
+
+    const remaining = [];
+    for (let i = 0; i < mem.pending.length; i++) {
+        const ev = mem.pending[i];
+        const age = world.gameTime - ev.thrownAt;
+        const enemies = ev.team === "CT" ? (world.livingT || []) : (world.livingCT || []);
+        const allEnemies = [world.player, ...(world.bots || [])].filter(e => e && e.team !== ev.team);
+        const thrower = ev.bot;
+
+        // Track enemy damage / death / displacement near the landing spot
+        if (ev.purpose === "ZONE_OUT") {
+            const hitOrKilled = allEnemies.some(e =>
+                Math.hypot(e.x - ev.landX, e.y - ev.landY) <= 210 && (
+                    (e.isDead && (world.gameTime - (e.deathTime || world.gameTime)) <= 3.6) ||
+                    (e.lastHitBy === thrower && (e.lastHitTime || -99) >= ev.thrownAt)
+                )
+            );
+            if (hitOrKilled) ev.hitDetected = true;
+        } else if (ev.purpose === "BLOCK_VISION") {
+            const blindedEnemy = enemies.some(e =>
+                (e.blindTimer || 0) > 0.35 && Math.hypot(e.x - ev.landX, e.y - ev.landY) <= 420
+            );
+            if (blindedEnemy) ev.blindDetected = true;
+        }
+
+        const throwerDiedEarly = Boolean(thrower?.isDead && age <= 2.6);
+        if (age < 3.4 && !throwerDiedEarly && !ev.hitDetected) {
+            remaining.push(ev);
+            continue;
+        }
+
+        let outcome = 0.50;
+        if (ev.purpose === "ZONE_OUT") {
+            const enemyStillHoldingSpot = enemies.some(e =>
+                Math.hypot(e.x - ev.landX, e.y - ev.landY) <= 135
+            );
+            if (ev.hitDetected) outcome = 0.92;
+            else if (throwerDiedEarly) outcome = 0.15;
+            else if (enemyStillHoldingSpot) outcome = 0.25;
+            else outcome = 0.68; // Spot cleared / enemy forced out
+        } else {
+            const tookDmgFromThreat = Boolean(
+                thrower && (thrower.health || 100) < (ev.hpAtThrow - 18)
+            );
+            if (throwerDiedEarly) outcome = 0.15;
+            else if (ev.blindDetected) outcome = 0.90;
+            else if (tookDmgFromThreat) outcome = 0.28;
+            else outcome = 0.78; // Crossed / screened safely without taking fire
+        }
+
+        const bucket = mem[ev.team]?.[ev.purpose];
+        if (bucket && bucket[ev.wepKey] !== undefined) {
+            bucket[ev.wepKey] = Math.max(0.15, Math.min(0.95, bucket[ev.wepKey] * 0.75 + outcome * 0.25));
+        }
+    }
+    mem.pending = remaining;
+}
+
+// Ranks ONLY the grenades allowed for a given purpose using mutation genes + in-match learned effectiveness
+function getRankedUtilitiesForPurpose(bot, purpose, distToSpot) {
+    const allowed = UTILITY_PURPOSE_POOLS[purpose];
+    if (!allowed) return [];
+
+    const mem = ensureUtilityPurposeMemory();
+    const utilCfg = getEffectiveUtilityConfig(bot) || {};
+    const evoPurposeScores = utilCfg.purposeScores?.[purpose] || null;
+    const matchScores = mem[bot.team]?.[purpose] || {};
+
+    const carries = {
+        SMOKE: Boolean(bot.hasSmoke),
+        FLASH: Boolean(bot.hasFlash),
+        MOLOTOV: Boolean(bot.hasMolotov),
+        HEGRENADE: Boolean(bot.hasHE)
+    };
+
+    const ranked = [];
+    for (let i = 0; i < allowed.length; i++) {
+        const wepKey = allowed[i];
+        if (!carries[wepKey]) continue;
+
+        const evoScore = evoPurposeScores?.[wepKey] ?? 0.52;
+        const matchScore = matchScores[wepKey] ?? 0.52;
+        let score = evoScore * 0.55 + matchScore * 0.45 + (rnd() - 0.5) * 0.12;
+
+        // Light physical context tie-breaker (does not override strong learned preference)
+        if (purpose === "BLOCK_VISION" && wepKey === "SMOKE" && distToSpot > 520) score += 0.08;
+        if (purpose === "ZONE_OUT" && wepKey === "HEGRENADE" && distToSpot > 560) score += 0.06;
+
+        ranked.push({ wepKey, score });
+    }
+
+    ranked.sort((a, b) => b.score - a.score);
+    return ranked.map(r => r.wepKey);
+}
+
+// Purpose-driven utility executor: strictly uses ONLY grenades matching the bot's intent (never mixes purposes)
+export function tryUtilityForPurpose(bot, spot, purpose) {
     if (!bot || bot.isDead || !spot || bot.pendingUtilityThrow || bot.postThrowHoldState) return false;
-    if (!bot.hasSmoke && !bot.hasMolotov && !bot.hasFlash && !bot.hasHE) return false;
+    if (!UTILITY_PURPOSE_POOLS[purpose]) return false;
 
     const distToSpot = Math.hypot(spot.x - bot.x, spot.y - bot.y);
     if (distToSpot < 155 || distToSpot > 840) return false;
 
-    // Never stand exposed in the killer's direct sightline to pull a grenade pin: tuck into cover first if available
-    const exposedToKiller = !isInsideSmoke(bot.x, bot.y, 12) &&
+    const rankedKeys = getRankedUtilitiesForPurpose(bot, purpose, distToSpot);
+    if (rankedKeys.length === 0) return false;
+
+    // Only duck behind cover first if actively taking fire; otherwise execute the purpose throw cleanly
+    const underActiveFire = Boolean(bot.lastHitBy && !bot.lastHitBy.isDead && (world.gameTime - (bot.lastHitTime || -99)) < 1.5);
+    const exposedToThreat = underActiveFire &&
+        !isInsideSmoke(bot.x, bot.y, 12) &&
         !isInsideSmoke(spot.x, spot.y, 12) &&
         getMapLineOfSight(bot.x, bot.y, spot.x, spot.y);
-    if (exposedToKiller && world.gameTime >= (bot.utilityCoverCooldownUntil || 0)) {
+    if (exposedToThreat && world.gameTime >= (bot.utilityCoverCooldownUntil || 0)) {
         const coverPt = findTacticalCover(bot, spot.x, spot.y);
         if (Math.hypot(coverPt.x - bot.x, coverPt.y - bot.y) > 16 &&
             !checkWallCollision(coverPt.x, coverPt.y, bot.radius) &&
@@ -5794,58 +6069,39 @@ export function tryAreaEffectUtilityOnSpot(bot, spot, preferScreenSmoke = false)
     const cornerToss = getCornerTossTarget(bot, spot.x, spot.y);
     const toBotAng = Math.atan2(bot.y - spot.y, bot.x - spot.x);
 
-    // Build area-effect candidate points for each grenade type
-    const trySmokeScreen = () => {
-        if (!bot.hasSmoke) return false;
-        const ratios = [0.45, 0.58, 0.32];
+    const perpAng = toBotAng + Math.PI * 0.5;
+    const spotDemand = evaluateUtilitySaturationDemand(bot.team, spot.x, spot.y, null);
+
+    const trySmoke = () => {
         const smokePoints = [];
-        for (let i = 0; i < ratios.length; i++) {
-            const sx = spot.x + (bot.x - spot.x) * ratios[i];
-            const sy = spot.y + (bot.y - spot.y) * ratios[i];
+        for (const ratio of [0.45, 0.58, 0.32]) {
+            const sx = spot.x + (bot.x - spot.x) * ratio;
+            const sy = spot.y + (bot.y - spot.y) * ratio;
             if (!checkWallCollision(sx, sy, 14) && getMapLineOfSight(sx, sy, spot.x, spot.y)) {
                 smokePoints.push({ x: sx, y: sy });
             }
         }
+        // On high-danger / wide chokes, allow lateral smoke-wall extensions so 2+ smokes seal the entire lane
+        if (spotDemand.maxAllowed >= 2) {
+            const midX = spot.x + (bot.x - spot.x) * 0.45;
+            const midY = spot.y + (bot.y - spot.y) * 0.45;
+            for (const side of [1, -1]) {
+                const wx = midX + Math.cos(perpAng) * 115 * side;
+                const wy = midY + Math.sin(perpAng) * 115 * side;
+                if (!checkWallCollision(wx, wy, 14) && getMapLineOfSight(wx, wy, spot.x, spot.y)) {
+                    smokePoints.push({ x: wx, y: wy });
+                }
+            }
+        }
         if (cornerToss) smokePoints.push(cornerToss);
         smokePoints.push({ x: spot.x, y: spot.y });
-
         for (let i = 0; i < smokePoints.length; i++) {
-            const pt = smokePoints[i];
-            if (tryPlannedThrow(bot, "SMOKE", 5, pt.x, pt.y, 135, 200, 5.0)) {
-                return true;
-            }
+            if (tryPlannedThrow(bot, "SMOKE", 5, smokePoints[i].x, smokePoints[i].y, 135, 200, 5.0)) return true;
         }
         return false;
     };
 
-    const tryAreaSplash = (wepKey, slotNum, maxErr, claimDur) => {
-        if (teamNearSpot) return false;
-        if (wepKey === "MOLOTOV" && (!bot.hasMolotov || spot.weaponCategory === "sniper")) return false;
-        if (wepKey === "HEGRENADE" && !bot.hasHE) return false;
-
-        // Try corner-lip offset (within splash radius of spot) first for safe zero-exposure throws, then direct/wall-bank
-        const splashPoints = [];
-        if (cornerToss && Math.hypot(cornerToss.x - spot.x, cornerToss.y - spot.y) <= 105) {
-            splashPoints.push(cornerToss);
-        }
-        const nearOffset = { x: spot.x + Math.cos(toBotAng) * 65, y: spot.y + Math.sin(toBotAng) * 65 };
-        if (!checkWallCollision(nearOffset.x, nearOffset.y, 12) && getMapLineOfSight(nearOffset.x, nearOffset.y, spot.x, spot.y)) {
-            splashPoints.push(nearOffset);
-        }
-        splashPoints.push({ x: spot.x, y: spot.y });
-
-        for (let i = 0; i < splashPoints.length; i++) {
-            const pt = splashPoints[i];
-            if (tryPlannedThrow(bot, wepKey, slotNum, pt.x, pt.y, maxErr, 155, claimDur, { x: spot.x, y: spot.y })) {
-                return true;
-            }
-        }
-        return false;
-    };
-
-    const tryPopFlashArea = () => {
-        if (!bot.hasFlash) return false;
-        // Flashbang blinds the camper from anywhere 110-250px out in the open lane with LOS to spot
+    const tryFlash = () => {
         const flashPoints = [];
         if (cornerToss) flashPoints.push(cornerToss);
         for (const offsetDist of [145, 210]) {
@@ -5856,36 +6112,67 @@ export function tryAreaEffectUtilityOnSpot(bot, spot, preferScreenSmoke = false)
             }
         }
         flashPoints.push({ x: spot.x, y: spot.y });
-
         for (let i = 0; i < flashPoints.length; i++) {
-            const pt = flashPoints[i];
-            if (tryPlannedThrow(bot, "FLASH", 7, pt.x, pt.y, 130, 240, 2.2)) {
+            if (tryPlannedThrow(bot, "FLASH", 7, flashPoints[i].x, flashPoints[i].y, 135, 240, 2.2)) return true;
+        }
+        return false;
+    };
+
+    const tryZoneSplash = (wepKey, slotNum, claimDur) => {
+        if (teamNearSpot) return false;
+        const splashPoints = [{ x: spot.x, y: spot.y }];
+        if (cornerToss && Math.hypot(cornerToss.x - spot.x, cornerToss.y - spot.y) <= 135) {
+            splashPoints.push(cornerToss);
+        }
+        if (spotDemand.maxAllowed >= 2) {
+            for (const side of [1, -1]) {
+                const lx = spot.x + Math.cos(perpAng) * 85 * side;
+                const ly = spot.y + Math.sin(perpAng) * 85 * side;
+                if (!checkWallCollision(lx, ly, 12) && getMapLineOfSight(lx, ly, spot.x, spot.y)) {
+                    splashPoints.push({ x: lx, y: ly });
+                }
+            }
+        }
+        for (const offDist of [55, 95]) {
+            const offPt = { x: spot.x + Math.cos(toBotAng) * offDist, y: spot.y + Math.sin(toBotAng) * offDist };
+            if (!checkWallCollision(offPt.x, offPt.y, 12) && getMapLineOfSight(offPt.x, offPt.y, spot.x, spot.y)) {
+                splashPoints.push(offPt);
+            }
+        }
+        for (let i = 0; i < splashPoints.length; i++) {
+            if (tryPlannedThrow(bot, wepKey, slotNum, splashPoints[i].x, splashPoints[i].y, 135, 155, claimDur, { x: spot.x, y: spot.y })) {
                 return true;
             }
         }
         return false;
     };
 
-    const runTracked = (mode, fn) => {
-        bot._pendingCounterplayMeta = { x: spot.x, y: spot.y, mode };
-        if (fn()) return true;
-        bot._pendingCounterplayMeta = null;
-        return false;
-    };
+    const cpMode = purpose === "BLOCK_VISION" ? "SMOKE_SCREEN" : "UTIL_FLUSH";
+    for (let i = 0; i < rankedKeys.length; i++) {
+        const wepKey = rankedKeys[i];
+        bot._pendingUtilIntent = purpose;
+        bot._pendingCounterplayMeta = { x: spot.x, y: spot.y, mode: cpMode };
 
-    if (preferScreenSmoke) {
-        if (runTracked('SMOKE_SCREEN', trySmokeScreen)) return true;
-        if (runTracked('UTIL_FLUSH', () => tryAreaSplash("MOLOTOV", 8, 100, 3.8))) return true;
-        if (runTracked('UTIL_FLUSH', tryPopFlashArea)) return true;
-        if (runTracked('UTIL_FLUSH', () => tryAreaSplash("HEGRENADE", 4, 105, 2.5))) return true;
-        return false;
+        let threw = false;
+        if (wepKey === "SMOKE") threw = trySmoke();
+        else if (wepKey === "FLASH") threw = tryFlash();
+        else if (wepKey === "MOLOTOV") threw = tryZoneSplash("MOLOTOV", 8, 3.8);
+        else if (wepKey === "HEGRENADE") threw = tryZoneSplash("HEGRENADE", 4, 2.5);
+
+        if (threw) return true;
+        bot._pendingUtilIntent = null;
+        bot._pendingCounterplayMeta = null;
     }
 
-    if (runTracked('UTIL_FLUSH', () => tryAreaSplash("MOLOTOV", 8, 100, 3.8))) return true;
-    if (runTracked('UTIL_FLUSH', tryPopFlashArea)) return true;
-    if (runTracked('UTIL_FLUSH', () => tryAreaSplash("HEGRENADE", 4, 105, 2.5))) return true;
-    if (runTracked('SMOKE_SCREEN', trySmokeScreen)) return true;
     return false;
+}
+
+// Backward-compatible wrapper: maps true -> BLOCK_VISION (Smoke/Flash only), false -> ZONE_OUT (Molotov/HE only)
+export function tryAreaEffectUtilityOnSpot(bot, spot, purposeOrScreen = "ZONE_OUT") {
+    const purpose = (purposeOrScreen === "BLOCK_VISION" || purposeOrScreen === true)
+        ? "BLOCK_VISION"
+        : "ZONE_OUT";
+    return tryUtilityForPurpose(bot, spot, purpose);
 }
 
 function tryFlushSuspiciousSpot(bot) {
@@ -5956,19 +6243,17 @@ function tryFlushSuspiciousSpot(bot) {
     const hasDirectSight = hasClearThrowTrajectory(bot.x, bot.y, spot.x, spot.y);
     if (hasUsableAWP(bot) && hasDirectSight) return false;
 
-    // Unified DOOM counterplay: honor learned best counter-mode for this spot instead of blindly dumping utility
- const cp = getEvoSpotCounterplay(bot, spot.x, spot.y);
- const chosenMode = cp?.mode || (bot.hasSmoke && !bot.hasMolotov && !bot.hasHE && !bot.hasFlash ? 'SMOKE_SCREEN' : 'UTIL_FLUSH');
- onEvoSpotCounterplayStart(bot, spot.x, spot.y, chosenMode, { x: bot.x, y: bot.y });
+    // Unified DOOM counterplay: pick strict ZONE_OUT (Molotov/HE) to flush, or BLOCK_VISION (Smoke/Flash) if learned to screen
+    const cp = getEvoSpotCounterplay(bot, spot.x, spot.y);
+    const wantBlockVision = cp?.mode === 'SMOKE_SCREEN';
+    const purpose = wantBlockVision ? "BLOCK_VISION" : "ZONE_OUT";
+    const chosenMode = wantBlockVision ? "SMOKE_SCREEN" : "UTIL_FLUSH";
+    onEvoSpotCounterplayStart(bot, spot.x, spot.y, chosenMode, { x: bot.x, y: bot.y });
 
- if (cp && cp.isLearned && (cp.mode === 'PREAIM_OFFANGLE' || cp.mode === 'PRESHOOT_SWING') && cp.fitness >= 0.58) {
-    return false;
-}
- const preferSmoke = chosenMode === 'SMOKE_SCREEN';
- bot._pendingCounterplayMeta = { x: spot.x, y: spot.y, mode: preferSmoke ? 'SMOKE_SCREEN' : 'UTIL_FLUSH' };
- const threw = tryAreaEffectUtilityOnSpot(bot, spot, preferSmoke);
- if (!threw) bot._pendingCounterplayMeta = null;
- return threw;
+    if (cp && cp.isLearned && (cp.mode === 'PREAIM_OFFANGLE' || cp.mode === 'PRESHOOT_SWING') && cp.fitness >= 0.58) {
+        return false;
+    }
+    return tryUtilityForPurpose(bot, spot, purpose);
 }
 
 // Estimates the earliest round timestamp (in seconds) an enemy could physically reach (targetX, targetY) from their spawn
@@ -6196,8 +6481,7 @@ function isChokeAlreadyDenied(choke) {
 function tryCTChokeDenial(bot, roundElapsed) {
     if (bot.team !== "CT" || (!bot.hasSmoke && !bot.hasMolotov && !bot.hasFlash && !bot.hasHE)) return false;
     if (hasUsableAWP(bot)) return false;
-    // Cap each CT to 1 proactive choke throw per 14s so utility stays distributed across the round
-    if (world.gameTime - (bot.lastProactiveChokeThrow || -99) < 14.0) return false;
+    if (world.gameTime - (bot.lastProactiveChokeThrow || -99) < 2.2) return false;
 
     const memory = ensureCTChokeMemory();
     const mySite = bot.assignedCTStrat?.site || "MID";
@@ -6235,8 +6519,13 @@ function tryCTChokeDenial(bot, roundElapsed) {
             roundElapsed >= windowStart && roundElapsed <= windowEnd;
         if (!inTimingWindow && !isMidResmoke) continue;
 
-        // Smart distribution: skip any choke that already has an active/claimed Smoke, Molotov, or HE
-        if (isChokeAlreadyDenied(choke)) continue;
+        const chokeDemand = evaluateUtilitySaturationDemand("CT", choke.x, choke.y, "MOLOTOV");
+        const isHighDangerChoke = chokeDemand.maxAllowed >= 2 || (mem.rushCount || 0) >= 2;
+        const perBotCd = chokeDemand.maxAllowed >= 3 ? 2.4 : (isHighDangerChoke ? 5.0 : 12.0);
+        if (world.gameTime - (bot.lastProactiveChokeThrow || -99) < perBotCd) continue;
+
+        // Only skip already-denied chokes when threat is low; high-danger rush chokes allow stacked/multi-bot denial
+        if (!isHighDangerChoke && isChokeAlreadyDenied(choke)) continue;
 
         const dist = Math.hypot(choke.x - bot.x, choke.y - bot.y);
         if (dist < 155 || dist > 840) continue;
@@ -6252,15 +6541,17 @@ function tryCTChokeDenial(bot, roundElapsed) {
             if (visiblyEmpty) continue;
         }
 
-        // Only the closest non-AWP CT in range throws for this choke so teammates save utility for other lanes
-        const closerEligibleAlly = world.livingCT.some(m => {
-            if (!m || m === bot || m.isDead || !m.isBot || hasUsableAWP(m)) return false;
-            if (!m.hasSmoke && !m.hasMolotov && !m.hasHE) return false;
-            if (world.gameTime - (m.lastProactiveChokeThrow || -99) < 14.0) return false;
-            const dAlly = Math.hypot(choke.x - m.x, choke.y - m.y);
-            return dAlly >= 155 && (dAlly + 45) < dist;
-        });
-        if (closerEligibleAlly) continue;
+        // Routine quiet chokes use 1 thrower; high-danger chokes let multiple CTs throw together
+        if (!isHighDangerChoke) {
+            const closerEligibleAlly = world.livingCT.some(m => {
+                if (!m || m === bot || m.isDead || !m.isBot || hasUsableAWP(m)) return false;
+                if (!m.hasSmoke && !m.hasMolotov && !m.hasHE) return false;
+                if (world.gameTime - (m.lastProactiveChokeThrow || -99) < 12.0) return false;
+                const dAlly = Math.hypot(choke.x - m.x, choke.y - m.y);
+                return dAlly >= 155 && (dAlly + 45) < dist;
+            });
+            if (closerEligibleAlly) continue;
+        }
 
         const priorityScore = (mem.rushCount * 120) + (choke.sites[0] === mySite ? 45 : 0) - dist * 0.08;
         candidates.push({ choke, mem, score: priorityScore });
@@ -7562,7 +7853,7 @@ export function tryExecuteTacticalUtility(bot, dt, closestEnemy) {
         return true;
     }
 
-    if (bot.team === "T" && !c4State.isPlanted && !fastExecute && roundElapsed < 11.5 && bot.x < 920 && !closestEnemy) {
+    if (bot.team === "T" && !c4State.isPlanted && !fastExecute && roundElapsed < 11.5 && bot.x < 760 && !closestEnemy) {
         return false;
     }
 
@@ -7577,6 +7868,7 @@ export function tryExecuteTacticalUtility(bot, dt, closestEnemy) {
     if (trySmokeDefuse(bot)) return true;
     if (tryExtinguishFireChoke(bot)) return true;
     if (tryPostPlantDenial(bot)) return true;
+    if (!closestEnemy && tryFlushSuspiciousSpot(bot)) return true;
     if (tryEvoDisengageUtility(bot, closestEnemy)) return true;
 
     if (bot.health < 35 && closestEnemy && bot.hasSmoke) {
@@ -8920,7 +9212,7 @@ export function tryCounterAWPUtility(bot, awpPos, isSelfProtection = false) {
         world._antiAWPFrameTick = world.gameTime;
         world._antiAWPFrameCount = 0;
     }
-    if ((world._antiAWPFrameCount || 0) >= 1) return false;
+    if ((world._antiAWPFrameCount || 0) >= 3) return false;
     world._antiAWPFrameCount++;
     if (isNearSpawn(bot.x, bot.y)) return false;
     if (bot.executePhase === "PLANT_LOCK") return false;
@@ -8961,77 +9253,68 @@ export function tryCounterAWPUtility(bot, awpPos, isSelfProtection = false) {
     const pinchEval = evaluateAWPNestPinchability(awpPos.x, awpPos.y);
     const awperWounded = typeof awpPos.health === "number" && awpPos.health <= 55;
 
-    const candidates = [];
+    // Strict purpose separation: AWP_PREVENT / self-crossing -> BLOCK_VISION (Smoke/Flash); AWP_ATTACK nest flush -> ZONE_OUT (Molotov/HE)
+    const awpLockMode = world.awpClusterLocks?.[bot.team]?.mode;
+    const purpose = (isSelfProtection || awpLockMode === "AWP_PREVENT" || dist > 680)
+        ? "BLOCK_VISION"
+        : "ZONE_OUT";
+    const rankedKeys = getRankedUtilitiesForPurpose(bot, purpose, dist);
+    if (rankedKeys.length === 0) return false;
 
-    // 1. Molotov: forces AWPer out of their nest/corner for several seconds
-    if (bot.hasMolotov && !allyNearNest && dist >= 170 && dist <= 680) {
-        const plan = solveBotUtilityThrow(bot, "MOLOTOV", awpPos.x, awpPos.y, 105);
-        if (plan && !isUtilityTargetClaimed(bot.team, awpPos.x, awpPos.y, "MOLOTOV", 160)) {
-            let score = !hasDirectLOS ? 108 : 88;
-            if (pinchAlliesMovingIn) score += 18;
-            if (!pinchEval.isOpenMultiAngle) score += 10;
-            candidates.push({ type: "MOLOTOV", slot: 8, plan, claimX: awpPos.x, claimY: awpPos.y, claimRad: 160, dur: 4.0, score });
-        }
-    }
+    for (let i = 0; i < rankedKeys.length; i++) {
+        const wepKey = rankedKeys[i];
+        bot._pendingUtilIntent = purpose;
 
-    // 2. Flashbang: blinds scoped AWPer in direct LOS or before a swing
-    if (bot.hasFlash && dist >= 220 && dist <= 850) {
-        const plan = solveBotUtilityThrow(bot, "FLASH", awpPos.x, awpPos.y, 135);
-        if (plan && !isUtilityTargetClaimed(bot.team, awpPos.x, awpPos.y, "FLASH", 260)) {
-            let score = hasDirectLOS ? 102 : 84;
-            if (pinchAlliesMovingIn || isSelfProtection || c4State.isPlanted) score += 28;
-            candidates.push({ type: "FLASH", slot: 7, plan, claimX: awpPos.x, claimY: awpPos.y, claimRad: 260, dur: 2.4, score });
-        }
-    }
+        if (wepKey === "SMOKE" && dist >= 160 && dist <= 2400) {
+            const crossAnchor = (bot.currentPath && bot.currentPath.length > 0 && !getMapLineOfSight(bot.x, bot.y, awpPos.x, awpPos.y))
+                ? bot.currentPath[0]
+                : { x: bot.x, y: bot.y };
+            const laneDist = Math.hypot(awpPos.x - crossAnchor.x, awpPos.y - crossAnchor.y);
+            const toAWPAng = Math.atan2(awpPos.y - crossAnchor.y, awpPos.x - crossAnchor.x);
+            const smokeTargets = laneDist > 420
+                ? [Math.min(laneDist * 0.45, 350), Math.min(laneDist * 0.30, 240), Math.min(laneDist * 0.60, 460)].map(step => ({
+                    x: crossAnchor.x + Math.cos(toAWPAng) * step,
+                    y: crossAnchor.y + Math.sin(toAWPAng) * step
+                }))
+                : [{ x: awpPos.x, y: awpPos.y }];
 
-    // 3. HE Grenade: damages/tags AWPer behind cover or finishes a wounded AWPer
-    if (bot.hasHE && !allyNearNest && dist >= 160 && dist <= 750) {
-        const plan = solveBotUtilityThrow(bot, "HEGRENADE", awpPos.x, awpPos.y, 110);
-        if (plan && !isUtilityTargetClaimed(bot.team, awpPos.x, awpPos.y, "HEGRENADE", 165)) {
-            let score = !hasDirectLOS ? 96 : 76;
-            if (awperWounded) score += 26;
-            if (pinchAlliesMovingIn) score += 12;
-            candidates.push({ type: "HEGRENADE", slot: 4, plan, claimX: awpPos.x, claimY: awpPos.y, claimRad: 165, dur: 2.5, score });
-        }
-    }
-
-    // 4. Smoke: screens long-range AWP lanes (up to 2400px), tight chokes, or post-plant retake crossings
-    if (bot.hasSmoke && dist >= 160 && dist <= 2400) {
-        const crossAnchor = (bot.currentPath && bot.currentPath.length > 0 && !getMapLineOfSight(bot.x, bot.y, awpPos.x, awpPos.y))
-            ? bot.currentPath[0]
-            : { x: bot.x, y: bot.y };
-        const laneDist = Math.hypot(awpPos.x - crossAnchor.x, awpPos.y - crossAnchor.y);
-        const toAWPAng = Math.atan2(awpPos.y - crossAnchor.y, awpPos.x - crossAnchor.x);
-
-        // Anchor the smoke 240-460px in front of the bot along the sightline so >1200px lanes stay cleanly throwable
-        const smokeTargets = laneDist > 420
-            ? [Math.min(laneDist * 0.45, 350), Math.min(laneDist * 0.30, 240), Math.min(laneDist * 0.60, 460)].map(step => ({
-                x: crossAnchor.x + Math.cos(toAWPAng) * step,
-                y: crossAnchor.y + Math.sin(toAWPAng) * step
-            }))
-            : [{ x: awpPos.x, y: awpPos.y }];
-
-        for (let sIdx = 0; sIdx < smokeTargets.length; sIdx++) {
-            const smokeTarget = smokeTargets[sIdx];
-            if (checkWallCollision(smokeTarget.x, smokeTarget.y, 14)) continue;
-            if (isUtilityTargetClaimed(bot.team, smokeTarget.x, smokeTarget.y, "SMOKE", 210)) continue;
-            const plan = solveBotUtilityThrow(bot, "SMOKE", smokeTarget.x, smokeTarget.y, 165);
-            if (plan) {
-                let score = (dist > 680 || !pinchEval.isOpenMultiAngle) ? 115 : (hasDirectLOS ? 94 : 74);
-                if (c4State.isPlanted) score += 32;
-                candidates.push({ type: "SMOKE", slot: 5, plan, claimX: smokeTarget.x, claimY: smokeTarget.y, claimRad: 210, dur: 4.5, score });
-                break;
+            for (let sIdx = 0; sIdx < smokeTargets.length; sIdx++) {
+                const st = smokeTargets[sIdx];
+                if (checkWallCollision(st.x, st.y, 14) || isUtilityTargetClaimed(bot.team, st.x, st.y, "SMOKE", 210)) continue;
+                const plan = solveBotUtilityThrow(bot, "SMOKE", st.x, st.y, 165);
+                if (plan) {
+                    claimUtilityTarget(bot.team, st.x, st.y, "SMOKE", 4.5);
+                    if (executeBotGrenadeThrow(bot, 5, plan.aimX, plan.aimY, plan.isExtended, plan.landingSpot)) return true;
+                }
+            }
+        } else if (wepKey === "FLASH" && dist >= 220 && dist <= 850) {
+            if (!isUtilityTargetClaimed(bot.team, awpPos.x, awpPos.y, "FLASH", 260)) {
+                const plan = solveBotUtilityThrow(bot, "FLASH", awpPos.x, awpPos.y, 135);
+                if (plan) {
+                    claimUtilityTarget(bot.team, awpPos.x, awpPos.y, "FLASH", 2.4);
+                    if (executeBotGrenadeThrow(bot, 7, plan.aimX, plan.aimY, plan.isExtended, plan.landingSpot)) return true;
+                }
+            }
+        } else if (wepKey === "MOLOTOV" && !allyNearNest && dist >= 170 && dist <= 680) {
+            if (!isUtilityTargetClaimed(bot.team, awpPos.x, awpPos.y, "MOLOTOV", 160)) {
+                const plan = solveBotUtilityThrow(bot, "MOLOTOV", awpPos.x, awpPos.y, 135);
+                if (plan) {
+                    claimUtilityTarget(bot.team, awpPos.x, awpPos.y, "MOLOTOV", 4.0);
+                    if (executeBotGrenadeThrow(bot, 8, plan.aimX, plan.aimY, plan.isExtended, plan.landingSpot)) return true;
+                }
+            }
+        } else if (wepKey === "HEGRENADE" && !allyNearNest && dist >= 160 && dist <= 750) {
+            if (!isUtilityTargetClaimed(bot.team, awpPos.x, awpPos.y, "HEGRENADE", 165)) {
+                const plan = solveBotUtilityThrow(bot, "HEGRENADE", awpPos.x, awpPos.y, 135);
+                if (plan) {
+                    claimUtilityTarget(bot.team, awpPos.x, awpPos.y, "HEGRENADE", 2.5);
+                    if (executeBotGrenadeThrow(bot, 4, plan.aimX, plan.aimY, plan.isExtended, plan.landingSpot)) return true;
+                }
             }
         }
+        bot._pendingUtilIntent = null;
     }
-
-    if (candidates.length === 0) return false;
-    candidates.sort((a, b) => b.score - a.score);
-    const chosen = candidates[0];
-
-    claimUtilityTarget(bot.team, chosen.claimX, chosen.claimY, chosen.type, chosen.dur);
-    executeBotGrenadeThrow(bot, chosen.slot, chosen.plan.aimX, chosen.plan.aimY, chosen.plan.isExtended, chosen.plan.landingSpot);
-    return true;
+    return false;
 }
 
 export function updatePatrolVision(bot, baseAngle, dt) {
