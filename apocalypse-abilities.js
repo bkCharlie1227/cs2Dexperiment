@@ -42,6 +42,9 @@ import {
     getBotApocalypseAbilityKey,
     getBotApocalypseStance,
     selectBotApocalypseDecision,
+    selectBotPrimeUtilityDecision,
+    recordApocalypseBaselineHoldout,
+    getApocalypseBaselineSamples,
     onEvoApocalypseAbilityCast,
     recordApocalypseAbilityEvent,
     selectBotApocalypseCounterGene,
@@ -181,7 +184,7 @@ export function enforceHunterAWPCap(entity, now = world.gameTime) {
 
             this.health -= actualDmg;
 
-            if (owner?.isBot && attacker && attacker.team !== owner.team) {
+            if ((owner?.isBot || owner === world.player) && attacker && attacker.team !== owner.team) {
                 recordApocalypseAbilityEvent(owner, 'CLONE_BAITED_HIT', {
                     damage: actualDmg,
                     killed: this.health <= 0
@@ -316,30 +319,68 @@ export function ensureBotApocalypseAbilities(bot) {
 /* ==========================================================================
    ABILITY ACTIVATION (PLAYER SPACEBAR, [F] CYCLE, 5s GAP & BOT CAST)
    ========================================================================== */
-   export function activateApocalypseAbility(caster, abilityKey, triggerReason = "MANUAL", stanceObj = null) {
-    if (!isApocalypseMode() || !caster || caster.isDead || caster.isApocalypseClone) return false;
-    if (matchState.roundPhase !== "COMBAT") return false;
+   function classifyApocalypseTimingCategory(entity, ctx = null, now = world.gameTime) {
+    const myAlive = (entity.team === "CT" ? world.livingCT : world.livingT).length;
+    const elapsed = Math.max(0, 115 - (matchState.roundTimer || 0));
+    const recentlyHit = Boolean(entity.lastHitBy && !entity.lastHitBy.isDead && (now - (entity.lastHitTime || -99)) < 1.5);
 
-    const now = world.gameTime;
-    // 5-second global post-cast gap before this character can cast another ability
-    if ((caster.apocalypseCooldownUntil || 0) > now) return false;
+    if (c4State.isPlanted && (c4State.isBeingDefused || (c4State.timer || 99) <= 15.0)) {
+        return 'DEFUSE_CONTEST';
+    }
+    if (myAlive <= 1 || ((entity.health || 100) <= 55 && (ctx?.inContact || recentlyHit))) {
+        return 'CLUTCH_CRISIS';
+    }
+    if (c4State.isPlanted) {
+        return 'POST_PLANT';
+    }
+    if (elapsed <= 14.0 && !ctx?.visualTarget && !recentlyHit) {
+        return 'OPENING_CHECK';
+    }
+    if (ctx?.visualTarget || recentlyHit) {
+        return 'ANGLE_AGGRO';
+    }
+    return 'PRE_PLANT_EXEC';
+}
 
-    if (!caster.apocalypseUsedAbilities) caster.apocalypseUsedAbilities = {};
-    if (caster.apocalypseUsedAbilities[abilityKey]) return false;
+function classifyPlayerAbilityContext(player, now) {
+    const enemies = player.team === "CT" ? (world.livingT || []) : (world.livingCT || []);
+    const myAlive = (player.team === "CT" ? world.livingCT : world.livingT).length;
+    const visualTarget = enemies.find(e =>
+        e && !e.isDead && Math.hypot(e.x - player.x, e.y - player.y) <= 680 &&
+        getLineOfSight(player.x, player.y, e.x, e.y)
+    ) || null;
+    const recentlyHit = Boolean(player.lastHitBy && !player.lastHitBy.isDead && (now - (player.lastHitTime || -99)) < 1.5);
+    const facingSmoke = isInsideSmoke(player.x, player.y, 16) || (world.smokeClouds || []).some(c =>
+        c && c.life > 0.6 && Math.hypot(c.x - player.x, c.y - player.y) <= (c.radius + 260)
+    );
+    const inContact = Boolean(visualTarget || recentlyHit || facingSmoke);
+    const timingCategory = classifyApocalypseTimingCategory(player, { visualTarget, inContact }, now);
 
-    const meta = APOCALYPSE_ABILITY_META[abilityKey];
-    if (!meta) return false;
+    let situation = 'MID_ROUND_INFO';
+    if (c4State.isPlanted) situation = 'RETAKE_OBJECTIVE';
+    else if (recentlyHit || (player.health || 100) <= 55 || myAlive < enemies.length) situation = 'OUTNUMBERED_PRESSURE';
+    else if (facingSmoke) situation = 'COUNTER_UTILITY';
+    else if (visualTarget) situation = 'OPEN_DUEL';
+    else if (player.team === 'CT') situation = 'SITE_HOLD';
+    else situation = 'SITE_ATTACK';
 
+    return { situation, timingCategory, visualTarget, inContact };
+}
+
+function commitAbilityUsageAndCooldown(caster, abilityKey, now) {
     const isPractice = world.gameMode === "PRACTICE";
-    caster.apocalypseCooldownUntil = now + (isPractice ? 0.5 : APOCALYPSE_CAST_GAP_SEC);
+    const gap = isPractice ? 0.5 : APOCALYPSE_CAST_GAP_SEC;
+    caster.apocalypseCooldownUntil = Math.max(caster.apocalypseCooldownUntil || 0, now + gap);
 
     if (!isPractice) {
+        if (!caster.apocalypseUsedAbilities) caster.apocalypseUsedAbilities = {};
         caster.apocalypseUsedAbilities[abilityKey] = true;
 
-        if (!Array.isArray(apocalypseState.usedByEntityId[caster.id])) {
-            apocalypseState.usedByEntityId[caster.id] = [];
+        const entKey = caster === world.player ? 'PLAYER' : caster.id;
+        if (!Array.isArray(apocalypseState.usedByEntityId[entKey])) {
+            apocalypseState.usedByEntityId[entKey] = [];
         }
-        apocalypseState.usedByEntityId[caster.id].push(abilityKey);
+        apocalypseState.usedByEntityId[entKey].push(abilityKey);
 
         if (caster === world.player) {
             if (!apocalypseState.playerUsedAbilities.includes(abilityKey)) {
@@ -349,11 +390,104 @@ export function ensureBotApocalypseAbilities(bot) {
             const allSpent = equipped.every(k => Boolean(caster.apocalypseUsedAbilities[k]));
             caster.apocalypseUsedThisRound = allSpent;
             apocalypseState.playerUsedThisRound = allSpent;
+            if (!allSpent) {
+                cyclePlayerActiveAbility(true);
+            }
         } else {
             const botList = ensureBotApocalypseAbilities(caster);
             caster.apocalypseUsedThisRound = botList.every(k => Boolean(caster.apocalypseUsedAbilities[k]));
         }
     }
+}
+
+// Consumes 花樣年華 & starts the 5s cooldown ONLY when a grenade is actually thrown
+export function consumePrimeUtilityOnThrow(caster, thrownKey) {
+    if (!isApocalypseMode() || !caster || caster.isApocalypseClone) return false;
+    const now = world.gameTime;
+    const meta = APOCALYPSE_ABILITY_META[APOCALYPSE_ABILITIES.PRIME_UTILITY];
+
+    commitAbilityUsageAndCooldown(caster, APOCALYPSE_ABILITIES.PRIME_UTILITY, now);
+    caster.apocalypseActivePopup = {
+        abilityKey: APOCALYPSE_ABILITIES.PRIME_UTILITY,
+        name: meta?.name || "花樣年華",
+        color: meta?.color || "#facc15",
+        startTime: now,
+        duration: 1.4
+    };
+
+    if (caster.isBot) {
+        const metaRec = caster._pendingPrimeDecision || null;
+        caster._pendingPrimeDecision = null;
+        const ctx = buildBotApocalypseContext(caster, now);
+        const sit = metaRec?.situation || ctx.activeSituations[0] || 'SITE_ATTACK';
+        const tCat = metaRec?.timingCategory || ctx.timingCategory || 'PRE_PLANT_EXEC';
+        onEvoApocalypseAbilityCast(caster, APOCALYPSE_ABILITIES.PRIME_UTILITY, sit, metaRec?.stanceObj || null, tCat, thrownKey);
+    } else if (caster === world.player) {
+        const pCtx = classifyPlayerAbilityContext(caster, now);
+        onEvoApocalypseAbilityCast(caster, APOCALYPSE_ABILITIES.PRIME_UTILITY, pCtx.situation, null, pCtx.timingCategory, thrownKey);
+    }
+    return true;
+}
+
+// Called right before a bot throws a grenade: learns whether to empower HE (Kill), Molotov (Control), Smoke (Vision) or Flash (Entry)
+export function maybeAutoArmBotPrimeUtility(bot, thrownKey) {
+    if (world.gameMode === "PRACTICE" || !isApocalypseMode() || !bot || !bot.isBot || bot.isDead) return false;
+    if (matchState.roundPhase !== "COMBAT" || bot.primeUtilityCharged) return false;
+
+    const now = world.gameTime;
+    if ((bot.apocalypseCooldownUntil || 0) > now) return false;
+
+    const abilities = ensureBotApocalypseAbilities(bot);
+    if (!abilities.includes(APOCALYPSE_ABILITIES.PRIME_UTILITY)) return false;
+    if (bot.apocalypseUsedAbilities?.[APOCALYPSE_ABILITIES.PRIME_UTILITY]) return false;
+
+    const ctx = buildBotApocalypseContext(bot, now);
+    const decision = selectBotPrimeUtilityDecision(bot, thrownKey, ctx);
+    if (!decision) return false;
+
+    bot.primeUtilityCharged = true;
+    bot._pendingPrimeDecision = decision;
+    playApocalypseCastSound(APOCALYPSE_ABILITIES.PRIME_UTILITY);
+    return true;
+}
+
+export function activateApocalypseAbility(caster, abilityKey, triggerReason = "MANUAL", stanceObj = null, timingCategory = null) {
+    if (!isApocalypseMode() || !caster || caster.isDead || caster.isApocalypseClone) return false;
+    if (matchState.roundPhase !== "COMBAT") return false;
+
+    const now = world.gameTime;
+    if (!caster.apocalypseUsedAbilities) caster.apocalypseUsedAbilities = {};
+    if (caster.apocalypseUsedAbilities[abilityKey]) return false;
+
+    const meta = APOCALYPSE_ABILITY_META[abilityKey];
+    if (!meta) return false;
+
+    // 花樣年華: arm/disarm toggle with NO 5s cooldown and NO consumption until a grenade is actually thrown
+    if (abilityKey === APOCALYPSE_ABILITIES.PRIME_UTILITY) {
+        if (caster.primeUtilityCharged) {
+            caster.primeUtilityCharged = false;
+            if (caster.apocalypseActivePopup?.abilityKey === APOCALYPSE_ABILITIES.PRIME_UTILITY) {
+                caster.apocalypseActivePopup = null;
+            }
+            playAbilitySwitchTick();
+            return true;
+        }
+        if ((caster.apocalypseCooldownUntil || 0) > now) return false;
+        caster.primeUtilityCharged = true;
+        caster.apocalypseActivePopup = {
+            abilityKey,
+            name: meta.name,
+            color: meta.color,
+            startTime: now
+        };
+        playApocalypseCastSound(abilityKey);
+        return true;
+    }
+
+    // 5-second global post-cast gap before this character can cast another ability
+    if ((caster.apocalypseCooldownUntil || 0) > now) return false;
+
+    commitAbilityUsageAndCooldown(caster, abilityKey, now);
 
     caster.apocalypseActivePopup = {
         abilityKey,
@@ -372,12 +506,13 @@ export function ensureBotApocalypseAbilities(bot) {
         syncSixthSenseIntel(caster.team);
     } else if (abilityKey === APOCALYPSE_ABILITIES.ADRENALINE) {
         caster.adrenalineUntil = now + (meta.duration ?? 2.0);
-    } else if (abilityKey === APOCALYPSE_ABILITIES.PRIME_UTILITY) {
-        caster.primeUtilityCharged = true;
+        if (caster.isBot && stanceObj?.stance === "WIDE_SWING") {
+            caster.combatCadenceState = "STRAFE";
+            caster.combatCadenceTimer = 0;
+        }
     } else if (abilityKey === APOCALYPSE_ABILITIES.SHADOW_CLONE) {
         const cloneStance = stanceObj?.stance || "BAIT_CROSSFIRE";
         spawnTwoShadowClones(caster, cloneStance);
-        // ESCAPE_SCREEN: nudge bot to counter-strafe/reposition while clones draw crosshair focus
         if (caster.isBot && cloneStance === "ESCAPE_SCREEN") {
             caster.combatCadenceState = "STRAFE";
             caster.counterStrafeDir = -(caster.counterStrafeDir || 1);
@@ -397,7 +532,11 @@ export function ensureBotApocalypseAbilities(bot) {
                 world.firePatches.some(f => f.life > 0.35 && isPointInFire(caster.x, caster.y, f, caster.radius + 20))
             );
         }
-        onEvoApocalypseAbilityCast(caster, abilityKey, triggerReason, stanceObj);
+        const resolvedTiming = timingCategory || classifyApocalypseTimingCategory(caster, null, now);
+        onEvoApocalypseAbilityCast(caster, abilityKey, triggerReason, stanceObj, resolvedTiming, null);
+    } else if (caster === world.player) {
+        const pCtx = classifyPlayerAbilityContext(caster, now);
+        onEvoApocalypseAbilityCast(caster, abilityKey, pCtx.situation, null, pCtx.timingCategory, null);
     }
 
     playApocalypseCastSound(abilityKey);
@@ -423,7 +562,6 @@ export function tryActivatePlayerApocalypseAbility() {
     if (!isApocalypseMode()) return false;
     const player = world.player;
     if (!player || player.isDead || matchState.roundPhase !== "COMBAT") return false;
-    if ((player.apocalypseCooldownUntil || 0) > world.gameTime) return false;
 
     const used = player.apocalypseUsedAbilities || {};
     let activeKey = getActivePlayerAbilityKey();
@@ -432,11 +570,11 @@ export function tryActivatePlayerApocalypseAbility() {
         if (used[activeKey]) return false;
     }
 
-    const castOk = activateApocalypseAbility(player, activeKey, "PLAYER_SPACE");
-    if (castOk && world.gameMode !== "PRACTICE" && !player.apocalypseUsedThisRound) {
-        cyclePlayerActiveAbility(true); // Auto-queue next ready ability for after the 5s gap
-    }
-    return castOk;
+    // Allow toggling 花樣年華 OFF even during cooldown; otherwise enforce 5s gap
+    const disarmingPrime = activeKey === APOCALYPSE_ABILITIES.PRIME_UTILITY && player.primeUtilityCharged;
+    if (!disarmingPrime && (player.apocalypseCooldownUntil || 0) > world.gameTime) return false;
+
+    return activateApocalypseAbility(player, activeKey, "PLAYER_SPACE");
 }
 
 function buildBotApocalypseContext(bot, now) {
@@ -515,8 +653,11 @@ function buildBotApocalypseContext(bot, now) {
         activeSituations.push('MID_ROUND_INFO');
     }
 
+    const timingCategory = classifyApocalypseTimingCategory(bot, { visualTarget, inContact }, now);
+
     return {
         activeSituations,
+        timingCategory,
         visualTarget,
         visualDist,
         inContact,
@@ -528,16 +669,28 @@ function buildBotApocalypseContext(bot, now) {
 }
 
 function isAbilitySaneRightNow(bot, abilityKey, ctx, now) {
+    if (abilityKey === APOCALYPSE_ABILITIES.PRIME_UTILITY) {
+        // Bots arm & consume 花樣年華 right at grenade release (maybeAutoArmBotPrimeUtility) — never hold idle
+        return false;
+    }
+
     if (abilityKey === APOCALYPSE_ABILITIES.SIXTH_SENSE) {
-        // Hard guardrail: never stack Sixth Sense while a teammate's reveal is already active
         if ((apocalypseState.sixthSenseUntilByTeam?.[bot.team] || 0) > now + 0.4) return false;
-        // Don't waste Sixth Sense in spawn freeze or with zero enemies left
         const enemyAlive = (bot.team === "CT" ? world.livingT : world.livingCT).length;
-        return enemyAlive > 0 && (ctx.inContact || ctx.facingSmokeObstacle || ctx.activeSituations.includes('COUNTER_ABILITY') || ctx.activeSituations.includes('RETAKE_OBJECTIVE'));
+        if (enemyAlive <= 0) return false;
+        const st = getBotApocalypseStance(bot, abilityKey)?.stance;
+        if (st === 'COUNTER_SMOKE' && !ctx.isEmergencyContact && !ctx.facingSmokeObstacle && ctx.timingCategory !== 'DEFUSE_CONTEST') {
+            return false;
+        }
+        if (st === 'TEAM_EXECUTE' && !ctx.isEmergencyContact &&
+            !['PRE_PLANT_EXEC', 'POST_PLANT', 'DEFUSE_CONTEST', 'OPENING_CHECK'].includes(ctx.timingCategory)) {
+            return false;
+        }
+        return Boolean(ctx.inContact || ctx.facingSmokeObstacle || ctx.timingCategory === 'OPENING_CHECK' ||
+            ctx.activeSituations.includes('COUNTER_ABILITY') || ctx.activeSituations.includes('RETAKE_OBJECTIVE'));
     }
 
     if (abilityKey === APOCALYPSE_ABILITIES.HUNTER_INSTINCT) {
-        // Hard guardrail: requires REAL vision (not Sixth Sense fake vision through smoke) + loaded firearm
         if (!ctx.visualTarget || bot.isReloading || (bot.equipTimer || 0) > 0) return false;
         if (isInsideSmoke(bot.x, bot.y, 12) ||
             isInsideSmoke(ctx.visualTarget.x, ctx.visualTarget.y, 12) ||
@@ -552,7 +705,6 @@ function isAbilitySaneRightNow(bot, abilityKey, ctx, now) {
         const maxRange = isAWP && bot.isScoped ? 780 : 520;
         if (ctx.visualDist > maxRange) return false;
 
-        // Follow-up stance filter: FINISHER_BURST prefers close/mid or tagged target
         const st = getBotApocalypseStance(bot, abilityKey)?.stance;
         if (st === 'FINISHER_BURST' && !ctx.isEmergencyContact && ctx.visualDist > 440 && (ctx.visualTarget.health || 100) >= 95) {
             return false;
@@ -560,24 +712,14 @@ function isAbilitySaneRightNow(bot, abilityKey, ctx, now) {
         return true;
     }
 
-    if (abilityKey === APOCALYPSE_ABILITIES.PRIME_UTILITY) {
-        if (bot.primeUtilityCharged) return false;
-        // AWPers skip almost all grenade throws in bot-tactics.js — only charge PRIME_UTILITY if already throwing
-        if (bot.getEquippedKey?.() === "AWP" && !bot.pendingUtilityThrow) return false;
-        const hasLethal = Boolean(bot.hasHE || bot.hasMolotov);
-        const hasTactical = Boolean(bot.hasSmoke || bot.hasFlash);
-        if (!hasLethal && !hasTactical) return false;
-
-        // Respect learned stance preference when not in an emergency
-        const st = getBotApocalypseStance(bot, abilityKey)?.stance;
-        if (!ctx.isEmergencyContact && !bot.pendingUtilityThrow) {
-            if (st === 'LETHAL_FLUSH' && !hasLethal) return false;
-            if (st === 'EXECUTE_DENIAL' && !hasTactical) return false;
-        }
-        return Boolean(bot.pendingUtilityThrow || ctx.inContact || ctx.facingSmokeObstacle || ctx.activeSituations.includes('RETAKE_OBJECTIVE'));
-    }
-
     if (abilityKey === APOCALYPSE_ABILITIES.ADRENALINE) {
+        const st = getBotApocalypseStance(bot, abilityKey)?.stance;
+        if (st === 'DODGE_REPOSITION' && !ctx.recentlyHit && !ctx.nearEnemyFire && (bot.health || 100) > 75) {
+            return false;
+        }
+        if (st === 'WIDE_SWING' && !ctx.visualTarget && !ctx.inContact) {
+            return false;
+        }
         return Boolean(ctx.inContact || ctx.nearEnemyFire || ctx.activeSituations.includes('RETAKE_OBJECTIVE'));
     }
 
@@ -589,9 +731,9 @@ function isAbilitySaneRightNow(bot, abilityKey, ctx, now) {
 }
 
 /* ==========================================================================
-   EVOLUTIONARY BOT TRIGGER EVALUATION (TACTICAL SITUATION × ABILITY BRAIN)
+   EVOLUTIONARY BOT TRIGGER EVALUATION (TACTICAL SITUATION × TIMING × ABILITY BRAIN)
    ========================================================================== */
-   export function evaluateBotApocalypseAbility(bot, dt) {
+export function evaluateBotApocalypseAbility(bot, dt) {
     if (world.gameMode === "PRACTICE" || !isApocalypseMode() || !bot || !bot.isBot || bot.isDead) return false;
     if (matchState.roundPhase !== "COMBAT" || bot.apocalypseUsedThisRound) return false;
     if (bot.isDefusing || bot.executePhase === "PLANT_LOCK") return false;
@@ -599,7 +741,6 @@ function isAbilitySaneRightNow(bot, abilityKey, ctx, now) {
     const now = world.gameTime;
     if ((bot.apocalypseCooldownUntil || 0) > now) return false;
 
-    // Throttle evaluation to ~8Hz per bot for zero FPS impact
     bot._apocEvalThrottle = (bot._apocEvalThrottle || 0) - dt;
     if (bot._apocEvalThrottle > 0) return false;
     bot._apocEvalThrottle = 0.12;
@@ -622,11 +763,29 @@ function isAbilitySaneRightNow(bot, abilityKey, ctx, now) {
     if (eligible.length === 0) return false;
 
     const decision = selectBotApocalypseDecision(bot, eligible, ctx);
-    if (!decision) return false;
+    if (!decision) {
+        recordApocalypseBaselineHoldout(bot, ctx.activeSituations[0], ctx.timingCategory);
+        return false;
+    }
+
+    // Small unbiased control-group holdout (14% while learning, 6% once calibrated) so baseline sees real castable moments
+    if (!ctx.isEmergencyContact && now >= (bot._apocHoldoutCooldown || 0)) {
+        const baseSamples = getApocalypseBaselineSamples(decision.situation, decision.timingCategory);
+        const holdoutRate = baseSamples < 6 ? 0.14 : 0.06;
+        if (rnd() < holdoutRate) {
+            bot._apocHoldoutCooldown = now + 8.0;
+            recordApocalypseBaselineHoldout(bot, decision.situation, decision.timingCategory);
+            return false;
+        }
+    }
 
     const gene = decision.stanceObj;
     const hpGate = gene?.hpThreshold ?? 100;
-    if (!ctx.isEmergencyContact && hpGate < 100 && (bot.health || 100) > hpGate && decision.situation === 'OUTNUMBERED_PRESSURE') {
+    const isDefensiveStance = ['DODGE_REPOSITION', 'ESCAPE_SCREEN', 'CLUTCH_COUNTER'].includes(gene?.stance) ||
+        decision.situation === 'OUTNUMBERED_PRESSURE' ||
+        decision.timingCategory === 'CLUTCH_CRISIS';
+    if (!ctx.isEmergencyContact && isDefensiveStance && hpGate < 100 && (bot.health || 100) > hpGate) {
+        recordApocalypseBaselineHoldout(bot, decision.situation, decision.timingCategory);
         return false;
     }
 
@@ -640,7 +799,7 @@ function isAbilitySaneRightNow(bot, abilityKey, ctx, now) {
         timers[decision.abilityKey] = 0;
     }
 
-    return activateApocalypseAbility(bot, decision.abilityKey, decision.situation, gene);
+    return activateApocalypseAbility(bot, decision.abilityKey, decision.situation, gene, decision.timingCategory);
 }
 
 /* ==========================================================================
@@ -761,21 +920,8 @@ function isBotLockedByCallerOrObjective(bot) {
     const callerRole = bot.team === "CT"
         ? (world.ctCallerState?.round === matchState.roundNumber ? world.ctCallerState.directives?.[bot.id]?.role : null)
         : (world.tCallerState?.round === matchState.roundNumber ? world.tCallerState.directives?.[bot.id]?.role : null);
-    if (!callerRole) return false;
-    return callerRole === "PROTECT_CARRIER" ||
-        callerRole === "FALL_BACK_WAIT" ||
-        callerRole === "COLLAPSE_HELP" ||
-        callerRole === "PINCH_SWING" ||
-        callerRole === "RETREAT_DISENGAGE" ||
-        callerRole === "ROTATE_OPEN_SITE" ||
-        callerRole.startsWith("DROP_") ||
-        callerRole.startsWith("POST_") ||
-        callerRole.startsWith("RETAKE_") ||
-        callerRole === "COVER_DEFUSER" ||
-        callerRole === "TEAM_SAVE" ||
-        callerRole.startsWith("AWP_ATTACK_") ||
-        callerRole.startsWith("AWP_PREVENT_") ||
-        callerRole.startsWith("DEFUSE_");
+    // Allow evolved anti-ability counterplay during live Caller fights; only block hard bomb/save locks
+    return callerRole === "TEAM_SAVE" || callerRole === "PLANT_PUSH" || callerRole === "DEFUSE_OBJECTIVE";
 }
 
 function evaluateBotApocalypseCounterplay(bot, dt, now) {
@@ -800,7 +946,9 @@ function evaluateBotApocalypseCounterplay(bot, dt, now) {
         const gene = selectBotApocalypseCounterGene(bot, cue.enemyAbility);
         if (!gene) return;
 
-        const coverPt = ['TUCK_HARD_COVER', 'ANCHOR_THICK_WALL', 'EVACUATE_SMOKE_COVER', 'SMOKE_BREAK_LOCK'].includes(gene.tactic)
+        const wantsCoverRetreat = ['TUCK_HARD_COVER', 'ANCHOR_THICK_WALL', 'EVACUATE_SMOKE_COVER', 'SMOKE_BREAK_LOCK'].includes(gene.tactic) &&
+            rnd() <= (gene.retreatBias ?? 0.70);
+        const coverPt = wantsCoverRetreat
             ? findNearestCoverPoint(bot, cue.threatX, cue.threatY, gene.coverSearchDist || 140, gene.tactic === 'ANCHOR_THICK_WALL')
             : null;
 
@@ -1005,7 +1153,7 @@ export function updateApocalypseRuntime(dt) {
 
         // Share vision with team (obeys walls and smoke occlusion like normal players)
         const spottedNow = scanApocalypseCloneSensors(cl, dt);
-        if (spottedNow > 0 && cl.owner?.isBot) {
+        if (spottedNow > 0 && (cl.owner?.isBot || cl.owner === world.player)) {
             recordApocalypseAbilityEvent(cl.owner, 'CLONE_SPOTTED_ENEMY', { count: spottedNow });
         }
     }
